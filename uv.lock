@@ -2040,15 +2040,17 @@ dependencies = [
     { name = "pydantic" },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "pytest" },
-    { name = "ruff" },
-]
+[package.optional-dependencies]
 ml = [
     { name = "numpy" },
     { name = "scikit-learn" },
     { name = "scipy" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
 ]
 notebooks = [
     { name = "ipykernel" },
@@ -2062,19 +2064,18 @@ notebooks = [
 requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.13,<5" },
     { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "numpy", marker = "extra == 'ml'", specifier = ">=2.5.4" },
     { name = "pandas", specifier = ">=2.2,<4" },
     { name = "pydantic", specifier = ">=2.11,<3" },
+    { name = "scikit-learn", marker = "extra == 'ml'", specifier = ">=1.6,<2" },
+    { name = "scipy", marker = "extra == 'ml'", specifier = ">=1.18.1" },
 ]
+provides-extras = ["ml"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "pytest", specifier = ">=8,<10" },
     { name = "ruff", specifier = ">=0.11,<1" },
-]
-ml = [
-    { name = "numpy", specifier = ">=2.5.4" },
-    { name = "scikit-learn", specifier = ">=1.6,<2" },
-    { name = "scipy", specifier = ">=1.18.1" },
 ]
 notebooks = [
     { name = "ipykernel", specifier = ">=6,<8" },

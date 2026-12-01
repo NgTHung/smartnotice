@@ -1,6 +1,8 @@
 """Verify grouped candidate filtering and offset provenance on synthetic data."""
 
+import hashlib
 import json
+import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -72,14 +74,55 @@ def test_generator_offers_a_boundary_at_the_learned_phrase_limit(notices):
 
 def test_frozen_groups_cannot_cross_splits(tmp_path):
     assignments = [
-        {"doc_id": "a", "group_id": "same", "split": "train"},
-        {"doc_id": "b", "group_id": "same", "split": "test"},
+        {"doc_id": "a", "group_id": "same", "split": "train", "text_sha256": "0" * 64},
+        {"doc_id": "b", "group_id": "same", "split": "test", "text_sha256": "1" * 64},
     ]
     write_jsonl(tmp_path / "assignments.jsonl", assignments)
     reviews = tmp_path / "reviews.jsonl"
     write_jsonl(reviews, [])
     with pytest.raises(ValueError, match="crosses frozen splits"):
         CandidateCorpus(tmp_path, reviews, synthetic=True)
+
+
+@pytest.mark.parametrize("missing", ["split", "group_id", "text_sha256"])
+def test_incomplete_frozen_assignment_names_the_document(tmp_path, missing):
+    row = {"doc_id": "example", "group_id": "group", "split": "train", "text_sha256": "0" * 64}
+    del row[missing]
+    write_jsonl(tmp_path / "assignments.jsonl", [row])
+    reviews = tmp_path / "reviews.jsonl"
+    write_jsonl(reviews, [])
+    with pytest.raises(ValueError, match=rf"example.*{missing}"):
+        CandidateCorpus(tmp_path, reviews, synthetic=True)
+
+
+def test_existing_output_and_invalid_pickle_have_safe_cli_errors(tmp_path, capsys):
+    pytest.importorskip("sklearn")
+    from smartnotice.labeling.candidate_cli import main
+
+    artifact = tmp_path / "malformed.pkl"
+    artifact.write_bytes(pickle.dumps({"artifact_version": 1}))
+    notices = tmp_path / "missing-notices.jsonl"
+    output = tmp_path / "inference.jsonl"
+    report = tmp_path / "inference.jsonl.report.json"
+    report.write_text("keep", encoding="utf-8")
+    args = [
+        "predict",
+        "--models",
+        str(artifact),
+        "--notices",
+        str(notices),
+        "--output",
+        str(output),
+    ]
+    with pytest.raises(SystemExit, match="^1$"):
+        main(args)
+    assert "already exists" in capsys.readouterr().err
+    assert report.read_text(encoding="utf-8") == "keep"
+    report.unlink()
+    with pytest.raises(SystemExit, match="^1$"):
+        main(args)
+    assert "Invalid model checkpoint" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_train_evaluate_and_predict_both_models(tmp_path):
@@ -111,6 +154,20 @@ def test_train_evaluate_and_predict_both_models(tmp_path):
     )
     names = {"logistic_combined", "forest_combined"}
     predictions = read_jsonl(output)
+    provenance = json.loads(
+        output.with_name(output.name + ".report.json").read_text(encoding="utf-8")
+    )
+    assert provenance["prediction_rows"] == len(predictions)
+    assert provenance["synthetic"] is True
+    assert (
+        provenance["checkpoint_sha256"]
+        == hashlib.sha256((train_dir / "models.pkl").read_bytes()).hexdigest()
+    )
+    notice_file = fixture / "domain_test" / "notices.jsonl"
+    assert (
+        provenance["input_hashes"]["notices"]
+        == hashlib.sha256(notice_file.read_bytes()).hexdigest()
+    )
     assert {row["system"] for row in predictions} == names
     assert all("target" not in row and "text" not in row for row in predictions)
     keys = ("system", "start", "end", "proposed_label", "score", "prediction")
@@ -118,3 +175,10 @@ def test_train_evaluate_and_predict_both_models(tmp_path):
     assert {tuple(row[key] for key in keys) for row in predictions} == {
         tuple(row[key] for key in keys) for row in expected if row["system"] in names
     }
+    real_notices = tmp_path / "real-notices.jsonl"
+    write_jsonl(real_notices, [{**row, "synthetic": False} for row in read_jsonl(notice_file)])
+    rejected = tmp_path / "rejected.jsonl"
+    with pytest.raises(SystemExit, match="^1$"):
+        main(["predict", *models, "--notices", str(real_notices), "--output", str(rejected)])
+    assert not rejected.exists()
+    assert not rejected.with_name(rejected.name + ".report.json").exists()

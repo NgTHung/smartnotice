@@ -78,15 +78,15 @@ Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/ll
 
 ## Train span candidate filters
 
-Install the model dependency group with `uv sync --locked --group ml`. Use a frozen snapshot and a completed span review ledger from the [evaluation protocol](docs/evaluation.md#compare-span-candidate-filters). Train fits both Logistic Regression and Random Forest, selects thresholds on validation, and saves the checkpoint, prediction rows and metrics in a new output directory.
+Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It fits both Logistic Regression and Random Forest, selects thresholds on validation, and saves the checkpoint, predictions and metrics. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
 
 ```sh
-uv run --group ml smartnotice-candidates train --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --output reports/generated/candidate-run
-uv run --group ml smartnotice-candidates evaluate --models reports/generated/candidate-run/models.pkl --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --split test --output reports/generated/candidate-test
-uv run --group ml smartnotice-candidates predict --models reports/generated/candidate-run/models.pkl --notices data/interim/notices.jsonl --output reports/generated/candidate-predictions.jsonl
+uv run --extra ml smartnotice-candidates train --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --output reports/generated/candidate-run
+uv run --extra ml smartnotice-candidates evaluate --models reports/generated/candidate-run/models.pkl --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --split test --output reports/generated/candidate-test
+uv run --extra ml smartnotice-candidates predict --models reports/generated/candidate-run/models.pkl --notices data/interim/notices.jsonl --output reports/generated/candidate-predictions.jsonl
 ```
 
-Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
+Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
 
 ## Find the files
 

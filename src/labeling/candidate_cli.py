@@ -5,35 +5,25 @@ import json
 import pickle
 import platform
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from time import perf_counter
 
-import scipy
-import sklearn
 from smartnotice import schemas
 from smartnotice.io import write_jsonl
 from smartnotice.labeling import (
     candidate_data,
-    candidate_experiment,
-    candidate_features,
     candidate_generation,
     candidate_metrics,
     candidates,
 )
 from smartnotice.labeling.candidate_data import HOLDOUTS, CandidateCorpus, file_sha256
-from smartnotice.labeling.candidate_experiment import (
-    evaluate_candidate_filters,
-    predict_candidate_filters,
-    train_candidate_filters,
-)
 from smartnotice.preprocessing import dates, links, text
 from smartnotice.preprocessing.split import DEFAULT_SEED
 
 _ARTIFACT_VERSION = 1
 _MODULES = (
     candidate_data,
-    candidate_experiment,
-    candidate_features,
     candidate_generation,
     candidate_metrics,
     candidates,
@@ -45,6 +35,10 @@ _MODULES = (
 
 
 def _environment():
+    import scipy
+    import sklearn
+    from smartnotice.labeling import candidate_experiment, candidate_features
+
     lock = Path("uv.lock")
     return {
         "python": platform.python_version(),
@@ -53,7 +47,8 @@ def _environment():
         "scipy": scipy.__version__,
         "uv_lock_sha256": file_sha256(lock) if lock.is_file() else None,
         "module_hashes": {
-            module.__name__: file_sha256(Path(module.__file__)) for module in _MODULES
+            module.__name__: file_sha256(Path(module.__file__))
+            for module in (*_MODULES, candidate_experiment, candidate_features)
         },
     }
 
@@ -63,23 +58,78 @@ def _write_report(output, report, predictions):
     write_jsonl(output / "predictions.jsonl", predictions)
 
 
-def _read_artifact(path):
+def _read_artifact(path: Path, environment: dict) -> tuple[dict, str]:
     # The caller must supply a local artifact from the trusted training command.
-    with path.open("rb") as file:
-        artifact = pickle.load(file)
+    data = path.read_bytes()
+    try:
+        artifact = pickle.loads(data)
+        _check_artifact_fields(artifact)
+    except (
+        pickle.UnpicklingError,
+        EOFError,
+        KeyError,
+        TypeError,
+        ValueError,
+        AttributeError,
+        ImportError,
+    ):
+        raise ValueError(f"Invalid model checkpoint: {path.name}") from None
     if (
         artifact["artifact_version"] != _ARTIFACT_VERSION
         or artifact["generator_version"] != candidate_generation.GENERATOR_VERSION
-        or artifact["environment"]["scikit_learn"] != sklearn.__version__
-        or artifact["environment"]["module_hashes"] != _environment()["module_hashes"]
+        or artifact["environment"]["scikit_learn"] != environment["scikit_learn"]
+        or artifact["environment"]["module_hashes"] != environment["module_hashes"]
     ):
         raise ValueError(
             "Model artifact requires the same code and scikit-learn version as training"
         )
-    return artifact
+    return artifact, sha256(data).hexdigest()
+
+
+def _check_artifact_fields(artifact: dict) -> None:
+    if (
+        not isinstance(artifact, dict)
+        or not {"artifact_version", "generator_version", "seed", "synthetic"} <= artifact.keys()
+    ):
+        raise ValueError("Missing checkpoint metadata")
+    if type(artifact["seed"]) is not int or type(artifact["synthetic"]) is not bool:
+        raise ValueError("Invalid checkpoint run settings")
+    environment = artifact["environment"]
+    if not isinstance(environment["scikit_learn"], str) or not isinstance(
+        environment["module_hashes"], dict
+    ):
+        raise ValueError("Invalid checkpoint environment")
+    if not isinstance(artifact["input_hashes"]["assignments"], str) or not isinstance(
+        artifact["development_groups"], dict
+    ):
+        raise ValueError("Invalid checkpoint split provenance")
+    limits, encoders, models = (artifact[key] for key in ("max_units", "encoders", "models"))
+    if set(limits) != set(candidate_generation.LABELS) or any(
+        type(limit) is not int or limit < 1 for limit in limits.values()
+    ):
+        raise ValueError("Invalid checkpoint phrase limits")
+    combined = {"logistic_combined", "forest_combined"}
+    if (
+        not all(isinstance(value, dict) for value in (encoders, models))
+        or "combined" not in encoders
+        or not combined <= models.keys()
+        or any(models[name]["encoder"] != "combined" for name in combined)
+    ):
+        raise ValueError("Missing candidate filters")
+    for spec in models.values():
+        encoder = encoders[spec["encoder"]]
+        if not (
+            callable(getattr(encoder, "transform", None))
+            and callable(getattr(spec["estimator"], "predict_proba", None))
+            and type(spec["threshold"]) in (int, float)
+            and 0 <= spec["threshold"] <= 1.01
+        ):
+            raise ValueError("Invalid model or encoder")
 
 
 def _train(args):
+    from smartnotice.labeling.candidate_experiment import train_candidate_filters
+
     start = perf_counter()
     corpus = CandidateCorpus(args.snapshot, args.reviews, synthetic=args.synthetic)
     train, validation = (corpus.load(split) for split in candidate_data.DEVELOPMENT)
@@ -93,10 +143,7 @@ def _train(args):
         "environment": _environment(),
         "input_hashes": corpus.hashes,
         "split_counts": corpus.summary,
-        "split_settings": {
-            setting: sorted({row[setting] for row in corpus.assignments.values() if setting in row})
-            for setting in ("seed", "similarity")
-        },
+        "split_settings": corpus.split_settings,
         "elapsed_seconds": perf_counter() - start,
     }
     args.output.mkdir(parents=True, exist_ok=False)
@@ -106,8 +153,11 @@ def _train(args):
 
 
 def _evaluate(args):
+    from smartnotice.labeling.candidate_experiment import evaluate_candidate_filters
+
     start = perf_counter()
-    artifact = _read_artifact(args.models)
+    environment = _environment()
+    artifact, checkpoint_hash = _read_artifact(args.models, environment)
     corpus = CandidateCorpus(args.snapshot, args.reviews, synthetic=artifact["synthetic"])
     if corpus.hashes["assignments"] != artifact["input_hashes"]["assignments"]:
         raise ValueError("Held-out evaluation requires the exact frozen training assignments")
@@ -122,10 +172,10 @@ def _evaluate(args):
             "synthetic": artifact["synthetic"],
             "seed": artifact["seed"],
             "generator_version": artifact["generator_version"],
-            "checkpoint_sha256": file_sha256(args.models),
+            "checkpoint_sha256": checkpoint_hash,
             "input_hashes": corpus.hashes,
             "split_counts": corpus.summary,
-            "environment": _environment(),
+            "environment": environment,
             "elapsed_seconds": perf_counter() - start,
             "metrics": metrics,
         },
@@ -134,13 +184,37 @@ def _evaluate(args):
 
 
 def _predict(args):
-    artifact = _read_artifact(args.models)
+    from smartnotice.labeling.candidate_experiment import predict_candidate_filters
+
+    start = perf_counter()
+    environment = _environment()
+    artifact, checkpoint_hash = _read_artifact(args.models, environment)
     notices = list(candidate_data.read_candidate_notices(args.notices).values())
+    for notice in notices:
+        if notice.synthetic != artifact["synthetic"]:
+            raise ValueError(f"Synthetic flag differs from checkpoint mode: {notice.doc_id}")
     predictions = predict_candidate_filters(artifact, notices)
+    report = {
+        "synthetic": artifact["synthetic"],
+        "checkpoint_sha256": checkpoint_hash,
+        "input_hashes": {"notices": file_sha256(args.notices)},
+        "documents": len(notices),
+        "prediction_rows": len(predictions),
+        "generator_version": artifact["generator_version"],
+        "environment": environment,
+        "elapsed_seconds": perf_counter() - start,
+    }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    with args.output.open("x", encoding="utf-8") as file:
-        for row in predictions:
-            file.write(json.dumps(row, ensure_ascii=False) + "\n")
+    created = False
+    try:
+        with args.report.open("x", encoding="utf-8") as file:
+            created = True
+            file.write(json.dumps(report, indent=2) + "\n")
+        write_jsonl(args.output, predictions, exclusive=True)
+    except OSError:
+        if created:
+            args.report.unlink(missing_ok=True)
+        raise
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -165,6 +239,17 @@ def main(argv: list[str] | None = None) -> None:
         command.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        outputs = [args.output]
+        if args.command == "predict":
+            args.report = args.output.with_name(args.output.name + ".report.json")
+            outputs.append(args.report)
+        for path in outputs:
+            if path.exists() or path.is_symlink():
+                raise ValueError(f"Output already exists: {path}")
         {"train": _train, "evaluate": _evaluate, "predict": _predict}[args.command](args)
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"numpy", "scipy", "sklearn"}:
+            raise
+        parser.exit(1, "smartnotice-candidates: install the ML extra with uv sync --extra ml\n")
     except (OSError, ValueError) as exc:
         parser.exit(1, f"smartnotice-candidates: {exc}\n")
