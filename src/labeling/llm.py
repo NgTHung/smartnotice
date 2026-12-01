@@ -6,6 +6,7 @@ import re
 from datetime import UTC, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from smartnotice.io import text_sha256 as text_sha256
 from smartnotice.labeling.validation import validate_annotation
 from smartnotice.schemas import (
     Annotation,
@@ -59,11 +60,6 @@ class DraftResponse(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     spans: list[DraftSpan]
     events: list[DraftEvent]
-
-
-def text_sha256(notice: Notice) -> str:
-    """Hash the exact prepared UTF-8 text sent for labeling."""
-    return hashlib.sha256(notice.text.encode("utf-8")).hexdigest()
 
 
 def json_sha256(value: object) -> str:

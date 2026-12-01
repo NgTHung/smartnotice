@@ -111,7 +111,11 @@ def test_similarity_threshold_still_decides_near_duplicates(notices):
 
 
 def test_split_rows_record_grouping_settings(notices):
-    assert {row["similarity"] for row in split_documents(notices, similarity=0.85)} == {0.85}
+    rows = split_documents(notices, similarity=0.85)
+    assert {row["similarity"] for row in rows} == {0.85}
+    assert [row["text_sha256"] for row in rows] == [
+        hashlib.sha256(notice.text.encode("utf-8")).hexdigest() for notice in notices
+    ]
 
 
 def test_quality_counts_documents_with_non_bmp_characters(notices):

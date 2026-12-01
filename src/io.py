@@ -1,8 +1,16 @@
 """Read and write UTF-8 JSON Lines without platform-dependent encodings."""
 
 import json
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
+
+from smartnotice.schemas import Notice
+
+
+def text_sha256(notice: Notice) -> str:
+    """Return the SHA-256 digest of a notice's exact UTF-8 prepared text."""
+    return sha256(notice.text.encode("utf-8")).hexdigest()
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:

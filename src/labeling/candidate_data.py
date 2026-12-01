@@ -5,10 +5,10 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from smartnotice.io import read_jsonl
+from pydantic import ValidationError
+from smartnotice.io import read_jsonl, text_sha256
 from smartnotice.labeling.candidates import build_candidate_targets, project_annotation_spans
-from smartnotice.labeling.llm import text_sha256
-from smartnotice.schemas import Notice, Span, SpanReview
+from smartnotice.schemas import Notice, Span, SpanReview, SplitAssignment
 
 DEVELOPMENT = ("train", "validation")
 HOLDOUTS = ("test", "domain_test")
@@ -57,40 +57,42 @@ class ReviewedNotice:
 class CandidateCorpus:
     """Load review ledgers and validate the frozen assignment before reading split text."""
 
-    def __init__(self, snapshot: Path, reviews: Path, *, synthetic: bool):
+    def __init__(
+        self, snapshot: Path, reviews: Path | None = None, *, synthetic: bool | None = None
+    ):
         self.snapshot = snapshot
         self.synthetic = synthetic
         self.assignment_path = snapshot / "assignments.jsonl"
         self.assignments = _index(self.assignment_path)
-        self.review_rows = _index(reviews)
-        self.hashes = {
-            "assignments": file_sha256(self.assignment_path),
-            "span_reviews": file_sha256(reviews),
-        }
+        self.review_rows = _index(reviews) if reviews is not None else {}
+        self.hashes = {"assignments": file_sha256(self.assignment_path)}
+        if reviews is not None:
+            self.hashes["span_reviews"] = file_sha256(reviews)
         if not self.review_rows.keys() <= self.assignments.keys():
             raise ValueError("Span review ledger includes documents outside the frozen assignments")
         groups = defaultdict(set)
-        for row in self.assignments.values():
-            if row["split"] not in (*DEVELOPMENT, *HOLDOUTS, "excluded") or not row["group_id"]:
-                raise ValueError("Invalid split or group in frozen assignments")
-            groups[row["group_id"]].add(row["split"])
+        for doc_id, row in self.assignments.items():
+            try:
+                assignment = SplitAssignment.model_validate(row)
+            except ValidationError as exc:
+                fields = ", ".join(str(error["loc"][0]) for error in exc.errors())
+                raise ValueError(f"Invalid assignment for {doc_id}: {fields}") from None
+            groups[assignment.group_id].add(assignment.split)
         if any(
             len(splits) > 1 and splits != {"domain_test", "excluded"} for splits in groups.values()
         ):
             raise ValueError("Evaluation group crosses frozen splits")
+        self.group_count = len(groups)
+        self.split_settings = {
+            key: sorted({row[key] for row in self.assignments.values() if row.get(key) is not None})
+            for key in ("seed", "similarity")
+        }
         self.source_groups = {}
         self.summary = {}
 
-    def load(self, split: str) -> list[ReviewedNotice]:
-        """Return reviewed documents for one split and record counts and input hashes.
-
-        Held-out labels must be independent or adjudicated. Documents outside
-        the review ledger are counted but do not contribute to metrics or training.
-        """
+    def load_snapshot(self, split: str) -> tuple[dict[str, Notice], dict[str, dict]]:
+        """Load version-matched notices and annotations without requiring reviews."""
         expected = {doc_id for doc_id, row in self.assignments.items() if row["split"] == split}
-        review_ids = expected & self.review_rows.keys()
-        if not review_ids:
-            raise ValueError(f"No completed SpanReview records for {split}")
         folder = self.snapshot / split
         notice_path = folder / "notices.jsonl"
         annotation_path = folder / "annotations.jsonl"
@@ -98,12 +100,11 @@ class CandidateCorpus:
         annotations = _index(annotation_path)
         if notices.keys() != expected or not annotations.keys() <= expected:
             raise ValueError(f"Input IDs do not match frozen assignments for {split}")
-        results = []
         for doc_id, notice in notices.items():
             assignment = self.assignments[doc_id]
             if text_sha256(notice) != assignment.get("text_sha256"):
                 raise ValueError(f"Prepared text hash differs from frozen assignment: {doc_id}")
-            if notice.synthetic != self.synthetic:
+            if self.synthetic is not None and notice.synthetic != self.synthetic:
                 raise ValueError(f"Synthetic flag differs from run mode: {doc_id}")
             if (split == "domain_test" and notice.source_type != "web") or (
                 notice.domain_holdout and split != "domain_test"
@@ -112,32 +113,49 @@ class CandidateCorpus:
             previous = self.source_groups.setdefault(notice.group_id, split)
             if previous != split:
                 raise ValueError("Prepared notices from one source group cross evaluated splits")
-            if doc_id not in review_ids:
-                continue
-            try:
-                review = SpanReview.model_validate(self.review_rows[doc_id])
-            except ValueError:
-                raise ValueError(f"Invalid span review: {doc_id}") from None
-            if split in HOLDOUTS and review.annotation_origin == "machine_assisted":
-                raise ValueError(
-                    f"Held-out evaluation requires independent or adjudicated spans: {doc_id}"
-                )
-            annotation = annotations.get(doc_id)
-            build_candidate_targets(notice, [], annotation, review)
-            results.append(
-                ReviewedNotice(
-                    notice,
-                    annotation,
-                    project_annotation_spans(notice, annotation),
-                    review,
-                    assignment["group_id"],
-                )
-            )
-
         self.hashes[f"{split}_notices"] = file_sha256(notice_path)
         self.hashes[f"{split}_annotations"] = file_sha256(annotation_path)
+        return notices, annotations
+
+    def reviewed_notice(self, notice: Notice, annotation: dict | None) -> ReviewedNotice:
+        """Bind a supplied notice and annotation to its matching completed review."""
+        doc_id = notice.doc_id
+        try:
+            review = SpanReview.model_validate(self.review_rows.get(doc_id))
+        except ValueError:
+            raise ValueError(f"Missing or invalid span review: {doc_id}") from None
+        assignment = self.assignments[doc_id]
+        if assignment["split"] in HOLDOUTS and review.annotation_origin == "machine_assisted":
+            raise ValueError(
+                f"Held-out evaluation requires independent or adjudicated spans: {doc_id}"
+            )
+        if annotation is None:
+            raise ValueError(f"Missing annotation for reviewed document: {doc_id}")
+        build_candidate_targets(notice, [], annotation, review)
+        return ReviewedNotice(
+            notice,
+            annotation,
+            project_annotation_spans(notice, annotation),
+            review,
+            assignment["group_id"],
+        )
+
+    def load(self, split: str) -> list[ReviewedNotice]:
+        """Return reviewed documents and count all assigned documents in the split.
+
+        Held-out labels must be independent or adjudicated. Only reviewed
+        documents contribute to metrics and training.
+        """
+        if not any(self.assignments[doc_id]["split"] == split for doc_id in self.review_rows):
+            raise ValueError(f"No completed SpanReview records for {split}")
+        notices, annotations = self.load_snapshot(split)
+        results = [
+            self.reviewed_notice(notice, annotations.get(doc_id))
+            for doc_id, notice in notices.items()
+            if doc_id in self.review_rows
+        ]
         self.summary[split] = {
-            "assigned": len(expected),
+            "assigned": len(notices),
             "reviewed": len(results),
             "sources": dict(Counter(item.notice.source_type for item in results)),
             "origins": dict(Counter(item.review.annotation_origin for item in results)),

@@ -5,6 +5,7 @@ import random
 import re
 from difflib import SequenceMatcher
 
+from smartnotice.io import text_sha256
 from smartnotice.schemas import Notice
 
 DEFAULT_SEED = 42
@@ -62,6 +63,7 @@ def split_documents(
     A group touching the domain holdout is reserved in full. Related email
     records receive `excluded` so the holdout remains web-only. Tiny corpora
     can have empty validation or test splits; exact proportions are not promised.
+    Rows bind each assignment to the SHA-256 of its exact UTF-8 prepared text.
     """
     ids = [notice.doc_id for notice in notices]
     if len(ids) != len(set(ids)):
@@ -92,6 +94,7 @@ def split_documents(
             else assignments[mapping[n.doc_id]],
             "seed": seed,
             "similarity": similarity,
+            "text_sha256": text_sha256(n),
         }
         for n in notices
     ]

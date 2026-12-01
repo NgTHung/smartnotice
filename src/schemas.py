@@ -84,6 +84,19 @@ class Span(Record):
     text: str
 
 
+class SplitAssignment(Record):
+    """Required document assignment fields, with optional grouping settings."""
+
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    doc_id: str = Field(min_length=1)
+    group_id: str = Field(min_length=1)
+    split: Literal["train", "validation", "test", "domain_test", "excluded"]
+    text_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    seed: int | None = None
+    similarity: float | None = Field(default=None, gt=0, le=1)
+
+
 class SpanCandidate(Record):
     """A proposed label and half-open Python character offsets in prepared text."""
 
