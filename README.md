@@ -76,6 +76,16 @@ uv run smartnotice suggest-labels --notices data/interim/demo/notices.jsonl --do
 
 Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/llm-labeling.md) explains `.env` configuration, batch selection, real-data approval, Label Studio review, and verified import with `import-reviewed-labels`.
 
+## Freeze applicability data
+
+Use the local v3.3 split release to prepare train and validation pairs with the same synthetic student profiles.
+
+```powershell
+uv run smartnotice freeze-applicability-data --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --output data/processed/applicability-v3_3-panel32-seed42
+```
+
+Use a new output directory for each run. Keep the generated files private and out of Git. The [applicability data contract](docs/interface.md#freeze-applicability-data) describes the files and their provenance.
+
 ## Find the files
 
 | Path | Purpose |

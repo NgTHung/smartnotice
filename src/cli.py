@@ -11,6 +11,10 @@ from smartnotice.collectors.local import collect_emails, save_source
 from smartnotice.collectors.web import WebCollector
 from smartnotice.demo import run_demo
 from smartnotice.io import read_jsonl, write_jsonl
+from smartnotice.labeling.applicability_snapshot import (
+    DEFAULT_PROFILE_COUNT,
+    freeze_applicability_data,
+)
 from smartnotice.labeling.llm import (
     has_privacy_clearance,
     has_provider_approval,
@@ -123,6 +127,13 @@ def main(argv: list[str] | None = None) -> None:
         "--output", type=Path, default=Path("data/processed/profiles.jsonl")
     )
     profile_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    freeze = commands.add_parser(
+        "freeze-applicability-data", help="Freeze grouped train and validation pairs"
+    )
+    freeze.add_argument("--split-dir", type=Path, required=True)
+    freeze.add_argument("--output", type=Path, required=True)
+    freeze.add_argument("--profile-count", type=int, default=DEFAULT_PROFILE_COUNT)
+    freeze.add_argument("--seed", type=int, default=DEFAULT_SEED)
     for name in [
         "split",
         "quality",
@@ -304,6 +315,17 @@ def main(argv: list[str] | None = None) -> None:
             write_jsonl(args.output, designed)
             _json(args.output.with_suffix(".record.json"), record)
             print(f"Generated {len(designed)} profiles: {args.output}")
+        elif args.command == "freeze-applicability-data":
+            record = freeze_applicability_data(
+                args.split_dir,
+                args.output,
+                profile_count=args.profile_count,
+                seed=args.seed,
+            )
+            counts = ", ".join(
+                f"{split}={summary['pairs']}" for split, summary in record["splits"].items()
+            )
+            print(f"Froze {record['profile_count']} profiles ({counts} pairs): {args.output}")
         else:
             notices = _load(args.notices, Notice)
             if args.command == "split":

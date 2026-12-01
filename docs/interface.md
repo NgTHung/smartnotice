@@ -81,6 +81,14 @@ Pair generation also abstains when an otherwise matching event has a CONDITION a
 
 Generated pairs retain `doc_id`, event/profile IDs, original evidence text, profile fields, a label, and rule provenance. `annotation_sha256` hashes the curated annotation row and `profile_set_sha256` hashes the ordered list of profile rows, both as canonical JSON with sorted keys. They are silver labels derived from annotations, not independent human judgments. Model inputs exclude constraint fields, label provenance, and rule reasons. Assign pair splits by joining document split assignments; never split pairs independently.
 
+## Freeze applicability data
+
+`freeze-applicability-data` creates a fixed train and validation dataset from a frozen split release. It checks the SHA-256 values in the release's `checksums.json` for `record.json`, `assignments.jsonl`, and each split's `notices.jsonl` and `annotations.jsonl`. It verifies document coverage, prepared-text hashes, and group assignments. A group assigned to train or validation must belong entirely to that split. The command reads notice and annotation data from train and validation.
+
+The command creates synthetic profiles from train annotations and selects 32 profiles by default. Both splits use the same selected profiles. Specify `--profile-count` or `--seed` to change the selection. The seed defaults to [`DEFAULT_SEED`](../src/preprocessing/split.py), which is 42. The usual applicability rules generate silver labels, including `UNCLEAR` for events without an AUDIENCE argument.
+
+The new output directory contains `profiles.jsonl`, a byte-identical copy of `assignments.jsonl`, `train/pairs.jsonl`, `validation/pairs.jsonl`, and `record.json`. The record identifies `dataset_release` and maps file names to hashes in `source_sha256` and `output_sha256`. `seed`, `profile_bank_count`, `profile_count`, and `profile_set_sha256` record the selection. `label_origin` is `constraint_rule` and `assume_all_students_without_audience` is `false`. The document, event, pair, and class counts in `splits` describe the generated dataset. Keep these files private because the pairs contain prepared notice text.
+
 ## Separate evaluation groups
 
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.
