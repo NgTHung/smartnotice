@@ -12,7 +12,9 @@ from smartnotice.io import read_jsonl, write_jsonl
 from smartnotice.labeling.candidate_data import CandidateCorpus
 from smartnotice.labeling.candidate_generation import LABELS, generate_span_candidates
 from smartnotice.labeling.candidate_metrics import evaluate_candidates
+from smartnotice.preprocessing.split import group_documents
 from smartnotice.preprocessing.text import segment_sentences
+from smartnotice.schemas import Notice
 
 
 def test_candidate_generator_preserves_overlap_and_repeated_offsets(notices):
@@ -154,13 +156,34 @@ def test_existing_output_and_invalid_pickle_have_safe_cli_errors(tmp_path, capsy
     assert not output.exists()
 
 
-def test_train_evaluate_and_predict_both_models(tmp_path):
-    pytest.importorskip("sklearn")
-    from smartnotice.labeling.candidate_cli import main
-
+@pytest.fixture
+def candidate_snapshot(tmp_path):
     fixture = tmp_path / "fixture"
     script = Path(__file__).resolve().parents[1] / "tools/create_candidate_demo.py"
     subprocess.run([sys.executable, str(script), str(fixture)], check=True)
+    return fixture
+
+
+def test_demo_families_stay_in_one_split(candidate_snapshot):
+    rows = read_jsonl(candidate_snapshot / "assignments.jsonl")
+    split_by_id = {row["doc_id"]: row["split"] for row in rows}
+    notices = [
+        Notice.model_validate(row)
+        for path in sorted(candidate_snapshot.glob("*/notices.jsonl"))
+        for row in read_jsonl(path)
+    ]
+    for ordered in (notices, list(reversed(notices))):
+        groups = group_documents(ordered, similarity=0.8)
+        assert len(set(groups.values())) == len(
+            {(group, split_by_id[doc]) for doc, group in groups.items()}
+        )
+
+
+def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot):
+    pytest.importorskip("sklearn")
+    from smartnotice.labeling.candidate_cli import main
+
+    fixture = candidate_snapshot
     shared = ["--snapshot", str(fixture), "--reviews", str(fixture / "span-reviews.jsonl")]
     train_dir = tmp_path / "train"
     main(["train", "--synthetic", *shared, "--output", str(train_dir)])
