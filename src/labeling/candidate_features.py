@@ -1,5 +1,7 @@
 """Encode inference-time candidate and context features as a sparse matrix."""
 
+import re
+
 from numpy import float32
 from scipy.sparse import csr_matrix, hstack
 from sklearn.feature_extraction import DictVectorizer
@@ -11,6 +13,10 @@ from smartnotice.schemas import Notice, SpanCandidate
 
 CONTEXT_CHARS = 100
 _CUES = ("trước ngày", "sinh viên", "không cần", "đã", "chưa", "trừ", "nếu")
+_CUE_PATTERNS = {
+    cue: re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, cue.split())) + r"(?!\w)", re.I)
+    for cue in _CUES
+}
 
 
 def _mask_urls(text):
@@ -21,8 +27,10 @@ def candidate_feature_row(notice: Notice, candidate: SpanCandidate) -> dict:
     """Extract fields available at prediction time without IDs or annotation evidence."""
     text = notice.text
     start, end = candidate.start, candidate.end
-    left = text[max(0, start - CONTEXT_CHARS) : start]
-    right = text[end : end + CONTEXT_CHARS]
+    context_start = max(0, start - CONTEXT_CHARS)
+    context_end = min(len(text), end + CONTEXT_CHARS)
+    left = text[context_start:start]
+    right = text[end:context_end]
     surface = candidate.text
     line_start = text.rfind("\n", 0, start) + 1
     line_end = text.find("\n", end)
@@ -39,8 +47,10 @@ def candidate_feature_row(notice: Notice, candidate: SpanCandidate) -> dict:
     }
     if sentence is not None:
         structured["sentence_position"] = (start - sentence.start) / (sentence.end - sentence.start)
-    for cue in _CUES:
-        structured["cue:" + cue] = float(cue in (left + surface + right).casefold())
+    for cue, pattern in _CUE_PATTERNS.items():
+        # Inspect one character outside the window for the trailing word boundary.
+        match = pattern.search(text, context_start, min(len(text), context_end + 1))
+        structured["cue:" + cue] = float(match is not None and match.end() <= context_end)
     return {
         "surface": _mask_urls(surface),
         "context": _mask_urls(left) + " <span> " + _mask_urls(right),

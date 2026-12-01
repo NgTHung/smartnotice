@@ -160,6 +160,7 @@ def train_candidate_filters(
         raise ValueError("Validation requires at least one generated gold candidate")
     parameters, cv = _cv(train, seed)
     artifact = {"max_units": limits, "encoders": {}, "models": {}}
+    validation_scores = {}
     for mode, settings in _FEATURE_MODES.items():
         encoder = CandidateFeatures(**settings).fit(train_batch.rows)
         artifact["encoders"][mode] = encoder
@@ -168,15 +169,16 @@ def train_candidate_filters(
         families = tuple(_GRID) if mode == "combined" else ("logistic",)
         for family in families:
             model = _fit(_model(family, parameters[family], seed), x_train, train_batch)
-            threshold = select_threshold(
-                _probabilities(model, x_val), val_batch.targets, gold_count
-            )
-            artifact["models"][f"{family}_{mode}"] = {
+            name = f"{family}_{mode}"
+            probabilities = _probabilities(model, x_val)
+            threshold = select_threshold(probabilities, val_batch.targets, gold_count)
+            validation_scores[name] = (probabilities, threshold)
+            artifact["models"][name] = {
                 "encoder": mode,
                 "estimator": model,
                 "threshold": threshold,
             }
-    metrics, predictions = _evaluate(artifact, val_batch)
+    metrics, predictions = _measure(val_batch, validation_scores)
     return (
         artifact,
         {
@@ -199,14 +201,18 @@ def train_candidate_filters(
 
 
 def _evaluate(artifact, batch):
-    scores = {"rules": ([1.0] * len(batch.targets), 1.0)}
+    scores = {}
     matrices = {}
     for mode, encoder in artifact["encoders"].items():
         matrices[mode] = encoder.transform(batch.rows) if batch.rows else None
     for name, spec in artifact["models"].items():
         probabilities = _probabilities(spec["estimator"], matrices[spec["encoder"]])
         scores[name] = probabilities, spec["threshold"]
+    return _measure(batch, scores)
 
+
+def _measure(batch, model_scores):
+    scores = {"rules": ([1.0] * len(batch.targets), 1.0), **model_scores}
     metrics = {}
     predictions = []
     for name, (probabilities, threshold) in scores.items():
