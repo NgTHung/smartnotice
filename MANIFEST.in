@@ -6,4 +6,6 @@ recursive-include notebooks *.ipynb
 recursive-include data/raw/examples *.md *.eml *.html *.json *.jsonl
 recursive-include data/annotations/examples *.jsonl
 include data/annotations/README.md data/annotations/label_studio.xml
+include tests/applicability_fixture.py
 recursive-include reports *.md
+prune reports/generated

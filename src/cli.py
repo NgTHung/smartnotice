@@ -134,6 +134,13 @@ def main(argv: list[str] | None = None) -> None:
     freeze.add_argument("--output", type=Path, required=True)
     freeze.add_argument("--profile-count", type=int, default=DEFAULT_PROFILE_COUNT)
     freeze.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    features = commands.add_parser(
+        "build-applicability-features", help="Export features for frozen applicability pairs"
+    )
+    features.add_argument("--split-dir", type=Path, required=True)
+    features.add_argument("--snapshot", type=Path, required=True)
+    features.add_argument("--output", type=Path, required=True)
+    features.add_argument("--lexicon", type=Path, help="Override the packaged audience lexicon")
     for name in [
         "split",
         "quality",
@@ -326,6 +333,23 @@ def main(argv: list[str] | None = None) -> None:
                 f"{split}={summary['pairs']}" for split, summary in record["splits"].items()
             )
             print(f"Froze {record['profile_count']} profiles ({counts} pairs): {args.output}")
+        elif args.command == "build-applicability-features":
+            from smartnotice.modeling.applicability_feature_snapshot import (
+                build_applicability_features,
+            )
+            from smartnotice.modeling.lexicon import DEFAULT_LEXICON_PATH
+
+            record = build_applicability_features(
+                args.split_dir,
+                args.snapshot,
+                args.output,
+                lexicon_path=args.lexicon or DEFAULT_LEXICON_PATH,
+            )
+            shapes = ", ".join(
+                f"{split}={summary['rows']}x{summary['features']}"
+                for split, summary in record["splits"].items()
+            )
+            print(f"Built applicability features ({shapes}): {args.output}")
         else:
             notices = _load(args.notices, Notice)
             if args.command == "split":

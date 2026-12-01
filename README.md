@@ -86,6 +86,14 @@ uv run smartnotice freeze-applicability-data --split-dir data/annotations/split_
 
 Use a new output directory for each run. Keep the generated files private and out of Git. The [applicability data contract](docs/interface.md#freeze-applicability-data) describes the files and their provenance.
 
+Build the structured comparison features from the frozen pairs and the original split release.
+
+```powershell
+uv run smartnotice build-applicability-features --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --snapshot data/processed/applicability-v3_3-panel32-seed42 --output data/processed/applicability-v3_3-panel32-seed42-features
+```
+
+The train and validation matrices use the same column order and each row maps to its frozen pair. See the [feature contract](docs/interface.md#build-applicability-features) for the row mapping and the scope of the features.
+
 ## Find the files
 
 | Path | Purpose |

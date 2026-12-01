@@ -7,8 +7,11 @@ requires-python = ">=3.12,<3.15"
 dependencies = [
   "beautifulsoup4>=4.13,<5",
   "httpx>=0.28,<1",
+  "numpy>=1.26,<3",
   "pandas>=2.2,<4",
   "pydantic>=2.11,<3",
+  "scikit-learn>=1.6,<2",
+  "scipy>=1.11,<2",
 ]
 
 [project.scripts]
@@ -19,8 +22,11 @@ requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["smartnotice", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling"]
+packages = ["smartnotice", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling", "smartnotice.modeling"]
 package-dir = {smartnotice = "src"}
+
+[tool.setuptools.package-data]
+"smartnotice.modeling" = ["applicability_lexicon.json"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]

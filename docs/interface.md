@@ -89,6 +89,14 @@ The command creates synthetic profiles from train annotations and selects 32 pro
 
 The new output directory contains `profiles.jsonl`, a byte-identical copy of `assignments.jsonl`, `train/pairs.jsonl`, `validation/pairs.jsonl`, and `record.json`. The record identifies `dataset_release` and maps file names to hashes in `source_sha256` and `output_sha256`. `seed`, `profile_bank_count`, `profile_count`, and `profile_set_sha256` record the selection. `label_origin` is `constraint_rule` and `assume_all_students_without_audience` is `false`. The document, event, pair, and class counts in `splits` describe the generated dataset. Keep these files private because the pairs contain prepared notice text.
 
+## Build applicability features
+
+`build-applicability-features` verifies the frozen pair files, profiles, assignments, and original train and validation inputs against the snapshot record. It uses linked AUDIENCE and CONDITION text from the release annotations, optional reference dates, source type, and profile attributes. The feature builder and draft Vietnamese lexicon come from [PR #23 at commit `8340811`](https://github.com/NgTHung/smartnotice/tree/8340811).
+
+The command fits the structured column layout on train and applies it to validation. Both matrices include cue, profile, source, and profile-comparison features. TF-IDF is disabled for this export. Pair IDs, labels, rule reasons, and the constraints used to generate labels stay outside the matrices.
+
+Each split directory contains `features.npz`, a SciPy CSR matrix, and `rows.jsonl`, in the same row order as the input pairs. Each row record has `doc_id`, `event_id`, `profile_id`, `group_id`, and the silver `label`. The top-level `feature_names.json` lists column names in matrix order. `record.json` stores matrix dimensions, input and output hashes, library versions, the lexicon hash, and the input release review status when available. Its `audience_source=human` identifies the annotation-backed input mode and keeps the release's original review status. Use a new output directory and keep these artifacts in private workspace storage.
+
 ## Separate evaluation groups
 
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.
