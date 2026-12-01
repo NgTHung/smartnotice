@@ -71,12 +71,20 @@ class CandidateCorpus:
         if not self.review_rows.keys() <= self.assignments.keys():
             raise ValueError("Span review ledger includes documents outside the frozen assignments")
         groups = defaultdict(set)
+        group_by_text = {}
         for doc_id, row in self.assignments.items():
             try:
                 assignment = SplitAssignment.model_validate(row)
             except ValidationError as exc:
                 fields = ", ".join(str(error["loc"][0]) for error in exc.errors())
                 raise ValueError(f"Invalid assignment for {doc_id}: {fields}") from None
+            first_doc, first_group = group_by_text.setdefault(
+                assignment.text_sha256, (doc_id, assignment.group_id)
+            )
+            if first_group != assignment.group_id:
+                raise ValueError(
+                    f"Identical prepared text belongs to different groups: {first_doc} and {doc_id}"
+                )
             groups[assignment.group_id].add(assignment.split)
         if any(
             len(splits) > 1 and splits != {"domain_test", "excluded"} for splits in groups.values()

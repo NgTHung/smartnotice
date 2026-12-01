@@ -84,6 +84,35 @@ def test_frozen_groups_cannot_cross_splits(tmp_path):
         CandidateCorpus(tmp_path, reviews, synthetic=True)
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "same_group", "reject"),
+    [
+        ("train", "test", False, True),
+        ("train", "train", False, True),
+        ("train", "train", True, False),
+        ("domain_test", "excluded", True, False),
+    ],
+)
+def test_frozen_text_hashes_cannot_cross_groups(tmp_path, first, second, same_group, reject):
+    write_jsonl(
+        tmp_path / "assignments.jsonl",
+        [
+            {
+                "doc_id": doc,
+                "group_id": "shared" if same_group else doc,
+                "split": split,
+                "text_sha256": "0" * 64,
+            }
+            for doc, split in (("a", first), ("b", second))
+        ],
+    )
+    if reject:
+        with pytest.raises(ValueError, match="Identical prepared text belongs to different groups"):
+            CandidateCorpus(tmp_path)
+    else:
+        assert len(CandidateCorpus(tmp_path).assignments) == 2
+
+
 @pytest.mark.parametrize("missing", ["split", "group_id", "text_sha256"])
 def test_incomplete_frozen_assignment_names_the_document(tmp_path, missing):
     row = {"doc_id": "example", "group_id": "group", "split": "train", "text_sha256": "0" * 64}
