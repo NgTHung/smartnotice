@@ -10,7 +10,7 @@ from typing import get_args
 
 import numpy as np
 from scipy.sparse import save_npz
-from smartnotice.io import read_jsonl, write_jsonl
+from smartnotice.io import file_sha256, read_jsonl, verify_file_hashes, write_jsonl
 from smartnotice.modeling.applicability_features import FeatureBuilder, build_inputs
 from smartnotice.modeling.lexicon import DEFAULT_LEXICON_PATH, load_lexicon
 from smartnotice.schemas import Annotation, Applicability, Notice
@@ -22,24 +22,6 @@ _PARTITION_FILES = tuple(
 _PAIR_FILES = tuple(f"{split}/pairs.jsonl" for split in _SPLITS)
 _ROW_KEYS = ("doc_id", "event_id", "profile_id")
 _LABELS = get_args(Applicability)
-
-
-def _file_sha256(path: Path) -> str:
-    return sha256(path.read_bytes()).hexdigest()
-
-
-def _verify_hashes(
-    root: Path, expected: object, names: tuple[str, ...], description: str
-) -> dict[str, str]:
-    if not isinstance(expected, dict):
-        raise ValueError(f"Missing {description} checksums in snapshot record")
-    hashes = {}
-    for name in names:
-        digest = _file_sha256(root / name)
-        if digest != expected.get(name):
-            raise ValueError(f"{description} checksum mismatch for {name}")
-        hashes[name] = digest
-    return hashes
 
 
 def _row_metadata(
@@ -96,13 +78,13 @@ def build_applicability_features(
     if not isinstance(snapshot, dict) or snapshot.get("label_origin") != "constraint_rule":
         raise ValueError("Expected an applicability snapshot with constraint-rule labels")
     profile_set_sha256 = snapshot["profile_set_sha256"]
-    release_hashes = _verify_hashes(
+    release_hashes = verify_file_hashes(
         split_dir,
         snapshot.get("source_sha256"),
         ("assignments.jsonl", *_PARTITION_FILES),
         "Release",
     )
-    snapshot_hashes = _verify_hashes(
+    snapshot_hashes = verify_file_hashes(
         snapshot_dir,
         snapshot.get("output_sha256"),
         ("assignments.jsonl", "profiles.jsonl", *_PAIR_FILES),
@@ -161,14 +143,14 @@ def build_applicability_features(
             record["splits"][split] = {"rows": matrix.shape[0], "features": matrix.shape[1]}
             for filename in ("rows.jsonl", "features.npz"):
                 name = f"{split}/{filename}"
-                record["output_sha256"][name] = _file_sha256(staging / name)
+                record["output_sha256"][name] = file_sha256(staging / name)
 
         names_path = staging / "feature_names.json"
         names_path.write_text(
             json.dumps(builder.feature_names, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        record["output_sha256"][names_path.name] = _file_sha256(names_path)
+        record["output_sha256"][names_path.name] = file_sha256(names_path)
         (staging / "record.json").write_text(
             json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )

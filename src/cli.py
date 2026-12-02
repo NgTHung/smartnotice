@@ -141,6 +141,25 @@ def main(argv: list[str] | None = None) -> None:
     features.add_argument("--snapshot", type=Path, required=True)
     features.add_argument("--output", type=Path, required=True)
     features.add_argument("--lexicon", type=Path, help="Override the packaged audience lexicon")
+    train = commands.add_parser(
+        "train-applicability", help="Train three classifiers and score frozen validation pairs"
+    )
+    train.add_argument("--features", type=Path, required=True)
+    train.add_argument("--output", type=Path, required=True)
+    train.add_argument("--seeds", type=int, nargs="+", help="Training seeds (default: 42 43 44)")
+    tune = commands.add_parser(
+        "tune-applicability-mlp", help="Select MLP settings on grouped train folds"
+    )
+    tune.add_argument("--features", type=Path, required=True)
+    tune.add_argument("--output", type=Path, required=True)
+    tune.add_argument("--seeds", type=int, nargs="+", help="Refit seeds (default: 42 43 44)")
+    decision = commands.add_parser(
+        "apply-applicability-decision",
+        help="Apply a fixed confidence rule to saved MLP predictions",
+    )
+    decision.add_argument("--run", type=Path, required=True)
+    decision.add_argument("--output", type=Path, required=True)
+    decision.add_argument("--threshold", type=float, help="Confidence threshold (default: 0.60)")
     for name in [
         "split",
         "quality",
@@ -350,6 +369,45 @@ def main(argv: list[str] | None = None) -> None:
                 for split, summary in record["splits"].items()
             )
             print(f"Built applicability features ({shapes}): {args.output}")
+        elif args.command == "train-applicability":
+            from smartnotice.modeling.applicability_training import (
+                DEFAULT_SEEDS,
+                train_applicability,
+            )
+
+            metrics = train_applicability(
+                args.features, args.output, seeds=args.seeds or DEFAULT_SEEDS
+            )
+            print("Event-weighted Macro-F1 on silver validation")
+            for model, scores in metrics["models"].items():
+                summary = scores["summary"]["macro_f1"]
+                print(f"{model}: {summary['mean']:.4f} ± {summary['std']:.4f}")
+            print(f"Saved metrics and predictions to {args.output}")
+        elif args.command == "tune-applicability-mlp":
+            import logging
+
+            from smartnotice.modeling.applicability_training import DEFAULT_SEEDS
+            from smartnotice.modeling.applicability_tuning import tune_applicability_mlp
+
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
+            metrics = tune_applicability_mlp(
+                args.features, args.output, seeds=args.seeds or DEFAULT_SEEDS
+            )
+            score = metrics["models"]["mlp"]["summary"]["macro_f1"]
+            print(f"Tuned MLP validation Macro-F1: {score['mean']:.4f} ± {score['std']:.4f}")
+            print(f"Saved selection, metrics, and timings to {args.output}")
+        elif args.command == "apply-applicability-decision":
+            from smartnotice.modeling.applicability_decision import (
+                DEFAULT_DECISION_THRESHOLD,
+                apply_applicability_decision,
+            )
+
+            threshold = DEFAULT_DECISION_THRESHOLD if args.threshold is None else args.threshold
+            metrics = apply_applicability_decision(args.run, args.output, threshold=threshold)
+            base = metrics["reference"]["mlp"]["macro_f1"]["mean"]
+            score = metrics["mlp_fixed_threshold"]["summary"]["macro_f1"]["mean"]
+            print(f"MLP Macro-F1 {base:.4f}, with threshold {threshold:g}: {score:.4f}")
+            print(f"Saved final predictions and metrics to {args.output}")
         else:
             notices = _load(args.notices, Notice)
             if args.command == "split":

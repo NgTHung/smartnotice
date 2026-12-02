@@ -97,6 +97,48 @@ The command fits the structured column layout on train and applies it to validat
 
 Each split directory contains `features.npz`, a SciPy CSR matrix, and `rows.jsonl`, in the same row order as the input pairs. Each row record has `doc_id`, `event_id`, `profile_id`, `group_id`, and the silver `label`. The top-level `feature_names.json` lists column names in matrix order. `record.json` stores matrix dimensions, input and output hashes, library versions, the lexicon hash, and the input release review status when available. Its `audience_source=human` identifies the annotation-backed input mode and keeps the release's original review status. Use a new output directory and keep these artifacts in private workspace storage.
 
+## Train and score applicability models
+
+`train-applicability` reads the frozen train and validation feature matrices. It verifies the recorded input hashes, matrix dimensions, row alignment, and split boundaries for documents and groups. It fits a single `MaxAbsScaler` on train and applies that transform to both matrices. All three estimators use the same scaled features.
+
+Each seed fits scikit-learn Logistic Regression with L-BFGS, Random Forest, and a multilayer perceptron with one hidden layer of 32 units and Adam. The multilayer perceptron trains with internal early stopping disabled. The command uses fixed model settings and scores the rule-derived silver labels on validation. The default seeds are 42, 43, and 44. Use `--seeds` to supply a different list.
+
+The weighted confusion and Macro-F1 calculation follow the evaluation code in PR #23. [Scoring implementation at commit `8340811`](https://github.com/NgTHung/smartnotice/blob/8340811/src/modeling/applicability_training.py)
+
+The command writes three files in a new output directory.
+
+| File | Contents |
+|---|---|
+| `metrics.json` | Event-weighted Macro-F1, APPLIES recall, precision, recall, and F1 by class, and a weighted confusion matrix for each model and seed. The label order is `APPLIES`, `NOT_APPLIES`, `UNCLEAR`. Confusion rows hold reference labels and columns hold predictions. Each document/event contributes total weight one across its profiles. Summaries include the mean and population standard deviation across seeds. |
+| `predictions.jsonl` | One validation row per model, seed, and pair, with `doc_id`, `event_id`, `profile_id`, `group_id`, the silver `label`, the `predicted_label`, and class probabilities. |
+| `record.json` | Model and seed settings, split counts, input and output SHA-256 hashes, and software versions. |
+
+These scores measure agreement with silver labels on the fixed validation split. See the [evaluation protocol](evaluation.md#measure-applicability) for later evaluation against reviewed labels. Keep the generated files private and out of Git.
+
+## Tune the applicability MLP
+
+`tune-applicability-mlp` compares four predefined configurations on the frozen structured feature export. Selection uses three `GroupKFold` folds within train, keeping each document group in one fold. Each `MaxAbsScaler` fits on the training portion of its fold. All candidate fits use model seed 42. The configuration with the highest event-weighted Macro-F1 on the pooled out-of-fold predictions is selected.
+
+The command refits the scaler and selected MLP on all of train, then scores the fixed validation pairs with silver labels. Final fits use seeds 42, 43, and 44 by default. Use `--seeds` to supply a different list for these fits. The tuned run can serve as input to `apply-applicability-decision`.
+
+The new output directory contains `metrics.json`, `predictions.jsonl`, and `record.json` in the [training format](#train-and-score-applicability-models), with entries for MLP. It also contains `folds.jsonl`, which maps each train `group_id` to a zero-based fold, and `selection.json`, which records the selection criterion, candidate settings and scores, and elapsed fit times and warnings per fold. The run record stores the measured final fit times. Keep these outputs in private workspace storage.
+
+## Apply the MLP decision threshold
+
+`apply-applicability-decision` reads a saved training run and verifies the recorded hashes of its metrics and predictions. It checks the MLP labels and probabilities before scoring. The command uses the same validation pairs, seeds, and event weights as the source run.
+
+The decision keeps the highest-probability label when its probability meets or exceeds the threshold and returns `UNCLEAR` below it. Ties follow the label order `APPLIES`, `NOT_APPLIES`, `UNCLEAR`. The threshold defaults to 0.60 and stays fixed throughout the run. The command uses the saved MLP probabilities directly.
+
+Each run writes three files to a new output directory.
+
+| File | Contents |
+|---|---|
+| `metrics.json` | Source model summaries and the event-weighted scores for MLP after the decision rule. The scores use the source validation set's rule-derived silver labels. |
+| `predictions.jsonl` | MLP rows with the original probabilities and the final `predicted_label`. `original_predicted_label` records the source label, `confidence` records the highest original probability, and `changed_to_unclear` identifies a label that the rule changed to `UNCLEAR`. |
+| `record.json` | Source run provenance, threshold, and hashes for the input and generated files. |
+
+Keep the generated outputs in private workspace storage and out of Git.
+
 ## Separate evaluation groups
 
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.

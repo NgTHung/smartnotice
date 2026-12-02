@@ -94,6 +94,32 @@ uv run smartnotice build-applicability-features --split-dir data/annotations/spl
 
 The train and validation matrices use the same column order and each row maps to its frozen pair. See the [feature contract](docs/interface.md#build-applicability-features) for the row mapping and the scope of the features.
 
+## Train and score applicability models
+
+Train Logistic Regression, Random Forest, and a multilayer perceptron (MLP) on the frozen feature matrix. The command scores all three on the same validation pairs with rule-derived silver labels.
+
+```powershell
+uv run smartnotice train-applicability --features data/processed/applicability-v3_3-panel32-seed42-features --output reports/generated/applicability/v3_3-structured-seeds42-44
+```
+
+Use a new output directory for each run. Keep the scores, predictions, and run record in private workspace storage. The [training contract](docs/interface.md#train-and-score-applicability-models) describes the seed settings and generated files.
+
+Tune the MLP on three grouped folds of train, then score the selected configuration on the same validation pairs.
+
+```powershell
+uv run --locked smartnotice tune-applicability-mlp --features data/processed/applicability-v3_3-panel32-seed42-features --output reports/generated/applicability/v3_3-mlp-tuned
+```
+
+The tuning run records elapsed fit times for the folds and final refits. [Tuning contract](docs/interface.md#tune-the-applicability-mlp)
+
+Apply a fixed confidence threshold to the saved MLP probabilities and compare the labels on the same validation pairs.
+
+```powershell
+uv run smartnotice apply-applicability-decision --run reports/generated/applicability/v3_3-structured-seeds42-44 --output reports/generated/applicability/v3_3-mlp-decision-060 --threshold 0.60
+```
+
+Pass the tuned run directory as `--run` to apply the same threshold to its predictions. Use a new output directory and keep the generated files private. [Decision contract](docs/interface.md#apply-the-mlp-decision-threshold)
+
 ## Find the files
 
 | Path | Purpose |
