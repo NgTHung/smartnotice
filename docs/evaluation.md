@@ -34,6 +34,8 @@ GroupKFold uses up to three folds inside train and keeps each frozen group toget
 
 Refit the selected configurations on all reviewed train documents. Score validation at the frozen thresholds and report threshold 0.5 as a reference. The `group_cv` report records the trials and the selected configuration's pooled and per-fold statistics. Those statistics describe model selection on train. Use validation or a reserved holdout to assess generalization. Freeze the checkpoint before opening test or domain test. Run additional seeds with separate output directories and aggregate their results over the same reviewed population.
 
+With `--tune-thresholds-on-validation`, search the distinct validation scores of each refitted model for the threshold that maximizes exact typed-span F1. This mode requires at least one generated candidate that matches a validation span. Hyperparameters and feature fitting remain scoped to train. The validation score describes threshold selection in this mode. Use a reserved holdout to measure generalization.
+
 Before filtering, measure exact candidate recall and same-label overlap coverage against all gold spans. After filtering, report binary metrics on generated candidates and exact typed-span metrics against all gold spans. Compare gold missed by generation with generated gold rejected by the filter. Report per-label and per-source denominators. Undefined ratios are null.
 
 ## Measure applicability

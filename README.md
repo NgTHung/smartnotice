@@ -86,7 +86,7 @@ uv run --extra ml smartnotice-candidates evaluate --models reports/generated/can
 uv run --extra ml smartnotice-candidates predict --models reports/generated/candidate-run/models.pkl --notices data/interim/notices.jsonl --output reports/generated/candidate-predictions.jsonl
 ```
 
-Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
+Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
 
 ## Find the files
 
