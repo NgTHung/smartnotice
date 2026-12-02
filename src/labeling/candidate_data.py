@@ -108,6 +108,7 @@ class CandidateCorpus:
         annotations = _index(annotation_path)
         if notices.keys() != expected or not annotations.keys() <= expected:
             raise ValueError(f"Input IDs do not match frozen assignments for {split}")
+        frozen_group_by_source = {}
         for doc_id, notice in notices.items():
             assignment = self.assignments[doc_id]
             if text_sha256(notice) != assignment.get("text_sha256"):
@@ -121,6 +122,11 @@ class CandidateCorpus:
             previous = self.source_groups.setdefault(notice.group_id, split)
             if previous != split:
                 raise ValueError("Prepared notices from one source group cross evaluated splits")
+            frozen_group = frozen_group_by_source.setdefault(
+                notice.group_id, assignment["group_id"]
+            )
+            if frozen_group != assignment["group_id"]:
+                raise ValueError("One source group belongs to different frozen groups")
         self.hashes[f"{split}_notices"] = file_sha256(notice_path)
         self.hashes[f"{split}_annotations"] = file_sha256(annotation_path)
         return notices, annotations

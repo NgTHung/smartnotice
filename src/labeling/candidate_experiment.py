@@ -1,6 +1,7 @@
 """Train and apply both candidate filters on the same reviewed candidate batches."""
 
 from dataclasses import dataclass
+from itertools import chain
 from math import ceil
 from typing import cast
 
@@ -17,11 +18,13 @@ from smartnotice.schemas import CandidateTarget, Notice, SpanLabel
 # Used when train contains no examples of a label. Structural time/URL patterns
 # do not use these phrase limits.
 _FALLBACK_UNITS = 12
+_DEFAULT_THRESHOLD = 0.5
+# Order equally scoring configurations from stronger to weaker regularization.
 _GRID = {
-    "logistic": [{"C": value} for value in (1.0, 0.1, 10.0)],
+    "logistic": [{"C": value} for value in (0.1, 1.0, 10.0)],
     "forest": [
         {"max_depth": depth, "min_samples_leaf": leaf}
-        for depth, leaf in ((15, 2), (15, 5), (None, 2), (None, 5))
+        for depth, leaf in ((4, 5), (8, 5), (8, 2), (15, 2))
     ],
 }
 _FEATURE_MODES = {
@@ -110,68 +113,120 @@ def _probabilities(model, matrix):
     return model.predict_proba(matrix)[:, 1].tolist() if matrix is not None else []
 
 
-def _cv(documents, seed):
-    choices = {name: params[0] for name, params in _GRID.items()}
+def _grouped_batches(documents):
     groups = [item.group_id for item in documents]
     folds = min(3, len(set(groups)))
     if folds < 2:
-        return choices, {"status": "insufficient_groups"}
+        return [], "insufficient_groups"
     batches = []
-    for train_ids, dev_ids in GroupKFold(n_splits=folds).split(documents, groups=groups):
+    for train_ids, held_ids in GroupKFold(n_splits=folds).split(documents, groups=groups):
         fold_train = [documents[index] for index in train_ids]
         limits = _limits(fold_train)
-        a = _batch(fold_train, limits)
-        b = _batch([documents[index] for index in dev_ids], limits)
-        if {row.target for row in a.targets} != {0, 1} or not any(
-            doc["gold"] for doc in b.documents
-        ):
-            return choices, {"status": "insufficient_class_or_gold_support"}
-        encoder = CandidateFeatures().fit(a.rows)
-        batches.append(
-            (a, b, encoder.transform(a.rows), encoder.transform(b.rows) if b.rows else None)
+        fit = _batch(fold_train, limits)
+        held = _batch([documents[index] for index in held_ids], limits)
+        if {row.target for row in fit.targets} != {0, 1}:
+            return [], "insufficient_fold_training_classes"
+        batches.append((fit, held))
+    if not any(row.target == 1 for _, held in batches for row in held.targets):
+        return [], "no_positive_out_of_fold_targets"
+    return batches, "completed"
+
+
+def _tune_mode(batches, mode, settings, seed):
+    matrices = []
+    for fit, held in batches:
+        encoder = CandidateFeatures(**settings).fit(fit.rows)
+        matrices.append(
+            (encoder.transform(fit.rows), encoder.transform(held.rows) if held.rows else None)
         )
-    results = {}
-    for family, grid in _GRID.items():
+    pooled = _Batch(
+        [],
+        list(chain.from_iterable(held.targets for _, held in batches)),
+        list(chain.from_iterable(held.documents for _, held in batches)),
+        list(chain.from_iterable(held.sizes for _, held in batches)),
+    )
+    gold = sum(len(doc["gold"]) for doc in pooled.documents)
+    families = tuple(_GRID) if mode == "combined" else ("logistic",)
+    for family in families:
         trials = []
-        for params in grid:
-            scores = []
-            for train, validation, x_train, x_val in batches:
-                model = _fit(_model(family, params, seed), x_train, train)
-                metrics = _score(validation, _probabilities(model, x_val), 0.5)
-                scores.append(metrics["overall"]["exact_typed_span"]["f1"])
-            trials.append({"parameters": params, "fold_f1": scores, "mean_f1": sum(scores) / folds})
-        choices[family] = max(trials, key=lambda trial: trial["mean_f1"])["parameters"]
-        results[family] = trials
-    return choices, {"status": "completed", "folds": folds, "trials": results}
+        best = None
+        for params in _GRID[family]:
+            fold_scores = [
+                _probabilities(_fit(_model(family, params, seed), x_fit, fit), x_held)
+                for (fit, _), (x_fit, x_held) in zip(batches, matrices, strict=True)
+            ]
+            scores = list(chain.from_iterable(fold_scores))
+            threshold = select_threshold(scores, pooled.targets, gold)
+            kept = hits = 0
+            for score, target in zip(scores, pooled.targets, strict=True):
+                if score >= threshold:
+                    kept += 1
+                    hits += target.target == 1
+            trial = {
+                "parameters": params,
+                "threshold": threshold,
+                "out_of_fold_f1": 2 * hits / (gold + kept),
+            }
+            trials.append(trial)
+            if best is None or trial["out_of_fold_f1"] > best["out_of_fold_f1"]:
+                best = trial
+                best_scores = scores
+                best_fold_scores = fold_scores
+        yield (
+            f"{family}_{mode}",
+            trials,
+            {
+                **best,
+                "pooled": _score(pooled, best_scores, best["threshold"])["overall"],
+                "folds": [
+                    _score(held, scores, best["threshold"])["overall"]
+                    for (_, held), scores in zip(batches, best_fold_scores, strict=True)
+                ],
+            },
+        )
+
+
+def _cv(documents, seed):
+    batches, status = _grouped_batches(documents)
+    if not batches:
+        return {"status": status}
+    selected, trials = {}, {}
+    for mode, settings in _FEATURE_MODES.items():
+        for name, results, selection in _tune_mode(batches, mode, settings, seed):
+            trials[name] = results
+            selected[name] = selection
+    return {"status": status, "folds": len(batches), "trials": trials, "selected": selected}
 
 
 def train_candidate_filters(
     train: list[ReviewedNotice], validation: list[ReviewedNotice], seed: int
 ) -> tuple[dict, dict, list[dict]]:
-    """Fit rule and ML baselines, select thresholds on validation and return evidence."""
+    """Tune on grouped train folds, refit on train and score a separate validation set."""
     if {doc.group_id for doc in train} & {doc.group_id for doc in validation}:
         raise ValueError("Training and validation groups overlap")
     limits = _limits(train)
     train_batch, val_batch = _batch(train, limits), _batch(validation, limits)
     if {row.target for row in train_batch.targets} != {0, 1}:
         raise ValueError("Training requires both positive and negative reviewed candidates")
-    gold_count = sum(len(doc["gold"]) for doc in val_batch.documents)
-    if not gold_count or not any(row.target == 1 for row in val_batch.targets):
-        raise ValueError("Validation requires at least one generated gold candidate")
-    parameters, cv = _cv(train, seed)
+    if not validation:
+        raise ValueError("Validation requires at least one reviewed document")
+    cv = _cv(train, seed)
+    selections = cv.get("selected", {})
     artifact = {"max_units": limits, "encoders": {}, "models": {}}
     validation_scores = {}
     for mode, settings in _FEATURE_MODES.items():
         encoder = CandidateFeatures(**settings).fit(train_batch.rows)
         artifact["encoders"][mode] = encoder
         x_train = encoder.transform(train_batch.rows)
-        x_val = encoder.transform(val_batch.rows)
+        x_val = encoder.transform(val_batch.rows) if val_batch.rows else None
         families = tuple(_GRID) if mode == "combined" else ("logistic",)
         for family in families:
-            model = _fit(_model(family, parameters[family], seed), x_train, train_batch)
             name = f"{family}_{mode}"
+            selection = selections.get(name, {})
+            params = selection.get("parameters", _GRID[family][0])
+            model = _fit(_model(family, params, seed), x_train, train_batch)
             probabilities = _probabilities(model, x_val)
-            threshold = select_threshold(probabilities, val_batch.targets, gold_count)
+            threshold = selection.get("threshold", _DEFAULT_THRESHOLD)
             validation_scores[name] = (probabilities, threshold)
             artifact["models"][name] = {
                 "encoder": mode,
@@ -183,6 +238,7 @@ def train_candidate_filters(
         artifact,
         {
             "group_cv": cv,
+            "threshold_source": "train_group_cv" if selections else "fixed_default",
             "max_units": limits,
             "length_quantile": 0.95,
             "fallback_units": _FALLBACK_UNITS,

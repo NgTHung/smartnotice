@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> None:
     """Run a candidate experiment command or exit with a safe input error."""
     parser = argparse.ArgumentParser(prog="smartnotice-candidates", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    train = sub.add_parser("train", help="Fit both filters and select thresholds on validation")
+    train = sub.add_parser("train", help="Tune both filters with grouped train cross-validation")
     train.add_argument("--seed", type=int, default=DEFAULT_SEED)
     train.add_argument("--synthetic", action="store_true", help="Require synthetic fixtures")
     evaluate = sub.add_parser("evaluate", help="Evaluate a frozen model on a named held-out split")

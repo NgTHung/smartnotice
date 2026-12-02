@@ -98,7 +98,7 @@ def evaluate_candidates(documents: list[dict]) -> dict:
 
 
 def select_threshold(scores, targets: list[CandidateTarget], gold_count: int) -> float:
-    """Maximize exact typed-span F1 on validation, preferring higher recall on ties."""
+    """Maximize exact typed-span F1 on development scores, preferring recall on ties."""
     hits = kept = 0
     best = (0.0, 0, 2.0)
     in_order = sorted(zip(scores, targets, strict=True), key=lambda pair: pair[0], reverse=True)

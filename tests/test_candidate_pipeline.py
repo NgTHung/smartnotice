@@ -5,13 +5,15 @@ import json
 import pickle
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from smartnotice.io import read_jsonl, write_jsonl
+from smartnotice.io import read_jsonl, text_sha256, write_jsonl
 from smartnotice.labeling.candidate_data import CandidateCorpus
 from smartnotice.labeling.candidate_generation import LABELS, generate_span_candidates
 from smartnotice.labeling.candidate_metrics import evaluate_candidates
+from smartnotice.labeling.llm import json_sha256
 from smartnotice.preprocessing.split import group_documents
 from smartnotice.preprocessing.text import segment_sentences
 from smartnotice.schemas import Notice
@@ -179,6 +181,16 @@ def test_demo_families_stay_in_one_split(candidate_snapshot):
         )
 
 
+def test_source_group_cannot_cross_training_folds(candidate_snapshot):
+    path = candidate_snapshot / "train" / "notices.jsonl"
+    notices = read_jsonl(path)
+    notices[1]["group_id"] = notices[0]["group_id"]
+    write_jsonl(path, notices)
+    corpus = CandidateCorpus(candidate_snapshot, synthetic=True)
+    with pytest.raises(ValueError, match="source group belongs to different frozen groups"):
+        corpus.load_snapshot("train")
+
+
 def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot):
     pytest.importorskip("sklearn")
     from smartnotice.labeling.candidate_cli import main
@@ -190,6 +202,10 @@ def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot):
     report = json.loads((train_dir / "report.json").read_text(encoding="utf-8"))
     assert report["group_cv"]["status"] == "completed"
     assert set(report["split_counts"]) == {"train", "validation"}
+    assert report["threshold_source"] == "train_group_cv"
+    for name, selection in report["group_cv"]["selected"].items():
+        assert report["models"][name]["threshold"] == selection["threshold"]
+        assert sum(fold["documents"] for fold in selection["folds"]) == 3
     models = ["--models", str(train_dir / "models.pkl")]
     domain = tmp_path / "domain"
     main(["evaluate", *models, *shared, "--split", "domain_test", "--output", str(domain)])
@@ -234,3 +250,46 @@ def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot):
         main(["predict", *models, "--notices", str(real_notices), "--output", str(rejected)])
     assert not rejected.exists()
     assert not rejected.with_name(rejected.name + ".report.json").exists()
+
+
+def test_validation_annotation_does_not_select_model_or_threshold(candidate_snapshot):
+    pytest.importorskip("sklearn")
+    from smartnotice.labeling.candidate_experiment import train_candidate_filters
+
+    corpus = CandidateCorpus(
+        candidate_snapshot, candidate_snapshot / "span-reviews.jsonl", synthetic=True
+    )
+    train, validation = (corpus.load(split) for split in ("train", "validation"))
+    _, baseline, _ = train_candidate_filters(train, validation, seed=42)
+    # Keep the same prepared notice but replace its annotation with an empty review.
+    item = validation[0]
+    annotation = {**item.annotation, "spans": []}
+    review = item.review.model_copy(update={"annotation_sha256": json_sha256(annotation)})
+    without_spans = replace(item, spans=[], annotation=annotation, review=review)
+    _, changed, _ = train_candidate_filters(train, [without_spans], seed=42)
+    assert changed["models"] == baseline["models"]
+    assert changed["group_cv"] == baseline["group_cv"]
+    assert changed["validation"]["rules"]["selected_threshold"]["overall"]["gold"] == 0
+
+
+def test_small_training_set_uses_fixed_threshold_and_scores_empty_validation(candidate_snapshot):
+    pytest.importorskip("sklearn")
+    from smartnotice.labeling.candidate_experiment import train_candidate_filters
+
+    corpus = CandidateCorpus(
+        candidate_snapshot, candidate_snapshot / "span-reviews.jsonl", synthetic=True
+    )
+    train, validation = (corpus.load(split) for split in ("train", "validation"))
+    item = validation[0]
+    notice = item.notice.model_copy(update={"text": "Thông báo.", "sentences": []})
+    annotation = {**item.annotation, "spans": []}
+    review = item.review.model_copy(
+        update={"text_sha256": text_sha256(notice), "annotation_sha256": json_sha256(annotation)}
+    )
+    empty = replace(item, notice=notice, spans=[], annotation=annotation, review=review)
+    _, report, predictions = train_candidate_filters(train[:1], [empty], seed=42)
+    assert report["group_cv"]["status"] == "insufficient_groups"
+    assert report["threshold_source"] == "fixed_default"
+    assert {spec["threshold"] for spec in report["models"].values()} == {0.5}
+    assert report["validation"]["rules"]["selected_threshold"]["overall"]["documents"] == 1
+    assert predictions == []
