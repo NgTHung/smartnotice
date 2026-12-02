@@ -191,20 +191,37 @@ def test_source_group_cannot_cross_training_folds(candidate_snapshot):
         corpus.load_snapshot("train")
 
 
-def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot):
+@pytest.mark.parametrize("tune_on_validation", [False, True])
+def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot, tune_on_validation):
     pytest.importorskip("sklearn")
     from smartnotice.labeling.candidate_cli import main
 
     fixture = candidate_snapshot
     shared = ["--snapshot", str(fixture), "--reviews", str(fixture / "span-reviews.jsonl")]
     train_dir = tmp_path / "train"
-    main(["train", "--synthetic", *shared, "--output", str(train_dir)])
+    threshold_args = ["--tune-thresholds-on-validation"] if tune_on_validation else []
+    main(["train", "--synthetic", *threshold_args, *shared, "--output", str(train_dir)])
     report = json.loads((train_dir / "report.json").read_text(encoding="utf-8"))
     assert report["group_cv"]["status"] == "completed"
     assert set(report["split_counts"]) == {"train", "validation"}
-    assert report["threshold_source"] == "train_group_cv"
+    source = "validation" if tune_on_validation else "train_group_cv"
+    assert report["threshold_source"] == source
+    validation_predictions = read_jsonl(train_dir / "predictions.jsonl")
     for name, selection in report["group_cv"]["selected"].items():
-        assert report["models"][name]["threshold"] == selection["threshold"]
+        if tune_on_validation:
+            rows = [row for row in validation_predictions if row["system"] == name]
+            score = report["validation"][name]["selected_threshold"]["overall"]
+            gold = score["gold"]
+            kept = [
+                [r for r in rows if r["score"] >= threshold]
+                for threshold in {r["score"] for r in rows}
+            ]
+            expected_f1 = max(
+                2 * sum(row["target"] for row in group) / (gold + len(group)) for group in kept
+            )
+            assert score["exact_typed_span"]["f1"] == expected_f1
+        else:
+            assert report["models"][name]["threshold"] == selection["threshold"]
         assert sum(fold["documents"] for fold in selection["folds"]) == 3
     models = ["--models", str(train_dir / "models.pkl")]
     domain = tmp_path / "domain"
@@ -227,6 +244,7 @@ def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot):
     )
     assert provenance["prediction_rows"] == len(predictions)
     assert provenance["synthetic"] is True
+    assert provenance["threshold_source"] == source
     assert (
         provenance["checkpoint_sha256"]
         == hashlib.sha256((train_dir / "models.pkl").read_bytes()).hexdigest()
@@ -270,6 +288,8 @@ def test_validation_annotation_does_not_select_model_or_threshold(candidate_snap
     assert changed["models"] == baseline["models"]
     assert changed["group_cv"] == baseline["group_cv"]
     assert changed["validation"]["rules"]["selected_threshold"]["overall"]["gold"] == 0
+    with pytest.raises(ValueError, match="Validation threshold tuning requires a positive"):
+        train_candidate_filters(train, [without_spans], seed=42, tune_thresholds_on_validation=True)
 
 
 def test_small_training_set_uses_fixed_threshold_and_scores_empty_validation(candidate_snapshot):

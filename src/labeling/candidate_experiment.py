@@ -199,9 +199,18 @@ def _cv(documents, seed):
 
 
 def train_candidate_filters(
-    train: list[ReviewedNotice], validation: list[ReviewedNotice], seed: int
+    train: list[ReviewedNotice],
+    validation: list[ReviewedNotice],
+    seed: int,
+    *,
+    tune_thresholds_on_validation: bool = False,
 ) -> tuple[dict, dict, list[dict]]:
-    """Tune on grouped train folds, refit on train and score a separate validation set."""
+    """Fit on train and score validation with thresholds from train CV or validation.
+
+    Optional validation tuning maximizes exact typed-span F1 and requires at
+    least one positive validation candidate. The validation scores then describe
+    threshold selection. Hyperparameters and feature fitting use train only.
+    """
     if {doc.group_id for doc in train} & {doc.group_id for doc in validation}:
         raise ValueError("Training and validation groups overlap")
     limits = _limits(train)
@@ -210,8 +219,14 @@ def train_candidate_filters(
         raise ValueError("Training requires both positive and negative reviewed candidates")
     if not validation:
         raise ValueError("Validation requires at least one reviewed document")
+    if tune_thresholds_on_validation and not any(row.target == 1 for row in val_batch.targets):
+        raise ValueError("Validation threshold tuning requires a positive reviewed candidate")
+    validation_gold = sum(len(doc["gold"]) for doc in val_batch.documents)
     cv = _cv(train, seed)
     selections = cv.get("selected", {})
+    threshold_source = "train_group_cv" if selections else "fixed_default"
+    if tune_thresholds_on_validation:
+        threshold_source = "validation"
     artifact = {"max_units": limits, "encoders": {}, "models": {}}
     validation_scores = {}
     for mode, settings in _FEATURE_MODES.items():
@@ -227,6 +242,8 @@ def train_candidate_filters(
             model = _fit(_model(family, params, seed), x_train, train_batch)
             probabilities = _probabilities(model, x_val)
             threshold = selection.get("threshold", _DEFAULT_THRESHOLD)
+            if tune_thresholds_on_validation:
+                threshold = select_threshold(probabilities, val_batch.targets, validation_gold)
             validation_scores[name] = (probabilities, threshold)
             artifact["models"][name] = {
                 "encoder": mode,
@@ -238,7 +255,7 @@ def train_candidate_filters(
         artifact,
         {
             "group_cv": cv,
-            "threshold_source": "train_group_cv" if selections else "fixed_default",
+            "threshold_source": threshold_source,
             "max_units": limits,
             "length_quantile": 0.95,
             "fallback_units": _FALLBACK_UNITS,

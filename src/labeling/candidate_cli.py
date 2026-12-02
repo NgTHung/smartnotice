@@ -94,6 +94,8 @@ def _check_artifact_fields(artifact: dict) -> None:
         raise ValueError("Missing checkpoint metadata")
     if type(artifact["seed"]) is not int or type(artifact["synthetic"]) is not bool:
         raise ValueError("Invalid checkpoint run settings")
+    if artifact.get("threshold_source") not in ("train_group_cv", "fixed_default", "validation"):
+        raise ValueError("Invalid checkpoint threshold source")
     environment = artifact["environment"]
     if not isinstance(environment["scikit_learn"], str) or not isinstance(
         environment["module_hashes"], dict
@@ -133,13 +135,19 @@ def _train(args):
     start = perf_counter()
     corpus = CandidateCorpus(args.snapshot, args.reviews, synthetic=args.synthetic)
     train, validation = (corpus.load(split) for split in candidate_data.DEVELOPMENT)
-    artifact, results, predictions = train_candidate_filters(train, validation, args.seed)
+    artifact, results, predictions = train_candidate_filters(
+        train,
+        validation,
+        args.seed,
+        tune_thresholds_on_validation=args.tune_thresholds_on_validation,
+    )
     metadata = {
         "artifact_version": _ARTIFACT_VERSION,
         "generator_version": candidate_generation.GENERATOR_VERSION,
         "created_at": datetime.now(UTC).isoformat(),
         "seed": args.seed,
         "synthetic": args.synthetic,
+        "threshold_source": results["threshold_source"],
         "environment": _environment(),
         "input_hashes": corpus.hashes,
         "split_counts": corpus.summary,
@@ -170,6 +178,7 @@ def _evaluate(args):
         {
             "split": args.split,
             "synthetic": artifact["synthetic"],
+            "threshold_source": artifact["threshold_source"],
             "seed": artifact["seed"],
             "generator_version": artifact["generator_version"],
             "checkpoint_sha256": checkpoint_hash,
@@ -196,6 +205,7 @@ def _predict(args):
     predictions = predict_candidate_filters(artifact, notices)
     report = {
         "synthetic": artifact["synthetic"],
+        "threshold_source": artifact["threshold_source"],
         "checkpoint_sha256": checkpoint_hash,
         "input_hashes": {"notices": file_sha256(args.notices)},
         "documents": len(notices),
@@ -224,6 +234,11 @@ def main(argv: list[str] | None = None) -> None:
     train = sub.add_parser("train", help="Tune both filters with grouped train cross-validation")
     train.add_argument("--seed", type=int, default=DEFAULT_SEED)
     train.add_argument("--synthetic", action="store_true", help="Require synthetic fixtures")
+    train.add_argument(
+        "--tune-thresholds-on-validation",
+        action="store_true",
+        help="Choose thresholds that maximize validation exact typed-span F1",
+    )
     evaluate = sub.add_parser("evaluate", help="Evaluate a frozen model on a named held-out split")
     evaluate.add_argument("--split", choices=HOLDOUTS, required=True)
     predict = sub.add_parser("predict", help="Score prepared notices with both filters")
