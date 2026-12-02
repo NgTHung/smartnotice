@@ -78,7 +78,7 @@ Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/ll
 
 ## Train span candidate filters
 
-Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It fits both Logistic Regression and Random Forest, selects thresholds on validation, and saves the checkpoint, predictions and metrics. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
+Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It tunes Logistic Regression and Random Forest with grouped cross-validation inside train, refits both on train, and records validation predictions and metrics at the selected thresholds. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
 
 ```sh
 uv run --extra ml smartnotice-candidates train --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --output reports/generated/candidate-run
