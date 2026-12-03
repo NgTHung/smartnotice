@@ -1,4 +1,4 @@
-"""Apply a fixed confidence rule to MLP predictions and score the final labels."""
+"""Apply a fixed confidence rule to model predictions and score the final labels."""
 
 import json
 from collections import Counter
@@ -20,14 +20,14 @@ from smartnotice.schemas import Applicability, Record
 DEFAULT_DECISION_THRESHOLD = 0.60
 
 
-class _MlpPrediction(Record):
+class _ModelPrediction(Record):
     doc_id: str
     event_id: str
     profile_id: str
     group_id: str
     label: Applicability
     predicted_label: Applicability
-    model: Literal["mlp"]
+    model: Literal["mlp", "bamibert"]
     seed: int
     probabilities: dict[Applicability, float]
 
@@ -63,9 +63,13 @@ def _summarize(values: list[float]) -> dict[str, float]:
 
 
 def apply_applicability_decision(
-    run_dir: Path, output_dir: Path, *, threshold: float = DEFAULT_DECISION_THRESHOLD
+    run_dir: Path,
+    output_dir: Path,
+    *,
+    threshold: float = DEFAULT_DECISION_THRESHOLD,
+    model_name: Literal["mlp", "bamibert"] = "mlp",
 ) -> dict:
-    """Score a fixed threshold on the saved MLP predictions from a training run.
+    """Score a fixed threshold on the named model's saved training-run predictions.
 
     Reuse the source pairs, event weights, and seeds. Write final predictions
     and metrics to a new directory and return the metrics. Raise ValueError
@@ -99,17 +103,17 @@ def apply_applicability_decision(
     split = original["evaluation_split"]
     seeds = original["seeds"]
     reference = {name: model["summary"] for name, model in original["models"].items()}
-    if not seeds or len(set(seeds)) != len(seeds) or "mlp" not in reference:
-        raise ValueError("Source run requires recorded seeds and MLP metrics")
+    if not seeds or len(set(seeds)) != len(seeds) or model_name not in reference:
+        raise ValueError(f"Source run requires recorded seeds and {model_name} metrics")
 
     predictions = {seed: [] for seed in seeds}
     for number, row in enumerate(read_jsonl(run_dir / "predictions.jsonl"), 1):
         if not isinstance(row, dict):
             raise ValueError(f"Source prediction row {number} must be an object")
-        if row.get("model") == "mlp":
-            prediction = _MlpPrediction.model_validate(row)
+        if row.get("model") == model_name:
+            prediction = _ModelPrediction.model_validate(row)
             if prediction.seed not in predictions:
-                raise ValueError(f"MLP predictions contain an unrecorded seed {prediction.seed}")
+                raise ValueError(f"{model_name} predictions contain an unrecorded seed")
             predictions[prediction.seed].append(prediction)
 
     expected_count = original["splits"][split]["pairs"]
@@ -120,17 +124,19 @@ def apply_applicability_decision(
             (row.doc_id, row.event_id, row.profile_id): (row.group_id, row.label) for row in rows
         }
         if not rows or len(rows) != expected_count or len(pairs) != len(rows):
-            raise ValueError(f"MLP seed {seed} has missing or duplicate validation pairs")
+            raise ValueError(f"{model_name} seed {seed} has missing or duplicate validation pairs")
         if expected_pairs is not None and pairs != expected_pairs:
-            raise ValueError(f"MLP seed {seed} does not use the same pairs and labels")
+            raise ValueError(f"{model_name} seed {seed} does not use the same pairs and labels")
         expected_pairs = pairs
 
         gold = [row.label for row in rows]
         raw = [row.predicted_label for row in rows]
         weights = event_weights([(row.doc_id, row.event_id) for row in rows])
         base = compute_metrics(gold, raw, weights)
-        if base != original["models"]["mlp"]["by_seed"][str(seed)]:
-            raise ValueError(f"MLP seed {seed} predictions do not reproduce source metrics")
+        if base != original["models"][model_name]["by_seed"][str(seed)]:
+            raise ValueError(
+                f"{model_name} seed {seed} predictions do not reproduce source metrics"
+            )
 
         final = []
         changes: Counter[str] = Counter()
@@ -138,7 +144,9 @@ def apply_applicability_decision(
             decision = decide_applicability(row.probabilities, threshold=threshold)
             best = max(LABELS, key=row.probabilities.__getitem__)
             if row.predicted_label != best:
-                raise ValueError(f"MLP seed {seed} label disagrees with its probability ranking")
+                raise ValueError(
+                    f"{model_name} seed {seed} label disagrees with its probability ranking"
+                )
             changed = decision != row.predicted_label
             if changed:
                 if row.label == "UNCLEAR":
@@ -172,7 +180,7 @@ def apply_applicability_decision(
         "seeds": seeds,
         "splits": original["splits"],
         "reference": reference,
-        "mlp_fixed_threshold": {
+        f"{model_name}_fixed_threshold": {
             "threshold": threshold,
             "by_seed": by_seed,
             "summary": {
@@ -181,7 +189,7 @@ def apply_applicability_decision(
             },
         },
     }
-    reference["mlp"]["decided_rate"] = _summarize(decided_before)
+    reference[model_name]["decided_rate"] = _summarize(decided_before)
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".applicability-decision-", dir=output_dir.parent) as temp:
         staging = Path(temp)
@@ -197,7 +205,7 @@ def apply_applicability_decision(
             "evaluation_split": split,
             "label_origin": original["label_origin"],
             "seeds": seeds,
-            "model": "mlp",
+            "model": model_name,
             "threshold": threshold,
             "decision_rule": "Keep the best label at or above threshold, else return UNCLEAR.",
             "threshold_selection": "fixed_input",

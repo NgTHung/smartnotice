@@ -153,13 +153,24 @@ def main(argv: list[str] | None = None) -> None:
     tune.add_argument("--features", type=Path, required=True)
     tune.add_argument("--output", type=Path, required=True)
     tune.add_argument("--seeds", type=int, nargs="+", help="Refit seeds (default: 42 43 44)")
+    bami = commands.add_parser("train-applicability-bamibert", help="Fit and score local BamiBERT")
+    bami.add_argument("--split-dir", type=Path, required=True)
+    bami.add_argument("--snapshot", type=Path, required=True)
+    bami.add_argument("--checkpoint", type=Path, required=True)
+    bami.add_argument("--output", type=Path, required=True)
+    bami.add_argument("--batch-size", type=int, default=32)
+    bami.add_argument("--seeds", type=int, nargs="+", help="Final seeds (default: 42 43 44)")
+    bami.add_argument(
+        "--tune", action="store_true", help="Select on grouped train folds before fit"
+    )
     decision = commands.add_parser(
         "apply-applicability-decision",
-        help="Apply a fixed confidence rule to saved MLP predictions",
+        help="Apply a fixed confidence rule to saved predictions",
     )
     decision.add_argument("--run", type=Path, required=True)
     decision.add_argument("--output", type=Path, required=True)
     decision.add_argument("--threshold", type=float, help="Confidence threshold (default: 0.60)")
+    decision.add_argument("--model", choices=("mlp", "bamibert"), default="mlp")
     for name in [
         "split",
         "quality",
@@ -396,6 +407,25 @@ def main(argv: list[str] | None = None) -> None:
             score = metrics["models"]["mlp"]["summary"]["macro_f1"]
             print(f"Tuned MLP validation Macro-F1: {score['mean']:.4f} ± {score['std']:.4f}")
             print(f"Saved selection, metrics, and timings to {args.output}")
+        elif args.command == "train-applicability-bamibert":
+            import logging
+
+            from smartnotice.modeling.applicability_training import DEFAULT_SEEDS
+            from smartnotice.modeling.bamibert_training import train_bamibert_applicability
+
+            logging.basicConfig(level=logging.INFO, format="%(message)s")
+            metrics = train_bamibert_applicability(
+                args.split_dir,
+                args.snapshot,
+                args.checkpoint,
+                args.output,
+                batch_size=args.batch_size,
+                tune=args.tune,
+                seeds=args.seeds or DEFAULT_SEEDS,
+            )
+            score = metrics["models"]["bamibert"]["summary"]["macro_f1"]
+            print(f"BamiBERT validation Macro-F1: {score['mean']:.4f} ± {score['std']:.4f}")
+            print(f"Saved run to {args.output}")
         elif args.command == "apply-applicability-decision":
             from smartnotice.modeling.applicability_decision import (
                 DEFAULT_DECISION_THRESHOLD,
@@ -403,10 +433,13 @@ def main(argv: list[str] | None = None) -> None:
             )
 
             threshold = DEFAULT_DECISION_THRESHOLD if args.threshold is None else args.threshold
-            metrics = apply_applicability_decision(args.run, args.output, threshold=threshold)
-            base = metrics["reference"]["mlp"]["macro_f1"]["mean"]
-            score = metrics["mlp_fixed_threshold"]["summary"]["macro_f1"]["mean"]
-            print(f"MLP Macro-F1 {base:.4f}, with threshold {threshold:g}: {score:.4f}")
+            metrics = apply_applicability_decision(
+                args.run, args.output, threshold=threshold, model_name=args.model
+            )
+            base = metrics["reference"][args.model]["macro_f1"]["mean"]
+            score = metrics[f"{args.model}_fixed_threshold"]["summary"]["macro_f1"]["mean"]
+            model_label = "MLP" if args.model == "mlp" else "BamiBERT"
+            print(f"{model_label} Macro-F1 {base:.4f}, with threshold {threshold:g}: {score:.4f}")
             print(f"Saved final predictions and metrics to {args.output}")
         else:
             notices = _load(args.notices, Notice)

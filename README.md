@@ -118,7 +118,21 @@ Apply a fixed confidence threshold to the saved MLP probabilities and compare th
 uv run smartnotice apply-applicability-decision --run reports/generated/applicability/v3_3-structured-seeds42-44 --output reports/generated/applicability/v3_3-mlp-decision-060 --threshold 0.60
 ```
 
-Pass the tuned run directory as `--run` to apply the same threshold to its predictions. Use a new output directory and keep the generated files private. [Decision contract](docs/interface.md#apply-the-mlp-decision-threshold)
+Pass the tuned run directory as `--run` to apply the same threshold to its predictions. Use a new output directory and keep the generated files private. [Decision contract](docs/interface.md#apply-the-decision-threshold)
+
+## Train BamiBERT for applicability
+
+Prepare the local runtime and pinned checkpoint, then train on the same frozen dataset used for the structured comparison. BamiBERT uses annotated event text and the synthetic profile as a text pair. [Local setup](docs/interface.md#prepare-the-local-bamibert-runtime)
+
+```powershell
+uv run --no-sync --offline --cache-dir .uv-cache smartnotice train-applicability-bamibert --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --snapshot data/processed/applicability-v3_3-panel32-seed42 --checkpoint tmp/bamibert-checkpoint --output reports/generated/applicability/v3_3-bamibert
+```
+
+Add `--tune` to select between training the head and training the head with the last encoder block. Set a new `--output` for each run. The validation scores use every frozen validation pair. [BamiBERT training contract](docs/interface.md#train-and-score-bamibert)
+
+```powershell
+uv run --no-sync --offline --cache-dir .uv-cache smartnotice apply-applicability-decision --model bamibert --run reports/generated/applicability/v3_3-bamibert --output reports/generated/applicability/v3_3-bamibert-decision-060 --threshold 0.60
+```
 
 ## Find the files
 

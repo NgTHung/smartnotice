@@ -123,18 +123,51 @@ The command refits the scaler and selected MLP on all of train, then scores the 
 
 The new output directory contains `metrics.json`, `predictions.jsonl`, and `record.json` in the [training format](#train-and-score-applicability-models), with entries for MLP. It also contains `folds.jsonl`, which maps each train `group_id` to a zero-based fold, and `selection.json`, which records the selection criterion, candidate settings and scores, and elapsed fit times and warnings per fold. The run record stores the measured final fit times. Keep these outputs in private workspace storage.
 
-## Apply the MLP decision threshold
+## Prepare the local BamiBERT runtime
 
-`apply-applicability-decision` reads a saved training run and verifies the recorded hashes of its metrics and predictions. It checks the MLP labels and probabilities before scoring. The command uses the same validation pairs, seeds, and event weights as the source run.
+Run the setup from the repository root in PowerShell. The Windows CUDA 12.6 setup uses an isolated uv environment and pins the installed PyTorch wheel and Transformers version. Other environments can install the `bamibert` extra from `uv.lock` and supply a compatible GPU runtime. [Official PyTorch wheels](https://pytorch.org/get-started/previous-versions/)
 
-The decision keeps the highest-probability label when its probability meets or exceeds the threshold and returns `UNCLEAR` below it. Ties follow the label order `APPLIES`, `NOT_APPLIES`, `UNCLEAR`. The threshold defaults to 0.60 and stays fixed throughout the run. The command uses the saved MLP probabilities directly.
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location).Path 'tmp/part5-bamibert-venv'
+uv sync --locked --no-default-groups --cache-dir .uv-cache
+$bamiPython = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+uv pip install --python $bamiPython --cache-dir .uv-cache --index https://download.pytorch.org/whl/cu126 'torch==2.8.0+cu126' 'transformers==4.57.3'
+uv run --no-sync --offline --cache-dir .uv-cache python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+```
+
+Download the public checkpoint from revision `57bc1340debbe4e348ec549047a763caebe4a977`. Use the directory with `--checkpoint`. All experiment inputs and outputs stay in the local workspace. The model card lists the BSD 3-Clause Clear and Qualcomm Responsible AI licenses. [Checkpoint and model card](https://huggingface.co/Qualcomm-AI-Research/BamiBERT/tree/57bc1340debbe4e348ec549047a763caebe4a977) · [BamiBERT paper](https://arxiv.org/abs/2607.02259) · [Qualcomm Responsible AI License](https://www.qualcomm.com/site/responsible-ai-license)
+
+```powershell
+$bamiRevision = '57bc1340debbe4e348ec549047a763caebe4a977'
+$bamiDir = 'tmp/bamibert-checkpoint'
+New-Item -ItemType Directory -Path $bamiDir -Force | Out-Null
+foreach ($bamiFile in @('config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'model.safetensors')) {
+    $bamiUrl = "https://huggingface.co/Qualcomm-AI-Research/BamiBERT/resolve/$bamiRevision/$bamiFile"
+    curl.exe --fail --location --retry 2 $bamiUrl --output (Join-Path $bamiDir $bamiFile)
+    if ($LASTEXITCODE -ne 0) { throw "Checkpoint download failed for $bamiFile" }
+}
+```
+
+## Train and score BamiBERT
+
+`train-applicability-bamibert` verifies the frozen pair snapshot and release, then builds text pairs from annotated event evidence and synthetic profile attributes. Linked `AUDIENCE` and `CONDITION` spans supply event context. Structured constraints and rule provenance stay outside the text inputs. The tokenizer reserves space for the profile and truncates the event context to fit the 128-token limit.
+
+The command samples up to two train pairs per event and silver label using seed 42. All frozen validation pairs are scored with the same event weights as the structured models. By default, training fits the classifier head with the encoder frozen. With `--tune`, the command compares that configuration with a model that also trains the last encoder block. It selects on three grouped train folds and refits the selected configuration for seeds 42, 43, and 44 by default. The default batch size is 32.
+
+Each run writes the [training artifacts](#train-and-score-applicability-models) with a `bamibert` entry. `train_rows.jsonl` identifies the sampled pairs and `checkpoint/` holds the fit for the first requested seed. A tuning run also saves `selection.json` and `folds.jsonl` for the train-fold comparison. `record.json` records sample counts, source and base-checkpoint hashes, settings, and elapsed fit times. Keep the checkpoint and generated outputs in private workspace storage and out of Git.
+
+## Apply the decision threshold
+
+`apply-applicability-decision` reads a saved training run and verifies the recorded hashes of its metrics and predictions. It checks the selected model's labels and probabilities before scoring. The command uses the same validation pairs, seeds, and event weights as the source run. It defaults to `--model mlp`. Use `--model bamibert` for BamiBERT predictions.
+
+The decision keeps the highest-probability label when its probability meets or exceeds the threshold and returns `UNCLEAR` below it. Ties follow the label order `APPLIES`, `NOT_APPLIES`, `UNCLEAR`. The threshold defaults to 0.60 and stays fixed throughout the run. The command uses the selected model's saved probabilities directly.
 
 Each run writes three files to a new output directory.
 
 | File | Contents |
 |---|---|
-| `metrics.json` | Source model summaries and the event-weighted scores for MLP after the decision rule. The scores use the source validation set's rule-derived silver labels. |
-| `predictions.jsonl` | MLP rows with the original probabilities and the final `predicted_label`. `original_predicted_label` records the source label, `confidence` records the highest original probability, and `changed_to_unclear` identifies a label that the rule changed to `UNCLEAR`. |
+| `metrics.json` | Source model summaries and the event-weighted scores for the selected model after the decision rule. The scores use the source validation set's rule-derived silver labels. |
+| `predictions.jsonl` | Selected model rows with the original probabilities and the final `predicted_label`. `original_predicted_label` records the source label, `confidence` records the highest original probability, and `changed_to_unclear` identifies a label that the rule changed to `UNCLEAR`. |
 | `record.json` | Source run provenance, threshold, and hashes for the input and generated files. |
 
 Keep the generated outputs in private workspace storage and out of Git.
