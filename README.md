@@ -76,6 +76,18 @@ uv run smartnotice suggest-labels --notices data/interim/demo/notices.jsonl --do
 
 Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/llm-labeling.md) explains `.env` configuration, batch selection, real-data approval, Label Studio review, and verified import with `import-reviewed-labels`.
 
+## Train span candidate filters
+
+Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It tunes Logistic Regression and Random Forest with grouped cross-validation inside train, refits both on train, and records validation predictions and metrics at the selected thresholds. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
+
+```sh
+uv run --extra ml smartnotice-candidates train --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --output reports/generated/candidate-run
+uv run --extra ml smartnotice-candidates evaluate --models reports/generated/candidate-run/models.pkl --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --split test --output reports/generated/candidate-test
+uv run --extra ml smartnotice-candidates predict --models reports/generated/candidate-run/models.pkl --notices data/interim/notices.jsonl --output reports/generated/candidate-predictions.jsonl
+```
+
+Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
+
 ## Find the files
 
 | Path | Purpose |
