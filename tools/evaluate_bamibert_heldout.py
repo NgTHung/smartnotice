@@ -99,12 +99,14 @@ def _load_development(
     return pool, calibration, data
 
 
-def _sample_training(pool: list[BamiPair]) -> list[BamiPair]:
+def _sample_training(pool: list[BamiPair], cap: int | None) -> list[BamiPair]:
+    if cap is None:
+        return pool
     cells = defaultdict(list)
     for index, pair in enumerate(pool):
         cells[pair.doc_id, pair.event_id, pair.label].append(index)
     rng = Random(_SEED)
-    kept = [index for cell in cells.values() for index in rng.sample(cell, min(2, len(cell)))]
+    kept = [index for cell in cells.values() for index in rng.sample(cell, min(cap, len(cell)))]
     return [pool[index] for index in sorted(kept)]
 
 
@@ -161,7 +163,7 @@ def _fit(args: argparse.Namespace, stage: Path) -> None:
     _write_rows(stage / "risk_coverage.jsonl", curve)
     print(f"OOF seed 42: tau={tau:.9f}, risk={oof_policy['risk']:.4f}", flush=True)
 
-    training = _sample_training(pool)
+    training = _sample_training(pool, args.pair_cap)
     if len(set(_labels(training))) != len(LABELS):
         raise ValueError("Final fit requires all three classes")
     monitored = np.array(
@@ -240,7 +242,7 @@ def _fit(args: argparse.Namespace, stage: Path) -> None:
             ),
             "decision": cal_policy,
         },
-        "model_config": _CONFIG | {"batch_size": 128, "max_length": 128, "pair_cap": 2},
+        "model_config": _CONFIG | {"batch_size": 128, "max_length": 128, "pair_cap": args.pair_cap},
         "T": temperature,
         "temperature_grid": {"min": 0.05, "max": 20, "points": 1001, "nll": grid_nll},
         "tau": tau,
@@ -359,6 +361,7 @@ def main() -> None:
     """Run a development-only fit, one frozen held-out pass, or the latency benchmark."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("fit", "predict", "latency"))
+    parser.add_argument("--pair-cap", type=int)
     for name in ("split-dir", "heldout", "run"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     for name in ("snapshot", "cv", "checkpoint", "freeze-file"):
