@@ -95,6 +95,31 @@ def git_commit() -> str | None:
     return result.stdout.strip()
 
 
+def uncommitted_code() -> dict | None:
+    """Describe uncommitted changes to ``src`` and ``tools``; None outside a Git checkout.
+
+    Returns ``{"dirty": bool, "diff_sha256": str | None}`` so a run made from a modified
+    tree is not mistaken for its recorded commit. Kaggle runs rely on ``bundle.json``.
+    """
+    try:
+        diff = subprocess.run(
+            ["git", "diff", "HEAD", "--", "src", "tools"],
+            capture_output=True,
+            check=True,
+        ).stdout
+        untracked = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard", "--", "src", "tools"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    dirty = bool(diff or untracked)
+    digest = hashlib.sha256(diff + "\n".join(untracked).encode("utf-8")).hexdigest()
+    return {"dirty": dirty, "diff_sha256": digest if dirty else None, "untracked": untracked}
+
+
 def file_digest(path: Path) -> str | None:
     """Return the SHA-256 of a file, or None when it is absent."""
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
@@ -112,6 +137,7 @@ def environment(device: torch.device) -> dict:
         "device": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
         "uv_lock_sha256": file_digest(Path("uv.lock")),
         "git_commit": git_commit(),
+        "uncommitted_code": uncommitted_code(),
     }
 
 
