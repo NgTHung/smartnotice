@@ -18,6 +18,13 @@ ml = [
     "scipy>=1.18.1",
 ]
 
+bamibert = [
+    "numpy>=2.5.4",
+    "scikit-learn>=1.6,<2",
+    "torch>=2.8,<3",
+    "transformers==4.57.3",
+]
+
 [project.scripts]
 smartnotice = "smartnotice.cli:main"
 smartnotice-candidates = "smartnotice.labeling.candidate_cli:main"
@@ -27,7 +34,7 @@ requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["smartnotice", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling"]
+packages = ["smartnotice", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling", "smartnotice.modeling"]
 package-dir = {smartnotice = "src"}
 
 [dependency-groups]

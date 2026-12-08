@@ -93,6 +93,26 @@ Pair generation also abstains when an otherwise matching event has a CONDITION a
 
 Generated pairs retain `doc_id`, event/profile IDs, original evidence text, profile fields, a label, and rule provenance. `annotation_sha256` hashes the curated annotation row and `profile_set_sha256` hashes the ordered list of profile rows, both as canonical JSON with sorted keys. They are silver labels derived from annotations, not independent human judgments. Model inputs exclude constraint fields, label provenance, and rule reasons. Assign pair splits by joining document split assignments; never split pairs independently.
 
+## Train BamiBERT on the LightGBM reference folds
+
+The local snapshot uses the train and validation partitions of v3.3. The historical label-blind sample selection follows commit [ede0cd3](https://github.com/NgTHung/smartnotice/blob/ede0cd3/src/modeling/decision_reference.py). Group assignment follows commit [df97d90](https://github.com/NgTHung/smartnotice/blob/df97d90/src/modeling/applicability_training.py). The recovery script validates the release hashes and reproduces the sampled 50 profiles for each of 1,873 events and the five held-out folds for seeds 42, 43 and 44. It writes `sample.jsonl`, `profiles.jsonl`, `pairs.jsonl`, `folds.jsonl`, and `record.json`. The sample holds the IDs and silver labels. The full pairs contain prepared text. The record stores hashes and row counts.
+
+BamiBERT starts every fit from the [Qualcomm-AI-Research/BamiBERT checkpoint at revision 57bc1340](https://huggingface.co/Qualcomm-AI-Research/BamiBERT/tree/57bc1340debbe4e348ec549047a763caebe4a977), a Vietnamese encoder distributed under BSD 3-Clause Clear and the Qualcomm Responsible AI License. Keep the local checkpoint in `tmp/bamibert-checkpoint` with `config.json`, `model.safetensors`, `tokenizer.json`, `tokenizer_config.json`, and `special_tokens_map.json`. Training reads local files and verifies the pretrained weights' SHA-256.
+
+The recorded Windows run used Python 3.12.13, PyTorch 2.8.0 with CUDA 12.6, and Transformers 4.57.3. To recreate that runtime, use an isolated uv environment with the CUDA wheel from the [official PyTorch index](https://pytorch.org/get-started/previous-versions/).
+
+~~~powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location).Path 'tmp/ref50-bamibert-venv'
+uv sync --locked --extra ml --cache-dir .uv-cache
+$bamiPython = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+uv pip install --python $bamiPython --cache-dir .uv-cache --index https://download.pytorch.org/whl/cu126 'torch==2.8.0+cu126'
+uv pip install --python $bamiPython --cache-dir .uv-cache 'transformers==4.57.3'
+~~~
+
+The training script verifies sample, fold, and profile hashes before fitting. Each fit updates the last encoder block and classification head for two epochs with AdamW at learning rate 0.0001, a token limit of 128, and a default batch size of 128. Each fit scores the held-out pairs for its fold. The original test and domain-test splits remain reserved.
+
+The run directory includes a checksummed `plan.json`, per-fold fit and prediction files, the seed-42 fold-0 checkpoint, merged `oof_predictions.jsonl`, and `record.json`. Rerun the command with the same settings and output to resume verified folds. Start a new output for a different configuration or code revision. The scoring tool validates out-of-fold coverage and writes `report_metrics.json`. Pass `--lightgbm` with an aligned replay prediction file to compute paired group bootstrap intervals.
+
 ## Separate evaluation groups
 
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.

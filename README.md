@@ -88,6 +88,21 @@ uv run --extra ml smartnotice-candidates predict --models reports/generated/cand
 
 Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
 
+## Train BamiBERT on the LightGBM reference folds
+
+Rebuild the shared sample from the local v3.3 release. The recovery script verifies the exact 93,650 pairs and the five group folds per seed against the report. Keep the generated data in private workspace storage. [Ref50 data and runtime contract](docs/interface.md#train-bamibert-on-the-lightgbm-reference-folds)
+
+~~~powershell
+uv run --locked --extra ml python tools/recover_bamibert_ref50.py --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --output data/processed/applicability-v3_3-ref50-seed42
+~~~
+
+After setting up the pinned local checkpoint and a CUDA runtime, run training on all fit pairs in each of the 15 folds.
+
+~~~powershell
+uv run --no-sync --offline --cache-dir .uv-cache python tools/train_bamibert_ref50.py --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --snapshot data/processed/applicability-v3_3-ref50-seed42 --checkpoint tmp/bamibert-checkpoint --output reports/generated/applicability/ref50-bamibert-cv
+uv run --no-sync --offline --cache-dir .uv-cache python tools/score_bamibert_ref50.py --snapshot data/processed/applicability-v3_3-ref50-seed42 --run reports/generated/applicability/ref50-bamibert-cv
+~~~
+
 ## Find the files
 
 | Path | Purpose |
