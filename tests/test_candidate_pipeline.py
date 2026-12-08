@@ -192,7 +192,9 @@ def test_source_group_cannot_cross_training_folds(candidate_snapshot):
 
 
 @pytest.mark.parametrize("tune_on_validation", [False, True])
-def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot, tune_on_validation):
+def test_train_evaluate_and_predict_combined_models(
+    tmp_path, candidate_snapshot, tune_on_validation
+):
     pytest.importorskip("sklearn")
     from smartnotice.labeling.candidate_cli import main
 
@@ -237,7 +239,7 @@ def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot, tu
             str(output),
         ]
     )
-    names = {"logistic_combined", "forest_combined"}
+    names = {"logistic_combined", "forest_combined", "lightgbm_combined"}
     predictions = read_jsonl(output)
     provenance = json.loads(
         output.with_name(output.name + ".report.json").read_text(encoding="utf-8")
@@ -268,6 +270,53 @@ def test_train_evaluate_and_predict_both_models(tmp_path, candidate_snapshot, tu
         main(["predict", *models, "--notices", str(real_notices), "--output", str(rejected)])
     assert not rejected.exists()
     assert not rejected.with_name(rejected.name + ".report.json").exists()
+
+
+def test_development_folds_tune_on_train_and_validation_only(tmp_path, candidate_snapshot):
+    pytest.importorskip("sklearn")
+    from smartnotice.labeling.candidate_cli import main
+
+    fixture = candidate_snapshot
+    shared = ["--snapshot", str(fixture), "--reviews", str(fixture / "span-reviews.jsonl")]
+    with pytest.raises(SystemExit, match="^2$"):
+        main(
+            [
+                "train",
+                "--synthetic",
+                "--tune-thresholds-on-validation",
+                "--development-folds",
+                "2",
+                *shared,
+                "--output",
+                str(tmp_path / "rejected"),
+            ]
+        )
+    train_dir = tmp_path / "train"
+    main(["train", "--synthetic", "--development-folds", "2", *shared, "--output", str(train_dir)])
+    report = json.loads((train_dir / "report.json").read_text(encoding="utf-8"))
+    assert report["threshold_source"] == "development_group_cv"
+    assert "validation" not in report
+    development = {
+        row["doc_id"]
+        for split in ("train", "validation")
+        for row in read_jsonl(fixture / split / "notices.jsonl")
+    }
+    test_ids = {row["doc_id"] for row in read_jsonl(fixture / "test" / "notices.jsonl")}
+    for name, selection in report["group_cv"]["selected"].items():
+        assert report["models"][name]["threshold"] == selection["threshold"]
+        assert sum(fold["documents"] for fold in selection["folds"]) == len(development)
+        scored = report["development_out_of_fold"][name]["selected_threshold"]["overall"]
+        assert scored["documents"] == len(development)
+    predictions = read_jsonl(train_dir / "predictions.jsonl")
+    assert {row["system"] for row in predictions} >= {"lightgbm_combined", "forest_combined"}
+    assert {row["doc_id"] for row in predictions} <= development
+    assert not {row["doc_id"] for row in predictions} & test_ids
+    domain = tmp_path / "domain"
+    models = ["--models", str(train_dir / "models.pkl")]
+    main(["evaluate", *models, *shared, "--split", "test", "--output", str(domain)])
+    evaluated = json.loads((domain / "report.json").read_text(encoding="utf-8"))
+    assert evaluated["threshold_source"] == "development_group_cv"
+    assert "lightgbm_combined" in evaluated["metrics"]
 
 
 def test_validation_annotation_does_not_select_model_or_threshold(candidate_snapshot):

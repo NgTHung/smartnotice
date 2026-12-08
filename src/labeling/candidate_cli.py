@@ -35,6 +35,7 @@ _MODULES = (
 
 
 def _environment():
+    import lightgbm
     import scipy
     import sklearn
     from smartnotice.labeling import candidate_experiment, candidate_features
@@ -44,6 +45,7 @@ def _environment():
         "python": platform.python_version(),
         "platform": platform.platform(),
         "scikit_learn": sklearn.__version__,
+        "lightgbm": lightgbm.__version__,
         "scipy": scipy.__version__,
         "uv_lock_sha256": file_sha256(lock) if lock.is_file() else None,
         "module_hashes": {
@@ -78,10 +80,11 @@ def _read_artifact(path: Path, environment: dict) -> tuple[dict, str]:
         artifact["artifact_version"] != _ARTIFACT_VERSION
         or artifact["generator_version"] != candidate_generation.GENERATOR_VERSION
         or artifact["environment"]["scikit_learn"] != environment["scikit_learn"]
+        or artifact["environment"].get("lightgbm") != environment["lightgbm"]
         or artifact["environment"]["module_hashes"] != environment["module_hashes"]
     ):
         raise ValueError(
-            "Model artifact requires the same code and scikit-learn version as training"
+            "Model artifact requires the same code, scikit-learn and LightGBM versions as training"
         )
     return artifact, sha256(data).hexdigest()
 
@@ -94,7 +97,12 @@ def _check_artifact_fields(artifact: dict) -> None:
         raise ValueError("Missing checkpoint metadata")
     if type(artifact["seed"]) is not int or type(artifact["synthetic"]) is not bool:
         raise ValueError("Invalid checkpoint run settings")
-    if artifact.get("threshold_source") not in ("train_group_cv", "fixed_default", "validation"):
+    if artifact.get("threshold_source") not in (
+        "train_group_cv",
+        "fixed_default",
+        "validation",
+        "development_group_cv",
+    ):
         raise ValueError("Invalid checkpoint threshold source")
     environment = artifact["environment"]
     if not isinstance(environment["scikit_learn"], str) or not isinstance(
@@ -130,17 +138,25 @@ def _check_artifact_fields(artifact: dict) -> None:
 
 
 def _train(args):
-    from smartnotice.labeling.candidate_experiment import train_candidate_filters
+    from smartnotice.labeling.candidate_experiment import (
+        train_candidate_filters,
+        train_development_filters,
+    )
 
     start = perf_counter()
     corpus = CandidateCorpus(args.snapshot, args.reviews, synthetic=args.synthetic)
     train, validation = (corpus.load(split) for split in candidate_data.DEVELOPMENT)
-    artifact, results, predictions = train_candidate_filters(
-        train,
-        validation,
-        args.seed,
-        tune_thresholds_on_validation=args.tune_thresholds_on_validation,
-    )
+    if args.development_folds is not None:
+        artifact, results, predictions = train_development_filters(
+            train, validation, args.seed, args.development_folds
+        )
+    else:
+        artifact, results, predictions = train_candidate_filters(
+            train,
+            validation,
+            args.seed,
+            tune_thresholds_on_validation=args.tune_thresholds_on_validation,
+        )
     metadata = {
         "artifact_version": _ARTIFACT_VERSION,
         "generator_version": candidate_generation.GENERATOR_VERSION,
@@ -234,10 +250,17 @@ def main(argv: list[str] | None = None) -> None:
     train = sub.add_parser("train", help="Tune both filters with grouped train cross-validation")
     train.add_argument("--seed", type=int, default=DEFAULT_SEED)
     train.add_argument("--synthetic", action="store_true", help="Require synthetic fixtures")
-    train.add_argument(
+    thresholds = train.add_mutually_exclusive_group()
+    thresholds.add_argument(
         "--tune-thresholds-on-validation",
         action="store_true",
         help="Choose thresholds that maximize validation exact typed-span F1",
+    )
+    thresholds.add_argument(
+        "--development-folds",
+        type=int,
+        metavar="K",
+        help="Tune with grouped K-fold on train plus validation and refit on both",
     )
     evaluate = sub.add_parser("evaluate", help="Evaluate a frozen model on a named held-out split")
     evaluate.add_argument("--split", choices=HOLDOUTS, required=True)
@@ -263,7 +286,7 @@ def main(argv: list[str] | None = None) -> None:
                 raise ValueError(f"Output already exists: {path}")
         {"train": _train, "evaluate": _evaluate, "predict": _predict}[args.command](args)
     except ModuleNotFoundError as exc:
-        if exc.name not in {"numpy", "scipy", "sklearn"}:
+        if exc.name not in {"numpy", "scipy", "sklearn", "lightgbm"}:
             raise
         parser.exit(1, "smartnotice-candidates: install the ML extra with uv sync --extra ml\n")
     except (OSError, ValueError) as exc:

@@ -1,10 +1,11 @@
-"""Train and apply both candidate filters on the same reviewed candidate batches."""
+"""Train and apply the candidate filters on the same reviewed candidate batches."""
 
 from dataclasses import dataclass
 from itertools import chain
 from math import ceil
 from typing import cast
 
+from lightgbm import LGBMClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupKFold
@@ -25,6 +26,14 @@ _GRID = {
     "forest": [
         {"max_depth": depth, "min_samples_leaf": leaf}
         for depth, leaf in ((4, 5), (8, 5), (8, 2), (15, 2))
+    ],
+    # Few positive candidates: small trees, and leaves smaller than LightGBM's
+    # default of 20 so that splits on positives remain possible.
+    "lightgbm": [
+        {"n_estimators": rounds, "num_leaves": leaves, "min_child_samples": child}
+        for rounds in (100, 300)
+        for leaves in (7, 15)
+        for child in (10, 5)
     ],
 }
 _FEATURE_MODES = {
@@ -99,6 +108,17 @@ def _score(batch, probabilities, threshold):
 def _model(family, params, seed):
     if family == "logistic":
         return LogisticRegression(max_iter=1000, random_state=seed, **params)
+    if family == "lightgbm":
+        return LGBMClassifier(
+            learning_rate=0.05,
+            subsample=0.8,
+            subsample_freq=1,
+            colsample_bytree=0.8,
+            random_state=seed,
+            n_jobs=1,
+            verbose=-1,
+            **params,
+        )
     return RandomForestClassifier(n_estimators=300, random_state=seed, n_jobs=1, **params)
 
 
@@ -113,9 +133,9 @@ def _probabilities(model, matrix):
     return model.predict_proba(matrix)[:, 1].tolist() if matrix is not None else []
 
 
-def _grouped_batches(documents):
+def _grouped_batches(documents, folds=3):
     groups = [item.group_id for item in documents]
-    folds = min(3, len(set(groups)))
+    folds = min(folds, len(set(groups)))
     if folds < 2:
         return [], "insufficient_groups"
     batches = []
@@ -132,6 +152,15 @@ def _grouped_batches(documents):
     return batches, "completed"
 
 
+def _pooled(batches):
+    return _Batch(
+        [],
+        list(chain.from_iterable(held.targets for _, held in batches)),
+        list(chain.from_iterable(held.documents for _, held in batches)),
+        list(chain.from_iterable(held.sizes for _, held in batches)),
+    )
+
+
 def _tune_mode(batches, mode, settings, seed):
     matrices = []
     for fit, held in batches:
@@ -139,12 +168,7 @@ def _tune_mode(batches, mode, settings, seed):
         matrices.append(
             (encoder.transform(fit.rows), encoder.transform(held.rows) if held.rows else None)
         )
-    pooled = _Batch(
-        [],
-        list(chain.from_iterable(held.targets for _, held in batches)),
-        list(chain.from_iterable(held.documents for _, held in batches)),
-        list(chain.from_iterable(held.sizes for _, held in batches)),
-    )
+    pooled = _pooled(batches)
     gold = sum(len(doc["gold"]) for doc in pooled.documents)
     families = tuple(_GRID) if mode == "combined" else ("logistic",)
     for family in families:
@@ -183,19 +207,92 @@ def _tune_mode(batches, mode, settings, seed):
                     for (_, held), scores in zip(batches, best_fold_scores, strict=True)
                 ],
             },
+            best_scores,
         )
 
 
-def _cv(documents, seed):
-    batches, status = _grouped_batches(documents)
+def _cv(documents, seed, folds=3, out_of_fold=None):
+    """Tune every model family with GroupKFold; optionally collect out-of-fold scores."""
+    batches, status = _grouped_batches(documents, folds)
     if not batches:
         return {"status": status}
     selected, trials = {}, {}
     for mode, settings in _FEATURE_MODES.items():
-        for name, results, selection in _tune_mode(batches, mode, settings, seed):
+        for name, results, selection, scores in _tune_mode(batches, mode, settings, seed):
             trials[name] = results
             selected[name] = selection
+            if out_of_fold is not None:
+                out_of_fold[name] = (scores, selection["threshold"])
+    if out_of_fold is not None:
+        out_of_fold["__batch__"] = _pooled(batches)
     return {"status": status, "folds": len(batches), "trials": trials, "selected": selected}
+
+
+def train_development_filters(
+    train: list[ReviewedNotice],
+    validation: list[ReviewedNotice],
+    seed: int,
+    folds: int = 5,
+) -> tuple[dict, dict, list[dict]]:
+    """Tune with grouped K-fold on train plus validation, then refit on both.
+
+    Train and validation form one development set. GroupKFold keeps each frozen
+    group in a single fold. Each fold learns phrase limits and feature
+    vocabularies on its fitting documents only. Model parameters and decision
+    thresholds maximize pooled out-of-fold exact typed-span F1. The returned
+    metrics and predictions are out-of-fold scores on the development set, so
+    they include selection on those same predictions. Test documents are not
+    read. Raises ``ValueError`` if the groups overlap, if fewer than two groups
+    exist, or if any fold lacks either target class.
+    """
+    if folds < 2:
+        raise ValueError("Development cross-validation requires at least two folds")
+    if {doc.group_id for doc in train} & {doc.group_id for doc in validation}:
+        raise ValueError("Training and validation groups overlap")
+    documents = [*train, *validation]
+    out_of_fold: dict = {}
+    cv = _cv(documents, seed, folds, out_of_fold)
+    if cv["status"] != "completed":
+        raise ValueError(f"Development cross-validation failed: {cv['status']}")
+    pooled = out_of_fold.pop("__batch__")
+    metrics, predictions = _measure(pooled, out_of_fold)
+    limits = _limits(documents)
+    development = _batch(documents, limits)
+    artifact = {"max_units": limits, "encoders": {}, "models": {}}
+    for mode, settings in _FEATURE_MODES.items():
+        encoder = CandidateFeatures(**settings).fit(development.rows)
+        artifact["encoders"][mode] = encoder
+        matrix = encoder.transform(development.rows)
+        families = tuple(_GRID) if mode == "combined" else ("logistic",)
+        for family in families:
+            name = f"{family}_{mode}"
+            selection = cv["selected"][name]
+            model = _model(family, selection["parameters"], seed)
+            artifact["models"][name] = {
+                "encoder": mode,
+                "estimator": _fit(model, matrix, development),
+                "threshold": selection["threshold"],
+            }
+    return (
+        artifact,
+        {
+            "group_cv": cv,
+            "threshold_source": "development_group_cv",
+            "max_units": limits,
+            "length_quantile": 0.95,
+            "fallback_units": _FALLBACK_UNITS,
+            "training_targets": {
+                "positive": sum(row.target == 1 for row in development.targets),
+                "negative": sum(row.target == 0 for row in development.targets),
+            },
+            "models": {
+                name: {"parameters": spec["estimator"].get_params(), "threshold": spec["threshold"]}
+                for name, spec in artifact["models"].items()
+            },
+            "development_out_of_fold": metrics,
+        },
+        predictions,
+    )
 
 
 def train_candidate_filters(
@@ -313,14 +410,15 @@ def evaluate_candidate_filters(
 
 
 def predict_candidate_filters(artifact: dict, notices: list[Notice]) -> list[dict]:
-    """Return offset-only candidate predictions for both fitted algorithms without gold."""
+    """Return offset-only predictions of every combined-feature filter without gold."""
     predictions = []
     encoder = artifact["encoders"]["combined"]
+    names = [name for name, spec in artifact["models"].items() if spec["encoder"] == "combined"]
     for notice in notices:
         candidates = generate_span_candidates(notice, artifact["max_units"])
         rows = [candidate_feature_row(notice, candidate) for candidate in candidates]
         matrix = encoder.transform(rows) if rows else None
-        for name in ("logistic_combined", "forest_combined"):
+        for name in names:
             spec = artifact["models"][name]
             scores = _probabilities(spec["estimator"], matrix)
             for candidate, score in zip(candidates, scores, strict=True):
