@@ -35,8 +35,6 @@ TIME_ROLES = ("START", "DEADLINE", "EVENT_TIME")
 EVENT_SEPARATOR = "\n"
 FIELD_SEPARATOR = "|"
 SENTENCE_MARK = "@"
-# The ViT5 vocabulary lacks these characters; training adds them as tokens.
-FORMAT_TOKENS = (SENTENCE_MARK, FIELD_SEPARATOR, EVENT_SEPARATOR)
 UNKNOWN = "<unk>"
 EMPTY_TARGET = ""
 DATE_LINE = "ngày tham chiếu: "
@@ -197,7 +195,7 @@ def _literal(piece: str) -> str:
     for word in piece.split():
         # The tokenizer normalizes a horizontal ellipsis to three full stops.
         escaped = re.escape(word).replace(r"\.\.\.", r"(?:\.\.\.|…)")
-        # Decoding puts a space after an added format token such as "@".
+        # Decoding may put a space after the sentinel token that writes "@" or "|".
         for mark in (SENTENCE_MARK, FIELD_SEPARATOR):
             escaped = escaped.replace(re.escape(mark), rf"\s*{re.escape(mark)}\s*")
         parts.append(escaped)
@@ -225,8 +223,9 @@ def find_quote(text: str, quote: str) -> list[tuple[int, int]]:
 
     Whitespace runs in the quote match any whitespace run, and spaces next to ``@`` or
     ``|`` are optional, because the tokenizer keeps neither newlines nor repeated spaces
-    and decoding adds a space after these added tokens. ``<unk>`` matches one or more
-    non-space characters; ``...`` also matches ``…``. Matches are ordered by start.
+    and decoding may add a space after the sentinel tokens that write them. ``<unk>``
+    matches one or more non-space characters; ``...`` also matches ``…``. Matches are
+    ordered by start.
     """
     pattern = _pattern(quote)
     if pattern is None:

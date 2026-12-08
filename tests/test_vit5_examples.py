@@ -1,6 +1,7 @@
 import pytest
 from smartnotice.modeling.vit5_data import Document
 from smartnotice.modeling.vit5_examples import (
+    SentinelTokenizer,
     build_examples,
     exact_scores,
     resolve_outputs,
@@ -75,3 +76,34 @@ def test_pairs_with_several_roles_are_dropped_like_the_scorer():
     prediction = Prediction(set(gold.spans), set(gold.links) | conflicting)
     scores = exact_scores(documents(), {"synthetic0000000001": prediction})
     assert scores["link"]["matched"] == len(gold.links) - 1
+
+
+class Recorder:
+    """Stand-in tokenizer that records its input and decodes to fixed sentinel text."""
+
+    def __init__(self, decoded: str) -> None:
+        self.seen = []
+        self.decoded = decoded
+        self.eos_token_id = 1
+
+    def __call__(self, text, **_) -> dict:
+        self.seen.append(text)
+        return {"input_ids": [1]}
+
+    def decode(self, ids, **_) -> str:
+        return self.decoded
+
+
+def test_sentinel_tokenizer_writes_format_characters_as_sentinels():
+    inner = Recorder("ACTION:nộp đơn<extra_id_0> S1<extra_id_1>TIME[DEADLINE]:20/11<extra_id_0>S1")
+    tokenizer = SentinelTokenizer(inner)
+    tokenizer("ngày tham chiếu: không rõ\n@S1 a|b")
+    tokenizer(["@S2", "x"])
+    assert inner.seen == [
+        "ngày tham chiếu: không rõ<extra_id_2><extra_id_0>S1 a<extra_id_1>b",
+        ["<extra_id_0>S2", "x"],
+    ]
+    assert tokenizer.decode([1]) == "ACTION:nộp đơn@ S1|TIME[DEADLINE]:20/11@S1"
+    assert tokenizer.eos_token_id == 1
+    with pytest.raises(ValueError):
+        tokenizer("<extra_id_0>")

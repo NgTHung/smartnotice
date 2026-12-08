@@ -11,6 +11,9 @@ from dataclasses import dataclass
 
 from smartnotice.modeling.vit5_data import Document
 from smartnotice.modeling.vit5_format import (
+    EVENT_SEPARATOR,
+    FIELD_SEPARATOR,
+    SENTENCE_MARK,
     LinkKey,
     ParseStats,
     Prediction,
@@ -43,6 +46,64 @@ class ExampleStats:
     documents: int = 0
     windows: int = 0
     unquotable_spans: int = 0
+
+
+# The ViT5 vocabulary lacks the format characters. Newly added tokens start untrained and
+# barely moved in fine-tuning (validation link F1 stayed 0 on 2026-12-08), so the model
+# writes them with sentinel tokens that pretraining already taught it to generate.
+SENTINELS = {
+    SENTENCE_MARK: "<extra_id_0>",
+    FIELD_SEPARATOR: "<extra_id_1>",
+    EVENT_SEPARATOR: "<extra_id_2>",
+}
+
+
+def to_model_text(text: str) -> str:
+    """Replace the format characters of report-format text with their sentinel tokens.
+
+    Raises ``ValueError`` when the text already holds a sentinel token, which would
+    decode to a format character the text never had.
+    """
+    if any(sentinel in text for sentinel in SENTINELS.values()):
+        raise ValueError("Text already contains a ViT5 sentinel token")
+    for character, sentinel in SENTINELS.items():
+        text = text.replace(character, sentinel)
+    return text
+
+
+def from_model_text(text: str) -> str:
+    """Turn decoded sentinel tokens back into the report's format characters."""
+    for character, sentinel in SENTINELS.items():
+        text = text.replace(sentinel, character)
+    return text
+
+
+class SentinelTokenizer:
+    """Wrap a tokenizer so that report-format text uses sentinel tokens inside the model.
+
+    Callers keep passing and receiving the report format; encoding maps ``@``, ``|``
+    and newlines to sentinels and decoding maps them back. Other attributes, such as
+    ``eos_token_id`` and ``save_pretrained``, come from the wrapped tokenizer.
+    """
+
+    def __init__(self, tokenizer) -> None:
+        self.tokenizer = tokenizer
+
+    def __getattr__(self, name: str):
+        return getattr(self.tokenizer, name)
+
+    def __len__(self) -> int:
+        return len(self.tokenizer)
+
+    def __call__(self, text: str | list[str], *args, **kwargs):
+        """Tokenize one text or a list of texts after mapping format characters."""
+        if isinstance(text, str):
+            return self.tokenizer(to_model_text(text), *args, **kwargs)
+        return self.tokenizer([to_model_text(item) for item in text], *args, **kwargs)
+
+    def decode(self, ids, **kwargs) -> str:
+        """Decode ids and map sentinel tokens back to format characters."""
+        return from_model_text(self.tokenizer.decode(ids, **kwargs))
 
 
 def token_counter(tokenizer) -> Callable[[str], int]:

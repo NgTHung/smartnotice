@@ -12,9 +12,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
-from smartnotice.modeling.vit5_examples import Example, decode_ids
-from smartnotice.modeling.vit5_format import FORMAT_TOKENS
-from transformers import AddedToken, AutoModelForSeq2SeqLM, AutoTokenizer
+from smartnotice.modeling.vit5_examples import Example, SentinelTokenizer, decode_ids
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 MODEL = "VietAI/vit5-base"
 REVISION = "2209a38d735ede63e88f5aa52bcdc11a05a37b85"
@@ -43,23 +42,21 @@ class FormatConfig:
         return cls(**json.loads((directory / FORMAT_FILE).read_text(encoding="utf-8")))
 
 
-def load_tokenizer(source: str | Path, revision: str | None = None):
-    """Load the ViT5 tokenizer and make sure it holds the format tokens.
+def load_tokenizer(source: str | Path, revision: str | None = None) -> SentinelTokenizer:
+    """Load the ViT5 tokenizer wrapped so that format characters use sentinel tokens.
 
-    The pretrained vocabulary has no ``@``, ``|`` or newline, so they are added as
-    tokens matched before normalization. A saved checkpoint already holds them.
+    The pretrained vocabulary has no ``@``, ``|`` or newline. The wrapper writes them as
+    the pretrained sentinels ``<extra_id_0>`` to ``<extra_id_2>``, so the vocabulary
+    and embedding matrix keep their pretrained size.
     """
-    tokenizer = AutoTokenizer.from_pretrained(source, revision=revision)
-    tokenizer.add_tokens([AddedToken(token, normalized=False) for token in FORMAT_TOKENS])
-    return tokenizer
+    return SentinelTokenizer(AutoTokenizer.from_pretrained(source, revision=revision))
 
 
 def load_model(source: str | Path, device: torch.device, tokenizer, revision: str | None = None):
     """Load a ViT5 encoder-decoder in float32, sized for the tokenizer, on ``device``.
 
-    Transformers draws the new embedding rows for the format tokens from a normal
-    distribution with the mean and covariance of the pretrained rows; a saved checkpoint
-    keeps its trained rows.
+    With the sentinel wrapper the sizes already agree; resizing only adapts a
+    checkpoint whose vocabulary differs from the tokenizer.
     """
     model = AutoModelForSeq2SeqLM.from_pretrained(source, revision=revision, dtype=torch.float32)
     if model.get_input_embeddings().num_embeddings != len(tokenizer):
