@@ -22,7 +22,7 @@ is rejected and counted. Offsets are half-open Python code point positions in
 
 import re
 import unicodedata
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field, fields
 
 from smartnotice.schemas import Annotation, Notice
@@ -82,6 +82,7 @@ class ParseStats:
     ambiguous_quotes: int = 0
     cross_sentence_spans: int = 0
     events_without_action: int = 0
+    confidence_mismatches: int = 0
 
     def add(self, other: "ParseStats") -> None:
         """Accumulate another counter in place."""
@@ -95,10 +96,20 @@ class ParseStats:
 
 @dataclass
 class Prediction:
-    """Hold typed document-offset spans and directed ACTION-to-argument links."""
+    """Hold typed document-offset spans and directed ACTION-to-argument links.
+
+    ``confidence`` maps a span or link to the highest confidence of the generated fields
+    that produced it; it stays empty when outputs were parsed without confidences.
+    """
 
     spans: set[SpanKey] = field(default_factory=set)
     links: set[LinkKey] = field(default_factory=set)
+    confidence: dict[SpanKey | LinkKey, float] = field(default_factory=dict)
+
+    def note(self, key: SpanKey | LinkKey, value: float | None) -> None:
+        """Record a confidence for a span or link, keeping the highest value."""
+        if value is not None:
+            self.confidence[key] = max(value, self.confidence.get(key, 0.0))
 
 
 def build_windows(
@@ -322,7 +333,13 @@ def _resolve(
     return next((match for match in matches if match not in used), matches[0])
 
 
-def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> Prediction:
+def parse(
+    output: str,
+    notice: Notice,
+    window: Window,
+    stats: ParseStats,
+    confidences: Sequence[float] | None = None,
+) -> Prediction:
     """Resolve one generated target to document offsets, counting rejected fields.
 
     ``output`` is decoded text that keeps sentinel and ``<unk>`` tokens. Unknown keys,
@@ -330,6 +347,11 @@ def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> Pre
     without an occurrence index resolves to the match nearest its event's ACTION, or to
     the first unused match for an ACTION or span field. Arguments of an event without a
     usable ACTION are kept as unlinked spans.
+
+    ``confidences``, when given, holds one value per non-empty field in output order (see
+    ``vit5_examples.field_confidences``). A span takes its field's value and a link the
+    lower of its two fields. A list whose length differs from the field count is ignored
+    and counted in ``stats.confidence_mismatches``.
     """
     output = unicodedata.normalize("NFC", _CONTROL.sub(" ", output)).strip()
     text = window_text(notice, window)
@@ -341,7 +363,7 @@ def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> Pre
         stats.empty_windows += 1
         return prediction
 
-    def accept(position: tuple[int, int], label: str) -> SpanKey | None:
+    def accept(position: tuple[int, int], label: str, value: float | None) -> SpanKey | None:
         start, end = position[0] + window.start, position[1] + window.start
         if not any(s.start <= start and end <= s.end for s in sentences):
             stats.cross_sentence_spans += 1
@@ -350,9 +372,17 @@ def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> Pre
         stats.accepted_fields += 1
         key = (start, end, label)
         prediction.spans.add(key)
+        prediction.note(key, value)
         return key
 
     pieces = _SEGMENT.split(output)
+    total = sum(
+        1 for marker_body in pieces[2::2] for raw in marker_body.split(FIELD_MARK) if raw.strip()
+    )
+    if confidences is not None and len(confidences) != total:
+        stats.confidence_mismatches += 1
+        confidences = None
+    position_in_output = 0
     if pieces[0].strip():
         stats.malformed_segments += 1
     for marker, body in zip(pieces[1::2], pieces[2::2], strict=True):
@@ -362,29 +392,32 @@ def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> Pre
             if not raw.strip():
                 continue
             stats.fields += 1
+            value = confidences[position_in_output] if confidences is not None else None
+            position_in_output += 1
             item = _field(raw.strip(), keys)
             if item is None:
                 stats.invalid_fields += 1
                 continue
-            parsed.append(item)
+            parsed.append((*item, value))
         if marker == SPAN_MARK:
-            for label, quote, occurrence in parsed:
+            for label, quote, occurrence, value in parsed:
                 position = _resolve(text, quote, occurrence, None, used, stats)
                 if position is not None:
-                    accept(position, label)
+                    accept(position, label, value)
             continue
         stats.events += 1
         action = None
+        action_value = None
         arguments = parsed
         if parsed and parsed[0][0] == "ACTION":
-            _, quote, occurrence = parsed[0]
+            _, quote, occurrence, action_value = parsed[0]
             arguments = parsed[1:]
             position = _resolve(text, quote, occurrence, None, used, stats)
             if position is not None:
-                action = accept(position, "ACTION")
+                action = accept(position, "ACTION", action_value)
         if action is None:
             stats.events_without_action += 1
-        for name, quote, occurrence in arguments:
+        for name, quote, occurrence, value in arguments:
             if name == "ACTION":
                 stats.invalid_fields += 1
                 continue
@@ -393,9 +426,12 @@ def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> Pre
             position = _resolve(text, quote, occurrence, near, used, stats)
             if position is None:
                 continue
-            argument = accept(position, label)
+            argument = accept(position, label, value)
             if argument is not None and action is not None:
-                prediction.links.add((action, argument, name))
+                link = (action, argument, name)
+                prediction.links.add(link)
+                if value is not None and action_value is not None:
+                    prediction.note(link, min(value, action_value))
     return prediction
 
 
@@ -405,7 +441,27 @@ def merge(predictions: Iterable[Prediction]) -> Prediction:
     for prediction in predictions:
         merged.spans |= prediction.spans
         merged.links |= prediction.links
+        for key, value in prediction.confidence.items():
+            merged.note(key, value)
     return merged
+
+
+def filter_by_confidence(prediction: Prediction, span_min: float, link_min: float) -> Prediction:
+    """Keep spans and links whose confidence reaches the thresholds.
+
+    Items without a recorded confidence are kept. A link is dropped with either endpoint,
+    so every kept link still joins two kept spans.
+    """
+    spans = {s for s in prediction.spans if prediction.confidence.get(s, 1.0) >= span_min}
+    links = {
+        link
+        for link in prediction.links
+        if link[0] in spans
+        and link[1] in spans
+        and prediction.confidence.get(link, 1.0) >= link_min
+    }
+    confidence = {k: v for k, v in prediction.confidence.items() if k in spans or k in links}
+    return Prediction(spans, links, confidence)
 
 
 def scorer_row(doc_id: str, prediction: Prediction) -> dict:

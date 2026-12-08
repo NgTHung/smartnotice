@@ -18,6 +18,7 @@ import statistics
 from collections import Counter
 from pathlib import Path
 
+from smartnotice.modeling.vit5_constraint import from_tokenizer
 from smartnotice.modeling.vit5_data import development_hashes, load_part
 from smartnotice.modeling.vit5_examples import (
     PREFIX,
@@ -60,11 +61,14 @@ def quantiles(values: list[int]) -> dict:
     }
 
 
-def run(documents, tokenizer, limit: int, rows: list[dict] | None = None) -> dict:
+def run(
+    documents, tokenizer, limit: int, rows: list[dict] | None = None, constraint: bool = False
+) -> dict:
     """Round-trip every window of the documents at one source token limit.
 
     When ``rows`` is given, the merged document predictions are appended to it as scorer
-    rows.
+    rows. With ``constraint``, every reference target is replayed through the quote
+    constraint and each reference token it would forbid is counted.
     """
     budget = window_budget(tokenizer, limit)
     count = token_counter(tokenizer)
@@ -78,6 +82,7 @@ def run(documents, tokenizer, limit: int, rows: list[dict] | None = None) -> dic
     source_lengths, target_lengths, windows_per_doc = [], [], []
     failures = Counter()
     truncated = 0
+    blocked_tokens = blocked_targets = target_tokens = 0
     exact_documents = 0
     for document in documents:
         notice, annotation = document.notice, document.annotation
@@ -94,6 +99,16 @@ def run(documents, tokenizer, limit: int, rows: list[dict] | None = None) -> dic
             truncated += source > limit
             ids = tokenizer(target)["input_ids"]
             target_lengths.append(len(ids))
+            if constraint:
+                check = from_tokenizer(tokenizer, [notice.text[window.start : window.end]])
+                prefix = [tokenizer.pad_token_id]
+                blocked = 0
+                for token in ids:
+                    blocked += token not in set(check.allowed(0, prefix))
+                    prefix.append(token)
+                blocked_tokens += blocked
+                blocked_targets += blocked > 0
+                target_tokens += len(ids)
             decoded = decode(ids)
             failures["targets_with_unknown"] += UNKNOWN in decoded
             predictions.append(parse(decoded, notice, window, stats))
@@ -124,6 +139,13 @@ def run(documents, tokenizer, limit: int, rows: list[dict] | None = None) -> dic
         "link": prf(expected_links, predicted_links),
         "lost_links_by_role": dict(Counter(k[-1] for k in lost_links)),
         "documents_reconstructed_exactly": exact_documents,
+        "constraint": {
+            "reference_tokens": target_tokens,
+            "blocked_reference_tokens": blocked_tokens,
+            "targets_with_blocked_tokens": blocked_targets,
+        }
+        if constraint
+        else None,
     }
 
 
@@ -134,6 +156,7 @@ def main() -> None:
     parser.add_argument("--limits", type=int, nargs="+", default=[512, 1024, 1536])
     parser.add_argument("--output", type=Path)
     parser.add_argument("--predictions", type=Path, help="directory for scorer rows")
+    parser.add_argument("--constraint", action="store_true", help="replay quote constraint")
     args = parser.parse_args()
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
     report = {
@@ -148,7 +171,7 @@ def main() -> None:
         documents = load_part(args.split, part)
         rows: list[dict] = []
         report["results"][part] = [
-            run(documents, tokenizer, limit, rows if index == 0 else None)
+            run(documents, tokenizer, limit, rows if index == 0 else None, args.constraint)
             for index, limit in enumerate(args.limits)
         ]
         if args.predictions and part == "validation":

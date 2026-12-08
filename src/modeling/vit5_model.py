@@ -7,17 +7,21 @@ training and prediction share. Generation keeps sentinel and ``<unk>`` tokens so
 
 import contextlib
 import json
+import re
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
-from smartnotice.modeling.vit5_examples import PREFIX, Example, decode_ids
+from smartnotice.modeling.vit5_constraint import from_tokenizer
+from smartnotice.modeling.vit5_examples import PREFIX, Example, decode_ids, field_confidences
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 MODEL = "VietAI/vit5-base"
 REVISION = "2209a38d735ede63e88f5aa52bcdc11a05a37b85"
 FORMAT_FILE = "vit5_format.json"
+_SEGMENTS = re.compile(r"<extra_id_[02]>")
 PRECISIONS = ("fp32", "bf16", "fp16")
 
 
@@ -97,6 +101,17 @@ def encode_targets(tokenizer, examples: list[Example], max_target: int) -> torch
     return labels
 
 
+def is_repetitive(output: str, times: int = 2) -> bool:
+    """Return whether one whole event or span segment occurs at least ``times`` times.
+
+    Reference targets repeat single fields (a shared argument under several events) but
+    almost never a whole segment (1 of 104 validation windows), so an identical repeated
+    segment marks a decoding loop.
+    """
+    counts = Counter(part.strip() for part in _SEGMENTS.split(output) if part.strip())
+    return bool(counts) and max(counts.values()) >= times
+
+
 @torch.no_grad()
 def generate(
     model,
@@ -109,40 +124,77 @@ def generate(
     device: torch.device,
     precision: str = "fp32",
     num_beams: int = 1,
-) -> tuple[list[str], dict]:
+    constrained: bool = False,
+    prefix: str = PREFIX,
+    with_confidence: bool = False,
+) -> tuple[list[str], dict, list[list[float]] | None]:
     """Generate one decoded target per example, in example order.
 
-    Examples are batched by source length to limit padding. The returned timing reports
-    seconds, windows, and how many outputs reached ``max_new_tokens`` (possibly cut).
+    Examples are batched by source length to limit padding. With ``constrained``, every
+    quote is restricted to text of its own window (``vit5_constraint``); ``prefix`` is
+    removed from each source to recover that text. The returned timing reports seconds,
+    windows, and how many outputs reached ``max_new_tokens`` (possibly cut). Raises
+    ``ValueError`` when a constrained source does not start with ``prefix``.
+
+    With ``with_confidence``, one extra teacher-forced forward pass scores each generated
+    token under the unconstrained model, and the third value holds per-field confidences
+    (``vit5_examples.field_confidences``); otherwise it is ``None``.
     """
     model.eval()
+    constraint = from_tokenizer(tokenizer) if constrained else None
     order = sorted(range(len(examples)), key=lambda i: len(examples[i].source))
     outputs: list[str] = [""] * len(examples)
+    confidences: list[list[float]] = [[] for _ in examples]
     reached_limit = 0
     started = time.perf_counter()
     for begin in range(0, len(order), batch_size):
         indices = order[begin : begin + batch_size]
         batch = encode_sources(tokenizer, [examples[i] for i in indices], max_source)
         batch = {key: value.to(device) for key, value in batch.items()}
+        options = {}
+        if constraint is not None:
+            sources = [examples[i].source for i in indices]
+            if not all(source.startswith(prefix) for source in sources):
+                raise ValueError("A constrained source lacks the task prefix")
+            constraint.bind([source[len(prefix) :] for source in sources])
+            options["prefix_allowed_tokens_fn"] = constraint
         with autocast(device, precision):
             generated = model.generate(
                 **batch,
                 max_new_tokens=max_new_tokens,
                 num_beams=num_beams,
                 do_sample=False,
+                **options,
             )
-        for index, ids in zip(indices, generated.tolist(), strict=True):
-            body = [i for i in ids if i != tokenizer.pad_token_id]
+        token_logprobs = None
+        if with_confidence:
+            with autocast(device, precision):
+                logits = model(**batch, decoder_input_ids=generated[:, :-1]).logits
+            token_logprobs = (
+                torch.log_softmax(logits.float(), dim=-1)
+                .gather(-1, generated[:, 1:].unsqueeze(-1))
+                .squeeze(-1)
+                .tolist()
+            )
+        for row, (index, ids) in enumerate(zip(indices, generated.tolist(), strict=True)):
+            # ids[0] is the decoder start token; padding follows the end-of-sequence token.
+            body = ids[1:]
             if tokenizer.eos_token_id in body:
                 body = body[: body.index(tokenizer.eos_token_id)]
             else:
+                body = [i for i in body if i != tokenizer.pad_token_id]
                 reached_limit += 1
             outputs[index] = decode_ids(tokenizer, body)
+            if token_logprobs is not None:
+                confidences[index] = field_confidences(
+                    tokenizer, body, token_logprobs[row][: len(body)]
+                )
     seconds = time.perf_counter() - started
     timing = {
         "seconds": seconds,
         "windows": len(examples),
         "seconds_per_window": seconds / len(examples) if examples else 0.0,
         "outputs_at_token_limit": reached_limit,
+        "repetitive_outputs": sum(is_repetitive(output) for output in outputs),
     }
-    return outputs, timing
+    return outputs, timing, confidences if with_confidence else None

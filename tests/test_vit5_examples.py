@@ -1,13 +1,17 @@
+import math
+
+import pytest
 from smartnotice.modeling.vit5_data import Document
 from smartnotice.modeling.vit5_examples import (
     PREFIX,
     build_examples,
     exact_scores,
+    field_confidences,
     resolve_outputs,
     single_role_links,
     window_budget,
 )
-from smartnotice.modeling.vit5_format import Prediction, gold_keys
+from smartnotice.modeling.vit5_format import Prediction, filter_by_confidence, gold_keys
 from test_vit5_format import make_annotation, make_notice
 
 
@@ -81,3 +85,46 @@ def test_pairs_with_several_roles_are_dropped_like_the_scorer():
     prediction = Prediction(set(gold.spans), set(gold.links) | conflicting)
     scores = exact_scores(documents(), {"synthetic0000000001": prediction})
     assert scores["link"]["matched"] == len(gold.links) - 1
+
+
+def test_field_confidences_follow_parsed_fields_and_filter_drops_dependent_links():
+    tokenizer = WordTokenizer()
+    tokenizer.convert_tokens_to_ids = lambda tokens: [
+        tokenizer(t, False)["input_ids"][0] for t in tokens
+    ]
+    docs = documents()
+    examples, _ = build_examples(docs, tokenizer, max_source=200)
+    target = examples[0].target
+    ids = tokenizer(target, add_special_tokens=False)["input_ids"]
+    markers = set(tokenizer.convert_tokens_to_ids(["<extra_id_0>", "<extra_id_1>", "<extra_id_2>"]))
+    # Fields of the first event are certain; every later field has probability 0.25.
+    logprobs, seen = [], 0
+    for token in ids:
+        seen += token in markers
+        logprobs.append(0.0 if seen <= 3 else math.log(0.25))
+    values = field_confidences(tokenizer, ids, logprobs)
+    assert values[:3] == [1.0, 1.0, 1.0] and set(values[3:]) == {0.25}
+    predictions, stats = resolve_outputs(docs, examples, [target], [values])
+    assert stats.confidence_mismatches == 0
+    prediction = predictions["synthetic0000000001"]
+    assert len(prediction.confidence) == len(prediction.spans) + len(prediction.links)
+    kept = filter_by_confidence(prediction, span_min=0.5, link_min=0.5)
+    assert kept.spans and kept.spans < prediction.spans
+    assert all(a in kept.spans and b in kept.spans for a, b, _ in kept.links)
+
+
+def test_confidence_count_mismatch_is_ignored_and_counted():
+    tokenizer = WordTokenizer()
+    examples, _ = build_examples(documents(), tokenizer, max_source=200)
+    predictions, stats = resolve_outputs(documents(), examples, [examples[0].target], [[0.5]])
+    assert stats.confidence_mismatches == 1
+    assert predictions["synthetic0000000001"].confidence == {}
+
+
+def test_repetition_counter_flags_decoding_loops():
+    vit5_model = pytest.importorskip("smartnotice.modeling.vit5_model")
+    loop = " ".join(["<extra_id_0> việc: nộp học phí"] * 2)
+    assert vit5_model.is_repetitive(loop)
+    event = "<extra_id_0> việc: {} <extra_id_1> đối tượng: K24"
+    shared = f"{event.format('a')} {event.format('b')}"
+    assert not vit5_model.is_repetitive(shared)

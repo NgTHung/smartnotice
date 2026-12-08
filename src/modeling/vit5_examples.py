@@ -5,12 +5,16 @@ offers the Hugging Face ``__call__`` and ``decode`` methods, so tests can use a 
 stand-in tokenizer.
 """
 
+import math
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from smartnotice.modeling.vit5_data import Document
 from smartnotice.modeling.vit5_format import (
+    EVENT_MARK,
+    FIELD_MARK,
+    SPAN_MARK,
     LinkKey,
     ParseStats,
     Prediction,
@@ -115,25 +119,61 @@ def build_examples(
     return examples, stats
 
 
+def field_confidences(tokenizer, ids: list[int], logprobs: list[float]) -> list[float]:
+    """Return one confidence per non-empty generated field, in output order.
+
+    Fields are the token runs after an event, field, or span sentinel, matching the
+    fields that ``vit5_format.parse`` reads. A field's confidence is the geometric mean
+    of its token probabilities, so it lies in (0, 1]. Sentinel tokens are excluded.
+    Raises ``ValueError`` when ``ids`` and ``logprobs`` differ in length.
+    """
+    if len(ids) != len(logprobs):
+        raise ValueError("Each generated token needs one log-probability")
+    markers = set(tokenizer.convert_tokens_to_ids([EVENT_MARK, FIELD_MARK, SPAN_MARK]))
+    runs: list[list[tuple[int, float]]] = []
+    current: list[tuple[int, float]] | None = None
+    for token, logprob in zip(ids, logprobs, strict=True):
+        if token in markers:
+            if current:
+                runs.append(current)
+            current = []
+        elif current is not None:
+            current.append((token, logprob))
+    if current:
+        runs.append(current)
+    return [
+        math.exp(sum(lp for _, lp in run) / len(run))
+        for run in runs
+        if decode_ids(tokenizer, [token for token, _ in run]).strip()
+    ]
+
+
 def resolve_outputs(
-    documents: Iterable[Document], examples: list[Example], outputs: list[str]
+    documents: Iterable[Document],
+    examples: list[Example],
+    outputs: list[str],
+    confidences: list[list[float]] | None = None,
 ) -> tuple[dict[str, Prediction], ParseStats]:
     """Parse generated window outputs and merge them per document.
 
-    ``outputs`` follows the order of ``examples``. Every document receives a prediction,
-    empty when none of its windows produced accepted evidence. Raises ``ValueError`` when
-    the counts differ or an example names an unknown document.
+    ``outputs`` and the optional per-field ``confidences`` follow the order of
+    ``examples``. Every document receives a prediction, empty when none of its windows
+    produced accepted evidence. Raises ``ValueError`` when the counts differ or an
+    example names an unknown document.
     """
-    if len(examples) != len(outputs):
+    if len(examples) != len(outputs) or (
+        confidences is not None and len(confidences) != len(outputs)
+    ):
         raise ValueError("Each example needs exactly one generated output")
     notices = {document.notice.doc_id: document.notice for document in documents}
     stats = ParseStats()
     windows: dict[str, list[Prediction]] = {doc_id: [] for doc_id in notices}
-    for example, output in zip(examples, outputs, strict=True):
+    for index, (example, output) in enumerate(zip(examples, outputs, strict=True)):
         if example.doc_id not in notices:
             raise ValueError(f"Example for unknown document: {example.doc_id}")
+        values = confidences[index] if confidences is not None else None
         windows[example.doc_id].append(
-            parse(output, notices[example.doc_id], example.window, stats)
+            parse(output, notices[example.doc_id], example.window, stats, values)
         )
     return {doc_id: merge(items) for doc_id, items in windows.items()}, stats
 

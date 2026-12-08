@@ -142,7 +142,7 @@ def make_optimizer(model, config: TrainConfig):
 
 def evaluate(model, tokenizer, documents, examples, config, device) -> tuple[dict, list, dict]:
     """Generate validation windows and return scores, scorer rows, and parse counts."""
-    outputs, timing = generate(
+    outputs, timing, _ = generate(
         model,
         tokenizer,
         examples,

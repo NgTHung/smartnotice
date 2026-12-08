@@ -21,6 +21,20 @@ from smartnotice.modeling.vit5_model import FormatConfig, generate, load_model, 
 PARTS = ("validation", "test", "domain_test")
 
 
+def write_confidence(path: Path, predictions: dict) -> None:
+    """Write per-document span and link confidences next to the scorer rows."""
+    rows = {}
+    for doc_id, prediction in predictions.items():
+        score = prediction.confidence
+        rows[doc_id] = {
+            "spans": sorted([*span, score.get(span)] for span in prediction.spans),
+            "links": sorted(
+                [list(a), list(b), role, score.get((a, b, role))] for a, b, role in prediction.links
+            ),
+        }
+    path.write_text(json.dumps(rows, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     """Write ``<part>-predictions.json`` and ``<part>-parse_stats.json`` for each part."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -32,6 +46,10 @@ def main() -> None:
     parser.add_argument("--max-new-tokens", type=int, default=1024)
     parser.add_argument("--beams", type=int, default=1)
     parser.add_argument("--precision", default="fp32")
+    parser.add_argument("--constrained", action="store_true", help="quotes copy window text")
+    parser.add_argument(
+        "--confidence", action="store_true", help="also write per-span and per-link confidence"
+    )
     parser.add_argument("--tag", default="", help="suffix that keeps decoding variants apart")
     args = parser.parse_args()
 
@@ -51,7 +69,7 @@ def main() -> None:
         examples, _ = build_examples(
             unlabeled, tokenizer, settings.max_source, settings.overlap_sentences, settings.prefix
         )
-        outputs, timing = generate(
+        outputs, timing, confidences = generate(
             model,
             tokenizer,
             examples,
@@ -61,15 +79,25 @@ def main() -> None:
             device=device,
             precision=args.precision,
             num_beams=args.beams,
+            constrained=args.constrained,
+            prefix=settings.prefix,
+            with_confidence=args.confidence,
         )
-        predictions, stats = resolve_outputs(unlabeled, examples, outputs)
+        predictions, stats = resolve_outputs(unlabeled, examples, outputs, confidences)
         rows = [scorer_row(doc_id, prediction) for doc_id, prediction in predictions.items()]
         target.write_text(json.dumps(rows, ensure_ascii=False) + "\n", encoding="utf-8")
+        if args.confidence:
+            write_confidence(args.output / f"{stem}-confidence.json", predictions)
         summary = {
             "checkpoint": str(args.checkpoint),
             "part": part,
             "documents": len(unlabeled),
-            "decoding": {"beams": args.beams, "max_new_tokens": args.max_new_tokens},
+            "decoding": {
+                "beams": args.beams,
+                "max_new_tokens": args.max_new_tokens,
+                "constrained": args.constrained,
+                "confidence": args.confidence,
+            },
             "precision": args.precision,
             "parse": stats.as_dict(),
             "generation": timing,
