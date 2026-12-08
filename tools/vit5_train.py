@@ -79,6 +79,7 @@ class TrainConfig:
     train_sources: list[str] = field(default_factory=lambda: ["email", "web"])
     max_new_tokens: int = 1024
     num_beams: int = 1
+    max_hours: float | None = None
 
 
 def git_commit() -> str | None:
@@ -287,7 +288,12 @@ def main() -> None:
             "train_seconds": seconds,
         }
         due = epoch >= config.first_eval and (epoch - config.first_eval) % config.eval_every == 0
-        if due or epoch == config.epochs:
+        # A time budget (e.g. a Kaggle session) ends training after this epoch with a final
+        # validation, so the run still writes its record and best checkpoint.
+        out_of_time = (
+            config.max_hours is not None and time.perf_counter() - started > config.max_hours * 3600
+        )
+        if due or epoch == config.epochs or out_of_time:
             scores, rows, _ = evaluate(
                 model, tokenizer, validation_docs, validation_examples, config, device
             )
@@ -318,6 +324,9 @@ def main() -> None:
         log.flush()
         print(json.dumps(entry, ensure_ascii=False), flush=True)
         if stale >= config.patience:
+            break
+        if out_of_time:
+            record["stopped_for_time_after_epoch"] = epoch
             break
     log.close()
     record["selection"] = {
