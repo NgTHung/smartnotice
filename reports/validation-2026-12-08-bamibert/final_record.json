@@ -1,0 +1,213 @@
+{
+  "frozen_at": "2026-12-08T11:39:04.094129+00:00",
+  "git_commit": "4952262d7a08aca0a7cb59d5b3daa61fdb4aa844",
+  "git_dirty": false,
+  "seed": 42,
+  "checkpoint_revision": "57bc1340debbe4e348ec549047a763caebe4a977",
+  "base_checkpoint_sha256": {
+    "config.json": "353049455318fb3fcdc42f4e275211834809143eeb67b5728d4eff556be05d5f",
+    "model.safetensors": "c8c8abe5914f2543bd6a65019b685dacf25ad39da5f01b680b082876e1947627",
+    "tokenizer.json": "183448efae14b63980e4000b292eee87a60459e2fd8190d5969691512cdb5fe6",
+    "tokenizer_config.json": "bfbeb28d815cf0debebd2131d2f75f3507e7f0b6df627b069721b31468779f69",
+    "special_tokens_map.json": "7638f5bbbe86ef6d604ef28ad3647dc690d6d117c81c0d63e885416be8da1150"
+  },
+  "fitted_checkpoint_sha256": {
+    "config.json": "de5e6a5ed1955753361eedf663d9dc5f62bb6fb80421bc1951cf872e1ebba1ff",
+    "model.safetensors": "a6d57fbed8eaf77959b28399079772216b8e17e20bec4add35d3e2325a27ca4c",
+    "special_tokens_map.json": "edd71739099fe63dc2f70815facad5253c70ded0e0d4df49ef883ce4511af365",
+    "tokenizer.json": "f67216ac15ea2069e64dc0266cacb192e3e038b6125e2d49a439f28f0ade971c",
+    "tokenizer_config.json": "09bc315a5f1fe4c9f486adbdcf87f3f3835435da36ae90001ae929a19ff7aa4c"
+  },
+  "sample_sha256": "6c3fc620989820354d614f4bd95d29176533b2e0e543ac8c849eecf5df3447af",
+  "profile_set_sha256": "d180056bc81f82b9d5c71128b951c28d24707b0a693a66a4ddcbf19c1dc9a504",
+  "release_assignments_sha256": "81ffaddf337269cb74897ec7512432ee3209331f17fe54d5e78d7be7b7376fac",
+  "calibration_groups_sha256": "af16dbc450a1500e4b2feb5ca20183f0c148c5b2ad7c9a7c28ee60758bf7d930",
+  "oof_predictions_sha256": "14d3ceef0f9980c1427cfd2cd3dcab88cf32ffd3a5e58bb66adb18f12257090e",
+  "eligible_training_pairs": 85450,
+  "training": {
+    "documents": 441,
+    "groups": 321,
+    "events": 1709,
+    "pairs": 4578,
+    "labels": {
+      "APPLIES": 1135,
+      "NOT_APPLIES": 920,
+      "UNCLEAR": 2523
+    }
+  },
+  "calibration": {
+    "documents": 51,
+    "groups": 36,
+    "events": 164,
+    "pairs": 8200,
+    "labels": {
+      "APPLIES": 2577,
+      "NOT_APPLIES": 1507,
+      "UNCLEAR": 4116
+    },
+    "macro_f1": 0.5466833192831257,
+    "probability_metrics_raw": {
+      "accuracy": 0.6496341463414634,
+      "nll": 0.6348556356791121,
+      "brier": 0.38855894108167854,
+      "ece": 0.10153377846610255,
+      "ece_bins": [
+        {
+          "bin": 3,
+          "count": 250,
+          "accuracy": 0.424,
+          "mean_confidence": 0.3766736118793488
+        },
+        {
+          "bin": 4,
+          "count": 1030,
+          "accuracy": 0.38349514563106796,
+          "mean_confidence": 0.4526293609616826
+        },
+        {
+          "bin": 5,
+          "count": 1983,
+          "accuracy": 0.3857791225416036,
+          "mean_confidence": 0.5504408695153137
+        },
+        {
+          "bin": 6,
+          "count": 1032,
+          "accuracy": 0.4951550387596899,
+          "mean_confidence": 0.6432284138692442
+        },
+        {
+          "bin": 7,
+          "count": 448,
+          "accuracy": 0.84375,
+          "mean_confidence": 0.742752429363983
+        },
+        {
+          "bin": 8,
+          "count": 699,
+          "accuracy": 0.6781115879828327,
+          "mean_confidence": 0.8555905741342318
+        },
+        {
+          "bin": 9,
+          "count": 2758,
+          "accuracy": 0.9782451051486585,
+          "mean_confidence": 0.9416619092550201
+        }
+      ]
+    },
+    "probability_metrics_scaled": {
+      "accuracy": 0.6496341463414634,
+      "nll": 0.6348556344371101,
+      "brier": 0.388558941217149,
+      "ece": 0.1015337782805411,
+      "ece_bins": [
+        {
+          "bin": 3,
+          "count": 250,
+          "accuracy": 0.424,
+          "mean_confidence": 0.37667361350132694
+        },
+        {
+          "bin": 4,
+          "count": 1030,
+          "accuracy": 0.38349514563106796,
+          "mean_confidence": 0.45262936034067586
+        },
+        {
+          "bin": 5,
+          "count": 1983,
+          "accuracy": 0.3857791225416036,
+          "mean_confidence": 0.5504408705661255
+        },
+        {
+          "bin": 6,
+          "count": 1032,
+          "accuracy": 0.4951550387596899,
+          "mean_confidence": 0.6432284159044797
+        },
+        {
+          "bin": 7,
+          "count": 448,
+          "accuracy": 0.84375,
+          "mean_confidence": 0.7427524300521061
+        },
+        {
+          "bin": 8,
+          "count": 699,
+          "accuracy": 0.6781115879828327,
+          "mean_confidence": 0.8555905755122484
+        },
+        {
+          "bin": 9,
+          "count": 2758,
+          "accuracy": 0.9782451051486585,
+          "mean_confidence": 0.9416619111823405
+        }
+      ]
+    },
+    "decision": {
+      "pairs": 8200,
+      "groups": 36,
+      "answered": 0,
+      "errors": 0,
+      "coverage": 0.0,
+      "risk": null,
+      "bootstrap": {
+        "seed": 42,
+        "replicates": 2000,
+        "nonempty_risk_replicates": 0,
+        "risk_p05": null,
+        "risk_p95": null,
+        "coverage_p05": 0.0,
+        "coverage_p95": 0.0
+      }
+    }
+  },
+  "model_config": {
+    "encoder_layers": 1,
+    "learning_rate": 0.0001,
+    "epochs": 2,
+    "batch_size": 128,
+    "max_length": 128,
+    "pair_cap": 2
+  },
+  "T": 1.0,
+  "temperature_grid": {
+    "min": 0.05,
+    "max": 20,
+    "points": 1001,
+    "nll": 0.6348556344371101
+  },
+  "tau": 0.9937319159507751,
+  "risk_limit": 0.05,
+  "oof_decision": {
+    "pairs": 93650,
+    "groups": 357,
+    "answered": 26610,
+    "errors": 1330,
+    "coverage": 0.2841430859583556,
+    "risk": 0.04998121007140173,
+    "bootstrap": {
+      "seed": 42,
+      "replicates": 2000,
+      "nonempty_risk_replicates": 2000,
+      "risk_p05": 0.030640312562173252,
+      "risk_p95": 0.07208061438883451,
+      "coverage_p05": 0.25558875337035436,
+      "coverage_p95": 0.3130282067316093
+    }
+  },
+  "fit_sha256": "0efc06e5781f899f4fd6df7878f8e9e065b2b09a3208b578d4ddc3e67d6fef4e",
+  "fit_rows_sha256": "39981946176cdb1f1973896adb3467af275af016f2ab68a936fbd651bce0ffa6",
+  "risk_coverage_sha256": "a5701db493711604d2c52f4f3aa71bc48dbedcec4be5d136c36a0d9e0586bc03",
+  "gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+  "cuda": "12.6",
+  "versions": {
+    "torch": "2.8.0+cu126",
+    "transformers": "4.57.3",
+    "numpy": "2.5.4",
+    "scipy": "1.18.1"
+  },
+  "uv_lock_sha256": "23de3cd92fc7b7d4ed31534de05819505d95866939870f258f65ff7f10fd34fe"
+}
