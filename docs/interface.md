@@ -113,6 +113,12 @@ The training script verifies sample, fold, and profile hashes before fitting. Ea
 
 The run directory includes a checksummed `plan.json`, per-fold fit and prediction files, the seed-42 fold-0 checkpoint, merged `oof_predictions.jsonl`, and `record.json`. Rerun the command with the same settings and output to resume verified folds. Start a new output for a different configuration or code revision. The scoring tool validates out-of-fold coverage and writes `report_metrics.json`. Pass `--lightgbm` with an aligned replay prediction file to compute paired group bootstrap intervals.
 
+### Freeze the final BamiBERT fit before scoring
+
+`tools/evaluate_bamibert_heldout.py fit` uses the ref50 development sample and the shared `calibration_groups.json`. It excludes all 36 calibration groups from fit, then samples at most two profiles per event and silver label with seed 42. Each epoch records the fit loss, Macro-F1 on the fixed monitor of fit rows, and loss and Macro-F1 on the full calibration groups. It chooses temperature on calibration logits and a raw decision threshold on seed-42 out-of-fold probabilities. The run directory contains weights, `fit.json`, `fit_rows.jsonl`, `risk_coverage.jsonl`, and `final_record.json`.
+
+Commit a copy of `final_record.json` before running the `predict` phase with `--freeze-file`. The phase verifies that the tracked record matches the fitted weights, then reads the frozen `test` and `domain_test` inputs for the single scoring pass. Its `heldout/heldout_predictions.jsonl` contains identifiers, labels and raw probabilities. The reference labels derive from machine-assisted annotations and the applicability rules under the 2026-12-08 team evaluation policy. Keep input text and generated files private. The `latency` phase times requests of 50 profiles on development calibration events using the same frozen model.
+
 ## Separate evaluation groups
 
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.

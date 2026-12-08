@@ -1,5 +1,6 @@
 """Train a three-class sequence-pair classifier from a local BamiBERT checkpoint."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
@@ -145,12 +146,14 @@ class BamiEngine:
         learning_rate: float,
         epochs: int,
         seed: int,
+        on_epoch_end: Callable[[PreTrainedModel, int, float], None] | None = None,
     ) -> tuple[PreTrainedModel, dict]:
         """Fit the task head and the requested number of final encoder blocks.
 
         Labels index the applicability contract across all encoded rows.
         Indices select the fit rows. Return the model and recorded losses,
         elapsed seconds, parameter counts, and peak allocated CUDA bytes.
+        The optional observer receives the model, one-based epoch, and fit loss.
         """
         indices = self._indices(encoded, indices)
         labels = np.asarray(labels)
@@ -183,12 +186,13 @@ class BamiEngine:
         trainable = [parameter for parameter in model.parameters() if parameter.requires_grad]
         optimizer = torch.optim.AdamW(trainable, lr=learning_rate, weight_decay=0.01, fused=cuda)
         scaler = torch.amp.GradScaler("cuda", enabled=cuda and self._amp_dtype == torch.float16)
-        model.train()
-        model.base_model.eval()
-        for block in unfrozen:
-            block.train()
         losses = []
-        for _ in range(epochs):
+        evaluation_seconds = 0.0
+        for epoch in range(1, epochs + 1):
+            model.train()
+            model.base_model.eval()
+            for block in unfrozen:
+                block.train()
             order = rng.permutation(indices)
             batches = []
             for first in range(0, len(order), self._batch_size * 8):
@@ -215,8 +219,13 @@ class BamiEngine:
             if not isfinite(average):
                 raise ValueError("BamiBERT fit produced a nonfinite epoch loss")
             losses.append(average)
+            if on_epoch_end is not None:
+                evaluation_started = perf_counter()
+                on_epoch_end(model, epoch, average)
+                evaluation_seconds += perf_counter() - evaluation_started
         return model, {
-            "fit_seconds": perf_counter() - started,
+            "fit_seconds": perf_counter() - started - evaluation_seconds,
+            "epoch_evaluation_seconds": evaluation_seconds,
             "epoch_losses": losses,
             "training_pairs": len(indices),
             "trainable_parameters": sum(parameter.numel() for parameter in trainable),
@@ -232,9 +241,14 @@ class BamiEngine:
 
     @torch.inference_mode()
     def predict(
-        self, model: PreTrainedModel, encoded: _EncodedPairs, indices: np.ndarray
+        self,
+        model: PreTrainedModel,
+        encoded: _EncodedPairs,
+        indices: np.ndarray,
+        *,
+        return_logits: bool = False,
     ) -> np.ndarray:
-        """Return three-class probabilities in the requested row and label order."""
+        """Return probabilities or raw logits in the requested row and label order."""
         indices = self._indices(encoded, indices)
         probabilities = np.empty((len(indices), len(LABELS)), dtype=np.float32)
         order = np.argsort(encoded.lengths[indices], kind="stable")
@@ -246,9 +260,10 @@ class BamiEngine:
                 self._device.type, dtype=self._amp_dtype, enabled=self._device.type == "cuda"
             ):
                 logits = model(**self._batch(encoded, indices[rows])).logits.float()
-            probabilities[rows] = logits.softmax(dim=-1).cpu().numpy()
+            outputs = logits if return_logits else logits.softmax(dim=-1)
+            probabilities[rows] = outputs.cpu().numpy()
         if not np.isfinite(probabilities).all():
-            raise ValueError("BamiBERT predicted nonfinite probabilities")
+            raise ValueError("BamiBERT predicted nonfinite scores")
         return probabilities
 
     def save(self, model: PreTrainedModel, output: Path) -> None:
