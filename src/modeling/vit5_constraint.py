@@ -15,7 +15,7 @@ quote can be found in the window, not that it is the right evidence.
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 
 from smartnotice.modeling.vit5_format import (
@@ -247,3 +247,18 @@ def from_tokenizer(tokenizer, windows: Sequence[str] = ()) -> QuoteConstraint:
         pad_id=tokenizer.pad_token_id,
         special_ids=tokenizer.all_special_ids,
     )
+
+
+def repeats_segment(ids: Sequence[int], starts: Collection[int]) -> bool:
+    """Return whether the open segment equals an earlier complete segment.
+
+    A segment begins at a token in ``starts`` (event or span sentinel) and runs to the
+    next one. Reference targets almost never repeat a whole segment (1 of 104
+    validation windows), while decoding loops do, so closing such a segment is suspect.
+    """
+    positions = [index for index, token in enumerate(ids) if token in starts]
+    if len(positions) < 2:
+        return False
+    current = tuple(ids[positions[-1] :])
+    bounds = [*positions, len(ids)]
+    return any(tuple(ids[bounds[i] : bounds[i + 1]]) == current for i in range(len(positions) - 1))

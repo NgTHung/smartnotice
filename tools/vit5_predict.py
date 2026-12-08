@@ -50,6 +50,7 @@ def main() -> None:
     parser.add_argument(
         "--confidence", action="store_true", help="also write per-span and per-link confidence"
     )
+    parser.add_argument("--repeat", default="off", choices=("off", "stop", "ban"))
     parser.add_argument("--tag", default="", help="suffix that keeps decoding variants apart")
     args = parser.parse_args()
 
@@ -67,7 +68,12 @@ def main() -> None:
         # Reference labels never reach generation, even for validation.
         unlabeled = [type(d)(d.notice, d.group_id) for d in documents]
         examples, _ = build_examples(
-            unlabeled, tokenizer, settings.max_source, settings.overlap_sentences, settings.prefix
+            unlabeled,
+            tokenizer,
+            settings.max_source,
+            settings.overlap_sentences,
+            settings.prefix,
+            settings.header_tokens,
         )
         outputs, timing, confidences = generate(
             model,
@@ -82,6 +88,7 @@ def main() -> None:
             constrained=args.constrained,
             prefix=settings.prefix,
             with_confidence=args.confidence,
+            repeat_mode=args.repeat,
         )
         predictions, stats = resolve_outputs(unlabeled, examples, outputs, confidences)
         rows = [scorer_row(doc_id, prediction) for doc_id, prediction in predictions.items()]
@@ -97,6 +104,7 @@ def main() -> None:
                 "max_new_tokens": args.max_new_tokens,
                 "constrained": args.constrained,
                 "confidence": args.confidence,
+                "repeat": args.repeat,
             },
             "precision": args.precision,
             "parse": stats.as_dict(),

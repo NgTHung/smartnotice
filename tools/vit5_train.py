@@ -59,6 +59,8 @@ class TrainConfig:
     max_source: int = 1024
     max_target: int = 1024
     overlap_sentences: int = 1
+    header_tokens: int = 0
+    random_windows: float = 0.0
     optimizer: str = "adamw"
     lr: float = 3e-4
     weight_decay: float = 0.01
@@ -191,12 +193,26 @@ def main() -> None:
         validation_docs = validation_docs[: args.limit_validation]
 
     tokenizer = load_tokenizer(config.model, config.revision)
-    train_examples, train_stats = build_examples(
-        train_docs, tokenizer, config.max_source, config.overlap_sentences
-    )
-    validation_examples, validation_stats = build_examples(
-        validation_docs, tokenizer, config.max_source, config.overlap_sentences
-    )
+
+    def windows(documents, sampler=None):
+        return build_examples(
+            documents,
+            tokenizer,
+            config.max_source,
+            config.overlap_sentences,
+            header_tokens=config.header_tokens,
+            rng=sampler,
+            random_share=config.random_windows,
+        )
+
+    train_examples, train_stats = windows(train_docs)
+    validation_examples, validation_stats = windows(validation_docs)
+    # Random windows are drawn once per epoch up front, from their own seeded stream, so
+    # the schedule knows the step count and a rerun sees the same windows.
+    epoch_examples = [train_examples] * config.epochs
+    if config.random_windows:
+        sampler = random.Random(f"windows-{config.seed}")
+        epoch_examples = [windows(train_docs, sampler)[0] for _ in range(config.epochs)]
     target_lengths = [len(tokenizer(example.target)["input_ids"]) for example in train_examples]
     truncated_targets = sum(length > config.max_target for length in target_lengths)
 
@@ -205,8 +221,10 @@ def main() -> None:
         model.gradient_checkpointing_enable()
         model.config.use_cache = False
     optimizer = make_optimizer(model, config)
-    steps_per_epoch = math.ceil(math.ceil(len(train_examples) / config.batch) / config.grad_accum)
-    total_steps = steps_per_epoch * config.epochs
+    total_steps = sum(
+        math.ceil(math.ceil(len(examples) / config.batch) / config.grad_accum)
+        for examples in epoch_examples
+    )
     scheduler = get_linear_schedule_with_warmup(
         optimizer, int(config.warmup_ratio * total_steps), total_steps
     )
@@ -224,6 +242,7 @@ def main() -> None:
             "train_documents": len(train_docs),
             "validation_documents": len(validation_docs),
             "train": asdict(train_stats),
+            "train_windows_per_epoch": [len(examples) for examples in epoch_examples],
             "validation": asdict(validation_stats),
             "train_targets_over_max_target": truncated_targets,
             "train_target_tokens_max": max(target_lengths, default=0),
@@ -240,7 +259,9 @@ def main() -> None:
         model.train()
         epoch_started = time.perf_counter()
         losses = []
-        for index, batch in enumerate(batches(train_examples, config.batch, rng), 1):
+        current = epoch_examples[epoch - 1]
+        batch_count = math.ceil(len(current) / config.batch)
+        for index, batch in enumerate(batches(current, config.batch, rng), 1):
             inputs = encode_sources(tokenizer, batch, config.max_source).to(device)
             labels = encode_targets(tokenizer, batch, config.max_target).to(device)
             with autocast(device, config.precision):
@@ -249,9 +270,7 @@ def main() -> None:
                 raise SystemExit(f"Non-finite loss at epoch {epoch}, batch {index}")
             losses.append(loss.item())
             scaler.scale(loss / config.grad_accum).backward()
-            if index % config.grad_accum == 0 or index == math.ceil(
-                len(train_examples) / config.batch
-            ):
+            if index % config.grad_accum == 0 or index == batch_count:
                 scaler.unscale_(optimizer)
                 torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
                 scaler.step(optimizer)
@@ -288,6 +307,7 @@ def main() -> None:
                         max_source=config.max_source,
                         max_target=config.max_target,
                         overlap_sentences=config.overlap_sentences,
+                        header_tokens=config.header_tokens,
                     ).save(checkpoint)
             else:
                 stale += 1

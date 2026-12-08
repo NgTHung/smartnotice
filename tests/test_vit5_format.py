@@ -3,6 +3,7 @@ from smartnotice.modeling.vit5_format import (
     EMPTY_TARGET,
     EVENT_MARK,
     FIELD_MARK,
+    HEADER_SEPARATOR,
     OCCURRENCE_MARK,
     SPAN_MARK,
     UNKNOWN,
@@ -15,6 +16,7 @@ from smartnotice.modeling.vit5_format import (
     merge,
     parse,
     scorer_row,
+    window_text,
 )
 from smartnotice.schemas import Annotation, Notice
 
@@ -264,3 +266,68 @@ def test_unknown_token_edges_do_not_absorb_whitespace():
     assert find_quote(text, f"{UNKNOWN}cổng{UNKNOWN}") == [(start, start + 6)]
     assert find_quote(text, f"20/11{UNKNOWN} 25/11") == [(text.index("20/11"), len(text) - 1)]
     assert find_quote(text, "trường...") == [(text.index("trường"), text.index("…") + 1)]
+
+
+def header_windows(notice):
+    # s1 has 9 words: it fits the header cap and later windows carry it.
+    return build_windows(notice, words, 10, overlap=0, header_tokens=9)
+
+
+def test_header_precedes_later_windows_and_maps_offsets_back():
+    notice = make_notice()
+    windows = header_windows(notice)
+    assert [(w.first, w.stop, w.header_stop) for w in windows] == [(0, 1, 0), (1, 2, 1), (2, 3, 1)]
+    second = windows[1]
+    text = window_text(notice, second)
+    assert text == SENTENCES[0] + HEADER_SEPARATOR + SENTENCES[1]
+    start = text.index("nộp học phí")
+    assert second.to_document(start, start + 11) == (
+        notice.text.index("nộp học phí"),
+        notice.text.index("nộp học phí") + 11,
+    )
+    assert second.to_document(0, 4) == (0, 4)
+    junction = len(SENTENCES[0]) - 2
+    assert second.to_document(junction, junction + 5) is None
+    assert second.to_window(0, 4) == (0, 4) and second.in_header(0, 4)
+    assert not second.in_header(*second.to_document(start, start + 11))
+    assert build_windows(notice, words, 10, overlap=0) == [
+        Window(w.first, w.stop, w.start, w.end) for w in windows
+    ]
+
+
+def test_header_argument_links_to_action_in_later_window():
+    notice = make_notice()
+    spans = [
+        span(notice, "u1", "AUDIENCE", "Sinh viên K24"),
+        span(notice, "a1", "ACTION", "đăng ký học phần"),
+        span(notice, "a2", "ACTION", "nộp học phí"),
+    ]
+    events = [
+        {"event_id": "e1", "action_span_id": "a1", "evidence_sentence_ids": ["s1"],
+         "arguments": [{"span_id": "u1"}]},
+        {"event_id": "e2", "action_span_id": "a2", "evidence_sentence_ids": ["s1", "s2"],
+         "arguments": [{"span_id": "u1"}]},
+    ]  # fmt: skip
+    annotation = Annotation.model_validate(
+        {"doc_id": notice.doc_id, "annotator_id": "synthetic", "spans": spans, "events": events}
+    )
+    windows = header_windows(notice)
+    second = linearize(annotation, notice, windows[1]).text
+    # The header's own event and spans stay with the window whose body holds them.
+    assert second == f"{E} việc: nộp học phí {F} đối tượng: Sinh viên K24 {N} 1"
+    assert linearize(annotation, notice, windows[2]).text == EMPTY_TARGET
+    stats = ParseStats()
+    merged = merge(parse(linearize(annotation, notice, w).text, notice, w, stats) for w in windows)
+    assert merged.spans == gold_keys(annotation).spans
+    assert merged.links == gold_keys(annotation).links
+    plain = build_windows(notice, words, 10, overlap=0)
+    lost = merge(parse(linearize(annotation, notice, w).text, notice, w, stats) for w in plain)
+    assert len(lost.links) == 1
+
+
+def test_quote_across_header_junction_is_rejected():
+    notice = make_notice()
+    window = header_windows(notice)[1]
+    stats = ParseStats()
+    prediction = parse(f"{S} việc: 20/11. Sinh viên", notice, window, stats)
+    assert prediction.spans == set() and stats.cross_sentence_spans == 1

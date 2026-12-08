@@ -1,4 +1,5 @@
 import math
+import random
 
 import pytest
 from smartnotice.modeling.vit5_data import Document
@@ -128,3 +129,43 @@ def test_repetition_counter_flags_decoding_loops():
     event = "<extra_id_0> việc: {} <extra_id_1> đối tượng: K24"
     shared = f"{event.format('a')} {event.format('b')}"
     assert not vit5_model.is_repetitive(shared)
+
+
+def test_random_windows_are_seeded_and_only_shrink_the_budget():
+    docs = documents()
+    tokenizer = WordTokenizer()
+    fixed, _ = build_examples(docs, tokenizer, max_source=24)
+    assert build_examples(docs, tokenizer, max_source=24, rng=None)[0] == fixed
+
+    def draw(seed: int) -> list:
+        examples, _ = build_examples(
+            docs, tokenizer, max_source=24, rng=random.Random(seed), random_share=1.0
+        )
+        return [(e.window.first, e.window.stop) for e in examples]
+
+    assert draw(1) == draw(1)
+    assert {tuple(draw(seed)) for seed in range(20)} != {tuple(draw(0))}
+    budget = window_budget(tokenizer, 24)
+    for seed in range(20):
+        for example in build_examples(
+            docs, tokenizer, max_source=24, rng=random.Random(seed), random_share=1.0
+        )[0]:
+            # Every window fits the full budget, so no input is truncated by sampling.
+            assert len(example.source.split()) - len(PREFIX.split()) <= budget
+    unchanged, _ = build_examples(
+        docs, tokenizer, max_source=24, rng=random.Random(0), random_share=0.0
+    )
+    assert unchanged == fixed
+    with pytest.raises(ValueError):
+        build_examples(docs, tokenizer, max_source=24, rng=random.Random(0), random_share=2)
+
+
+def test_header_examples_round_trip_and_keep_header_out_of_first_window():
+    docs = documents()
+    examples, stats = build_examples(docs, WordTokenizer(), max_source=24, header_tokens=9)
+    assert len(examples) == 3
+    assert stats.unquotable_spans == 0 and examples[0].window.header_stop == 0
+    assert all(e.window.header_stop == 1 for e in examples[1:])
+    predictions, parse_stats = resolve_outputs(docs, examples, [e.target for e in examples])
+    assert parse_stats.unresolved_quotes == parse_stats.cross_sentence_spans == 0
+    assert exact_scores(docs, predictions)["span"]["f1"] == 1.0

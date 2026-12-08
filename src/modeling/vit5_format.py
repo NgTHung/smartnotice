@@ -57,14 +57,61 @@ _SEGMENT = re.compile(f"({re.escape(EVENT_MARK)}|{re.escape(SPAN_MARK)})")
 _CONTROL = re.compile(r"</s>|<pad>")
 
 
+HEADER_SEPARATOR = "\n"
+
+
 @dataclass(frozen=True)
 class Window:
-    """Identify consecutive sentences ``[first, stop)`` of a notice and their text interval."""
+    """Identify consecutive sentences ``[first, stop)`` of a notice and their text interval.
+
+    A window may carry a header: the notice's leading sentences ``[0, header_stop)``,
+    whose text ``[header_start, header_end)`` precedes the window text, separated by
+    ``HEADER_SEPARATOR``. The header lets an event cite a title or audience line that
+    lies outside the window. ``header_stop == 0`` means no header.
+    """
 
     first: int
     stop: int
     start: int
     end: int
+    header_stop: int = 0
+    header_start: int = 0
+    header_end: int = 0
+
+    @property
+    def header_length(self) -> int:
+        """Characters of header text before the separator; 0 without a header."""
+        return self.header_end - self.header_start if self.header_stop else 0
+
+    def to_document(self, start: int, end: int) -> tuple[int, int] | None:
+        """Map a window-text interval to document offsets; None if it spans the separator."""
+        length = self.header_length
+        if not self.header_stop:
+            return start + self.start, end + self.start
+        if end <= length:
+            return start + self.header_start, end + self.header_start
+        shift = length + len(HEADER_SEPARATOR)
+        if start >= shift:
+            return start - shift + self.start, end - shift + self.start
+        return None
+
+    def to_window(self, start: int, end: int) -> tuple[int, int] | None:
+        """Map document offsets inside the header or body to window-text offsets."""
+        if self.start <= start and end <= self.end:
+            shift = self.header_length + len(HEADER_SEPARATOR) if self.header_stop else 0
+            return start - self.start + shift, end - self.start + shift
+        if self.header_stop and self.header_start <= start and end <= self.header_end:
+            return start - self.header_start, end - self.header_start
+        return None
+
+    def in_header(self, start: int, end: int) -> bool:
+        """Return whether document offsets lie in the header, not in the body."""
+        return (
+            bool(self.header_stop)
+            and self.header_start <= start
+            and end <= self.header_end
+            and not (self.start <= start and end <= self.end)
+        )
 
 
 @dataclass
@@ -112,30 +159,61 @@ class Prediction:
             self.confidence[key] = max(value, self.confidence.get(key, 0.0))
 
 
+def header_sentences(notice: Notice, count_tokens: Callable[[str], int], limit: int) -> int:
+    """Return how many leading sentences fit in ``limit`` tokens (0 when none fit)."""
+    sentences = notice.sentences
+    stop = 0
+    while stop < len(sentences):
+        text = notice.text[sentences[0].start : sentences[stop].end]
+        if count_tokens(text) > limit:
+            break
+        stop += 1
+    return stop
+
+
 def build_windows(
-    notice: Notice, count_tokens: Callable[[str], int], max_tokens: int, overlap: int = 1
+    notice: Notice,
+    count_tokens: Callable[[str], int],
+    max_tokens: int,
+    overlap: int = 1,
+    header_tokens: int = 0,
 ) -> list[Window]:
     """Pack consecutive sentences into windows of at most ``max_tokens`` tokens.
 
     ``count_tokens`` measures window text without any task prefix, so callers subtract
     the prefix and end-of-sequence tokens from the model limit. A single sentence longer
-    than ``max_tokens`` forms its own window and is truncated later by the tokenizer.
+    than the budget forms its own window and is truncated later by the tokenizer.
     Consecutive windows share ``overlap`` sentences. A notice without sentences has no
     windows.
+
+    With ``header_tokens``, every window that does not start at the first sentence gets
+    a header of the leading sentences that fit in ``header_tokens`` (only those before
+    the window), and its body budget shrinks by the header and separator tokens.
     """
-    if max_tokens < 1 or overlap < 0:
-        raise ValueError("max_tokens must be positive and overlap non-negative")
+    if max_tokens < 1 or overlap < 0 or header_tokens < 0:
+        raise ValueError("max_tokens must be positive; overlap and header non-negative")
     sentences = notice.sentences
+    lead = header_sentences(notice, count_tokens, header_tokens) if header_tokens else 0
     windows: list[Window] = []
     first = 0
     while first < len(sentences):
+        header_stop = min(lead, first)
+        budget = max_tokens
+        if header_stop:
+            header = notice.text[sentences[0].start : sentences[header_stop - 1].end]
+            budget = max(1, max_tokens - count_tokens(header) - 1)
         stop = first + 1
         while stop < len(sentences):
             text = notice.text[sentences[first].start : sentences[stop].end]
-            if count_tokens(text) > max_tokens:
+            if count_tokens(text) > budget:
                 break
             stop += 1
-        windows.append(Window(first, stop, sentences[first].start, sentences[stop - 1].end))
+        bounds = (sentences[first].start, sentences[stop - 1].end)
+        if header_stop:
+            header_bounds = (sentences[0].start, sentences[header_stop - 1].end)
+            windows.append(Window(first, stop, *bounds, header_stop, *header_bounds))
+        else:
+            windows.append(Window(first, stop, *bounds))
         if stop == len(sentences):
             break
         first = max(stop - overlap, first + 1)
@@ -143,8 +221,16 @@ def build_windows(
 
 
 def window_text(notice: Notice, window: Window) -> str:
-    """Return the exact source text covered by a window."""
-    return notice.text[window.start : window.end]
+    """Return the window's header (if any), separator, and exact body text."""
+    body = notice.text[window.start : window.end]
+    if not window.header_stop:
+        return body
+    return notice.text[window.header_start : window.header_end] + HEADER_SEPARATOR + body
+
+
+def window_sentences(notice: Notice, window: Window) -> list:
+    """Return the header and body sentences that a window's spans may lie in."""
+    return [*notice.sentences[: window.header_stop], *notice.sentences[window.first : window.stop]]
 
 
 def _literal(piece: str) -> str:
@@ -222,9 +308,10 @@ def linearize(
 ) -> Target:
     """Serialize the evidence that lies wholly inside a window as a deterministic target.
 
-    An event appears when its ACTION lies in the window and keeps only arguments in the
-    window. Other spans in the window, including arguments of events whose ACTION lies
-    elsewhere, appear once as span fields. ``surface`` maps a quote to the form the model
+    An event appears when its ACTION lies in the window body and keeps only arguments in
+    the window, including its header. Other body spans, including arguments of events
+    whose ACTION lies elsewhere, appear once as span fields; unused header spans are left
+    to the windows whose body holds them. ``surface`` maps a quote to the form the model
     can emit (for example a tokenizer encode/decode round trip, which turns unknown
     characters into ``<unk>``); occurrence indices are counted on that form so that the
     parser selects the same match. A span whose quote cannot locate it is omitted and
@@ -234,7 +321,7 @@ def linearize(
     inside = {
         span.span_id: span
         for span in annotation.spans
-        if window.start <= span.start and span.end <= window.end
+        if window.to_window(span.start, span.end) is not None
     }
 
     def render(name: str, span_id: str) -> str | None:
@@ -243,7 +330,7 @@ def linearize(
         if surface is not None:
             quote = " ".join(surface(quote).split())
         matches = find_quote(text, quote)
-        position = (span.start - window.start, span.end - window.start)
+        position = window.to_window(span.start, span.end)
         if position not in matches:
             return None
         value = f"{KEYS[name]}: {quote}"
@@ -261,7 +348,11 @@ def linearize(
         (
             event
             for event in annotation.events
-            if event.action_span_id in inside and event.action_span_id not in unquotable
+            if event.action_span_id in inside
+            and event.action_span_id not in unquotable
+            and not window.in_header(
+                inside[event.action_span_id].start, inside[event.action_span_id].end
+            )
         ),
         key=lambda event: (inside[event.action_span_id].start, inside[event.action_span_id].end),
     )
@@ -289,7 +380,11 @@ def linearize(
         emitted.update(argument.span_id for argument in arguments)
         segments.append(f"{EVENT_MARK} " + f" {FIELD_MARK} ".join(parts))
     rest = sorted(
-        (span for span_id, span in inside.items() if span_id not in emitted),
+        (
+            span
+            for span_id, span in inside.items()
+            if span_id not in emitted and not window.in_header(span.start, span.end)
+        ),
         key=lambda span: (span.start, span.end, span.label),
     )
     segments += [f"{SPAN_MARK} {rendered[span.span_id]}" for span in rest]
@@ -355,7 +450,7 @@ def parse(
     """
     output = unicodedata.normalize("NFC", _CONTROL.sub(" ", output)).strip()
     text = window_text(notice, window)
-    sentences = notice.sentences[window.first : window.stop]
+    sentences = window_sentences(notice, window)
     prediction = Prediction()
     used: set[tuple[int, int]] = set()
     stats.windows += 1
@@ -364,7 +459,11 @@ def parse(
         return prediction
 
     def accept(position: tuple[int, int], label: str, value: float | None) -> SpanKey | None:
-        start, end = position[0] + window.start, position[1] + window.start
+        mapped = window.to_document(*position)
+        if mapped is None:
+            stats.cross_sentence_spans += 1
+            return None
+        start, end = mapped
         if not any(s.start <= start and end <= s.end for s in sentences):
             stats.cross_sentence_spans += 1
             return None
@@ -422,7 +521,7 @@ def parse(
                 stats.invalid_fields += 1
                 continue
             label = "TIME" if name in TIME_ROLES else name
-            near = action[0] - window.start if action else None
+            near = window.to_window(action[0], action[1])[0] if action else None
             position = _resolve(text, quote, occurrence, near, used, stats)
             if position is None:
                 continue

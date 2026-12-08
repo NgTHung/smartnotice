@@ -14,15 +14,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import torch
-from smartnotice.modeling.vit5_constraint import from_tokenizer
+from smartnotice.modeling.vit5_constraint import from_tokenizer, repeats_segment
 from smartnotice.modeling.vit5_examples import PREFIX, Example, decode_ids, field_confidences
-from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
+from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList
 
 MODEL = "VietAI/vit5-base"
 REVISION = "2209a38d735ede63e88f5aa52bcdc11a05a37b85"
 FORMAT_FILE = "vit5_format.json"
 _SEGMENTS = re.compile(r"<extra_id_[02]>")
 PRECISIONS = ("fp32", "bf16", "fp16")
+REPEAT_MODES = ("off", "stop", "ban")
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class FormatConfig:
     max_source: int = 1024
     max_target: int = 1024
     overlap_sentences: int = 1
+    header_tokens: int = 0
 
     def save(self, directory: Path) -> None:
         """Write the settings next to a saved checkpoint."""
@@ -112,6 +114,39 @@ def is_repetitive(output: str, times: int = 2) -> bool:
     return bool(counts) and max(counts.values()) >= times
 
 
+class SegmentRepeatGuard(LogitsProcessor):
+    """Handle a decoding loop when the open segment repeats an earlier one.
+
+    ``stop`` ends generation when the model would close a repeated segment (its best
+    token starts a new segment or ends the output). ``ban`` forbids closing it, so the
+    model must extend or change the segment, for example with an occurrence index.
+    """
+
+    def __init__(self, tokenizer, mode: str) -> None:
+        if mode not in REPEAT_MODES[1:]:
+            raise ValueError(f"Unknown repeat mode: {mode}")
+        marks = tokenizer.convert_tokens_to_ids(["<extra_id_0>", "<extra_id_2>"])
+        self.starts = set(marks)
+        self.closing = [*marks, tokenizer.eos_token_id]
+        self.eos = tokenizer.eos_token_id
+        self.mode = mode
+        self.events = 0
+
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor):
+        best = scores.argmax(dim=-1).tolist()
+        for row, ids in enumerate(input_ids.tolist()):
+            if not repeats_segment(ids, self.starts):
+                continue
+            if self.mode == "stop" and best[row] in self.closing:
+                scores[row, :] = float("-inf")
+                scores[row, self.eos] = 0.0
+                self.events += 1
+            elif self.mode == "ban":
+                scores[row, self.closing] = float("-inf")
+                self.events += best[row] in self.closing
+        return scores
+
+
 @torch.no_grad()
 def generate(
     model,
@@ -127,6 +162,7 @@ def generate(
     constrained: bool = False,
     prefix: str = PREFIX,
     with_confidence: bool = False,
+    repeat_mode: str = "off",
 ) -> tuple[list[str], dict, list[list[float]] | None]:
     """Generate one decoded target per example, in example order.
 
@@ -138,10 +174,15 @@ def generate(
 
     With ``with_confidence``, one extra teacher-forced forward pass scores each generated
     token under the unconstrained model, and the third value holds per-field confidences
-    (``vit5_examples.field_confidences``); otherwise it is ``None``.
+    (``vit5_examples.field_confidences``); otherwise it is ``None``. ``repeat_mode``
+    selects ``SegmentRepeatGuard`` (``off``, ``stop`` or ``ban``); timing reports how
+    often it acted.
     """
     model.eval()
     constraint = from_tokenizer(tokenizer) if constrained else None
+    if repeat_mode not in REPEAT_MODES:
+        raise ValueError(f"Unknown repeat mode: {repeat_mode}")
+    guard = SegmentRepeatGuard(tokenizer, repeat_mode) if repeat_mode != "off" else None
     order = sorted(range(len(examples)), key=lambda i: len(examples[i].source))
     outputs: list[str] = [""] * len(examples)
     confidences: list[list[float]] = [[] for _ in examples]
@@ -158,6 +199,8 @@ def generate(
                 raise ValueError("A constrained source lacks the task prefix")
             constraint.bind([source[len(prefix) :] for source in sources])
             options["prefix_allowed_tokens_fn"] = constraint
+        if guard is not None:
+            options["logits_processor"] = LogitsProcessorList([guard])
         with autocast(device, precision):
             generated = model.generate(
                 **batch,
@@ -196,5 +239,7 @@ def generate(
         "seconds_per_window": seconds / len(examples) if examples else 0.0,
         "outputs_at_token_limit": reached_limit,
         "repetitive_outputs": sum(is_repetitive(output) for output in outputs),
+        "repeat_mode": repeat_mode,
+        "repeat_guard_actions": guard.events if guard is not None else 0,
     }
     return outputs, timing, confidences if with_confidence else None

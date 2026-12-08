@@ -6,6 +6,7 @@ stand-in tokenizer.
 """
 
 import math
+import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -92,22 +93,36 @@ def build_examples(
     max_source: int,
     overlap: int = 1,
     prefix: str = PREFIX,
+    header_tokens: int = 0,
+    rng: random.Random | None = None,
+    random_share: float = 0.5,
 ) -> tuple[list[Example], ExampleStats]:
     """Split documents into sentence windows and serialize their targets.
 
     Documents without an annotation (test and domain test) get ``target=None``. Windows
     follow ``build_windows``; a sentence longer than the budget forms its own window and
-    the caller's tokenizer truncation shortens it.
+    the caller's tokenizer truncation shortens it. ``header_tokens`` adds the notice's
+    leading sentences to later windows (see ``build_windows``).
+
+    With ``rng`` (training only), each document is windowed with a smaller budget drawn
+    uniformly from ``[budget // 2, budget]`` with probability ``random_share``, so that
+    the model sees sentences at different window positions across epochs. Prediction
+    callers pass no ``rng`` and get the deterministic windows.
     """
+    if not 0 <= random_share <= 1:
+        raise ValueError("random_share must lie in [0, 1]")
     count = token_counter(tokenizer)
-    budget = window_budget(tokenizer, max_source, prefix)
+    full = window_budget(tokenizer, max_source, prefix)
     surface = surface_form(tokenizer)
     stats = ExampleStats()
     examples = []
     for document in documents:
         notice = document.notice
         stats.documents += 1
-        for window in build_windows(notice, count, budget, overlap):
+        budget = full
+        if rng is not None and rng.random() < random_share:
+            budget = rng.randint(max(1, full // 2), full)
+        for window in build_windows(notice, count, budget, overlap, header_tokens):
             target = None
             if document.annotation is not None:
                 built = linearize(document.annotation, notice, window, surface)

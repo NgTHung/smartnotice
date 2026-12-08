@@ -37,6 +37,7 @@ from smartnotice.modeling.vit5_format import (
     merge,
     parse,
     scorer_row,
+    window_text,
 )
 from transformers import AutoTokenizer
 
@@ -62,13 +63,19 @@ def quantiles(values: list[int]) -> dict:
 
 
 def run(
-    documents, tokenizer, limit: int, rows: list[dict] | None = None, constraint: bool = False
+    documents,
+    tokenizer,
+    limit: int,
+    rows: list[dict] | None = None,
+    constraint: bool = False,
+    header: int = 0,
 ) -> dict:
     """Round-trip every window of the documents at one source token limit.
 
     When ``rows`` is given, the merged document predictions are appended to it as scorer
     rows. With ``constraint``, every reference target is replayed through the quote
-    constraint and each reference token it would forbid is counted.
+    constraint and each reference token it would forbid is counted. ``header`` gives
+    later windows up to that many tokens of the notice's leading sentences.
     """
     budget = window_budget(tokenizer, limit)
     count = token_counter(tokenizer)
@@ -87,20 +94,21 @@ def run(
     for document in documents:
         notice, annotation = document.notice, document.annotation
         gold = gold_keys(annotation)
-        windows = build_windows(notice, count, budget)
+        windows = build_windows(notice, count, budget, header_tokens=header)
         windows_per_doc.append(len(windows))
         predictions = []
         for window in windows:
             built = linearize(annotation, notice, window, surface)
             failures["unquotable_spans"] += built.unquotable_spans
             target = built.text
-            source = count(PREFIX + notice.text[window.start : window.end]) + 1
+            text = window_text(notice, window)
+            source = count(PREFIX + text) + 1
             source_lengths.append(source)
             truncated += source > limit
             ids = tokenizer(target)["input_ids"]
             target_lengths.append(len(ids))
             if constraint:
-                check = from_tokenizer(tokenizer, [notice.text[window.start : window.end]])
+                check = from_tokenizer(tokenizer, [text])
                 prefix = [tokenizer.pad_token_id]
                 blocked = 0
                 for token in ids:
@@ -124,6 +132,7 @@ def run(
     lost_links = expected_links - predicted_links
     return {
         "source_token_limit": limit,
+        "header_tokens": header,
         "window_token_budget": budget,
         "documents": len(documents),
         "windows": quantiles(windows_per_doc) | {"total": sum(windows_per_doc)},
@@ -157,6 +166,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path)
     parser.add_argument("--predictions", type=Path, help="directory for scorer rows")
     parser.add_argument("--constraint", action="store_true", help="replay quote constraint")
+    parser.add_argument("--header", type=int, nargs="+", default=[0], help="header token caps")
     args = parser.parse_args()
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
     report = {
@@ -170,9 +180,10 @@ def main() -> None:
     for part in ("train", "validation"):
         documents = load_part(args.split, part)
         rows: list[dict] = []
+        settings = [(limit, header) for limit in args.limits for header in args.header]
         report["results"][part] = [
-            run(documents, tokenizer, limit, rows if index == 0 else None, args.constraint)
-            for index, limit in enumerate(args.limits)
+            run(documents, tokenizer, limit, rows if index == 0 else None, args.constraint, header)
+            for index, (limit, header) in enumerate(settings)
         ]
         if args.predictions and part == "validation":
             args.predictions.mkdir(parents=True, exist_ok=True)
