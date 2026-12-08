@@ -6,6 +6,10 @@ the same annotations. Its scores are an upper bound of the format, not model res
 reads only train and validation, and prints aggregate counts without notice text.
 
     uv run --extra vit5 python tools/vit5_oracle.py --split data/processed/<release>
+
+With ``--predictions DIR`` it also writes ``validation-predictions.json`` for the first
+limit in the format of the extraction scorer, so a scorer run can confirm that it accepts
+ViT5 rows before any model is trained.
 """
 
 import argparse
@@ -15,6 +19,14 @@ from collections import Counter
 from pathlib import Path
 
 from smartnotice.modeling.vit5_data import development_hashes, load_part
+from smartnotice.modeling.vit5_examples import (
+    PREFIX,
+    decode_ids,
+    prf,
+    surface_form,
+    token_counter,
+    window_budget,
+)
 from smartnotice.modeling.vit5_format import (
     UNKNOWN,
     ParseStats,
@@ -23,25 +35,12 @@ from smartnotice.modeling.vit5_format import (
     linearize,
     merge,
     parse,
+    scorer_row,
 )
 from transformers import AutoTokenizer
 
 MODEL = "VietAI/vit5-base"
 REVISION = "2209a38d735ede63e88f5aa52bcdc11a05a37b85"
-PREFIX = "trích xuất sự kiện: "
-
-
-def prf(expected: set, predicted: set) -> dict:
-    """Return exact-match precision, recall, F1, and counts."""
-    tp = len(expected & predicted)
-    return {
-        "precision": tp / len(predicted) if predicted else 0.0,
-        "recall": tp / len(expected) if expected else 0.0,
-        "f1": 2 * tp / (len(expected) + len(predicted)) if expected or predicted else 0.0,
-        "matched": tp,
-        "predicted": len(predicted),
-        "expected": len(expected),
-    }
 
 
 def quantiles(values: list[int]) -> dict:
@@ -61,19 +60,18 @@ def quantiles(values: list[int]) -> dict:
     }
 
 
-def run(documents, tokenizer, limit: int) -> dict:
-    """Round-trip every window of the documents at one source token limit."""
-    prefix_tokens = len(tokenizer(PREFIX, add_special_tokens=False)["input_ids"])
-    budget = limit - prefix_tokens - 1
+def run(documents, tokenizer, limit: int, rows: list[dict] | None = None) -> dict:
+    """Round-trip every window of the documents at one source token limit.
 
-    def count(text: str) -> int:
-        return len(tokenizer(text, add_special_tokens=False)["input_ids"])
+    When ``rows`` is given, the merged document predictions are appended to it as scorer
+    rows.
+    """
+    budget = window_budget(tokenizer, limit)
+    count = token_counter(tokenizer)
+    surface = surface_form(tokenizer)
 
     def decode(ids: list[int]) -> str:
-        return tokenizer.decode(ids, skip_special_tokens=False, clean_up_tokenization_spaces=False)
-
-    def surface(quote: str) -> str:
-        return decode(tokenizer(quote, add_special_tokens=False)["input_ids"])
+        return decode_ids(tokenizer, ids)
 
     stats = ParseStats()
     expected_spans, predicted_spans, expected_links, predicted_links = set(), set(), set(), set()
@@ -100,6 +98,8 @@ def run(documents, tokenizer, limit: int) -> dict:
             failures["targets_with_unknown"] += UNKNOWN in decoded
             predictions.append(parse(decoded, notice, window, stats))
         merged = merge(predictions)
+        if rows is not None:
+            rows.append(scorer_row(notice.doc_id, merged))
         exact_documents += merged.spans == gold.spans and merged.links == gold.links
         tag = notice.doc_id
         expected_spans |= {(tag, *s) for s in gold.spans}
@@ -133,6 +133,7 @@ def main() -> None:
     parser.add_argument("--split", type=Path, required=True)
     parser.add_argument("--limits", type=int, nargs="+", default=[512, 1024, 1536])
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--predictions", type=Path, help="directory for scorer rows")
     args = parser.parse_args()
     tokenizer = AutoTokenizer.from_pretrained(MODEL, revision=REVISION)
     report = {
@@ -145,7 +146,15 @@ def main() -> None:
     }
     for part in ("train", "validation"):
         documents = load_part(args.split, part)
-        report["results"][part] = [run(documents, tokenizer, limit) for limit in args.limits]
+        rows: list[dict] = []
+        report["results"][part] = [
+            run(documents, tokenizer, limit, rows if index == 0 else None)
+            for index, limit in enumerate(args.limits)
+        ]
+        if args.predictions and part == "validation":
+            args.predictions.mkdir(parents=True, exist_ok=True)
+            path = args.predictions / "validation-predictions.json"
+            path.write_text(json.dumps(rows, ensure_ascii=False) + "\n", encoding="utf-8")
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
