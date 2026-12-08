@@ -31,7 +31,7 @@ _GRID = {
     # default of 20 so that splits on positives remain possible.
     "lightgbm": [
         {"n_estimators": rounds, "num_leaves": leaves, "min_child_samples": child}
-        for rounds in (100, 300)
+        for rounds in (30, 50, 100, 300)
         for leaves in (7, 15)
         for child in (10, 5)
     ],
