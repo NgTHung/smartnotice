@@ -1,245 +1,211 @@
-"""Convert annotations to ViT5 text targets and resolve generated quotes to source offsets.
+"""Convert annotations to the ViT5 text format of the report and resolve generated events.
 
-A target lists the events and remaining spans of one sentence window. T5 sentinel tokens
-separate its parts because they never occur in notice text and ViT5 knows them::
+The source of a window holds the reference date and the window's sentences, each with a
+window-local code ``@S1``, ``@S2``, ...::
 
-    <extra_id_0> việc: nộp học phí <extra_id_1> hạn: 20/11 <extra_id_3> 2
-    <extra_id_2> đối tượng: Sinh viên K24
+    ngày tham chiếu: 2026-11-20
+    @S1 Sinh viên khoá 2024 đăng ký học phần học kỳ II trước 23h59 ngày 05/12.
 
-``<extra_id_0>`` opens an event, ``<extra_id_1>`` separates its fields, ``<extra_id_2>``
-holds one span outside the window's events, and ``<extra_id_3> k`` selects the k-th
-match of a repeated quote. An empty target means the window has no spans. Keys are short
-Vietnamese words (``KEYS``); TIME arguments use their role key.
+The target has one line per event. A field quotes its sentence verbatim and cites it::
 
-Each value quotes the window text. A quote matches when its words occur in order with any
-whitespace run between them, because the tokenizer does not preserve newlines or repeated
-spaces. Each ``<unk>`` in a quote stands for one or more non-space characters the
-tokenizer cannot represent, and ``...`` also matches ``…``, which the tokenizer
-normalizes. No other approximate matching is applied: an unmatched quote
-is rejected and counted. Offsets are half-open Python code point positions in
-``Notice.text``.
+    ACTION:đăng ký học phần học kỳ II@S1|TIME[DEADLINE]:trước 23h59 ngày 05/12@S1
+
+The first field is the ACTION; TIME fields carry their role in brackets; the other
+labels have no role. An empty target means the window has no event. ViT5 does not
+generate normalized dates; the shared scorer normalizes predicted TIME spans.
+
+Post-processing turns accepted fields into the draft schema of ``labeling.llm`` and
+resolves offsets with ``parse_proposal``. A quote is accepted when it occurs exactly once
+in its cited sentence under ``find_quote``; a quote that is absent or repeated is
+rejected and counted as unsupported content. Offsets are half-open Python code point
+positions in ``Notice.text``.
 """
 
+import json
 import re
 import unicodedata
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, fields
 
+from smartnotice.labeling.llm import parse_proposal
 from smartnotice.schemas import Annotation, Notice
 
 SPAN_LABELS = ("ACTION", "TIME", "AUDIENCE", "CONDITION", "CHANNEL", "DOCUMENT")
 TIME_ROLES = ("START", "DEADLINE", "EVENT_TIME")
-EVENT_MARK = "<extra_id_0>"
-FIELD_MARK = "<extra_id_1>"
-SPAN_MARK = "<extra_id_2>"
-OCCURRENCE_MARK = "<extra_id_3>"
+EVENT_SEPARATOR = "\n"
+FIELD_SEPARATOR = "|"
+SENTENCE_MARK = "@"
+# The ViT5 vocabulary lacks these characters; training adds them as tokens.
+FORMAT_TOKENS = (SENTENCE_MARK, FIELD_SEPARATOR, EVENT_SEPARATOR)
 UNKNOWN = "<unk>"
 EMPTY_TARGET = ""
-# Event fields use roles for TIME; span fields use labels. Both map from the same words.
-KEYS = {
-    "ACTION": "việc",
-    "START": "bắt đầu",
-    "DEADLINE": "hạn",
-    "EVENT_TIME": "thời gian",
-    "TIME": "thời gian",
-    "AUDIENCE": "đối tượng",
-    "CONDITION": "điều kiện",
-    "CHANNEL": "kênh",
-    "DOCUMENT": "giấy tờ",
-}
-EVENT_KEYS = {KEYS[name]: name for name in ("ACTION", *TIME_ROLES, *SPAN_LABELS[2:])}
-SPAN_KEYS = {KEYS[name]: name for name in SPAN_LABELS}
+DATE_LINE = "ngày tham chiếu: "
+UNKNOWN_DATE = "không rõ"
 
-type SpanKey = tuple[int, int, str]
-type LinkKey = tuple[SpanKey, SpanKey, str]
+SpanKey = tuple[int, int, str]
+LinkKey = tuple[SpanKey, SpanKey, str]
 
-_SEGMENT = re.compile(f"({re.escape(EVENT_MARK)}|{re.escape(SPAN_MARK)})")
+_LABELS = "|".join(SPAN_LABELS)
+_FIELD = re.compile(
+    rf"^\s*(?P<label>{_LABELS})\s*(?:\[\s*(?P<role>[A-Z_]+)\s*\])?\s*:(?P<quote>.*)"
+    rf"{re.escape(SENTENCE_MARK)}\s*S\s*(?P<code>\d+)\s*$",
+    re.DOTALL,
+)
+# A field separator splits a line only where the next field begins, so a quote may
+# contain the separator character.
+_NEXT_FIELD = re.compile(rf"{re.escape(FIELD_SEPARATOR)}(?=\s*(?:{_LABELS})\s*[\[:])")
 _CONTROL = re.compile(r"</s>|<pad>")
-
-
-HEADER_SEPARATOR = "\n"
 
 
 @dataclass(frozen=True)
 class Window:
-    """Identify consecutive sentences ``[first, stop)`` of a notice and their text interval.
-
-    A window may carry a header: the notice's leading sentences ``[0, header_stop)``,
-    whose text ``[header_start, header_end)`` precedes the window text, separated by
-    ``HEADER_SEPARATOR``. The header lets an event cite a title or audience line that
-    lies outside the window. ``header_stop == 0`` means no header.
-    """
+    """Identify consecutive sentences ``[first, stop)`` of a notice."""
 
     first: int
     stop: int
-    start: int
-    end: int
-    header_stop: int = 0
-    header_start: int = 0
-    header_end: int = 0
 
-    @property
-    def header_length(self) -> int:
-        """Characters of header text before the separator; 0 without a header."""
-        return self.header_end - self.header_start if self.header_stop else 0
-
-    def to_document(self, start: int, end: int) -> tuple[int, int] | None:
-        """Map a window-text interval to document offsets; None if it spans the separator."""
-        length = self.header_length
-        if not self.header_stop:
-            return start + self.start, end + self.start
-        if end <= length:
-            return start + self.header_start, end + self.header_start
-        shift = length + len(HEADER_SEPARATOR)
-        if start >= shift:
-            return start - shift + self.start, end - shift + self.start
-        return None
-
-    def to_window(self, start: int, end: int) -> tuple[int, int] | None:
-        """Map document offsets inside the header or body to window-text offsets."""
-        if self.start <= start and end <= self.end:
-            shift = self.header_length + len(HEADER_SEPARATOR) if self.header_stop else 0
-            return start - self.start + shift, end - self.start + shift
-        if self.header_stop and self.header_start <= start and end <= self.header_end:
-            return start - self.header_start, end - self.header_start
-        return None
-
-    def in_header(self, start: int, end: int) -> bool:
-        """Return whether document offsets lie in the header, not in the body."""
-        return (
-            bool(self.header_stop)
-            and self.header_start <= start
-            and end <= self.header_end
-            and not (self.start <= start and end <= self.end)
-        )
+    def edge_distance(self, index: int) -> int:
+        """Return how many sentences separate sentence ``index`` from the nearer edge."""
+        return min(index - self.first, self.stop - 1 - index)
 
 
 @dataclass
 class ParseStats:
-    """Count generated fields and every reason a field was not accepted as evidence."""
+    """Count generated events and fields and every reason one was not accepted.
+
+    ``unsupported_quotes`` and ``ambiguous_quotes`` form the numerator of the
+    unsupported-content rate; ``fields`` is its denominator.
+    """
 
     windows: int = 0
     empty_windows: int = 0
     events: int = 0
     fields: int = 0
-    accepted_fields: int = 0
-    malformed_segments: int = 0
-    invalid_fields: int = 0
-    unresolved_quotes: int = 0
+    malformed_fields: int = 0
+    unsupported_quotes: int = 0
     ambiguous_quotes: int = 0
-    cross_sentence_spans: int = 0
     events_without_action: int = 0
-    confidence_mismatches: int = 0
+    events_outside_owner: int = 0
+    merged_duplicate_events: int = 0
+    conflicting_arguments: int = 0
+    invalid_events: int = 0
+    accepted_events: int = 0
 
     def add(self, other: "ParseStats") -> None:
         """Accumulate another counter in place."""
         for item in fields(self):
             setattr(self, item.name, getattr(self, item.name) + getattr(other, item.name))
 
-    def as_dict(self) -> dict[str, int]:
-        """Return the counters as a JSON-serializable mapping."""
-        return {item.name: getattr(self, item.name) for item in fields(self)}
+    def as_dict(self) -> dict:
+        """Return the counters and the unsupported-content rate as JSON values."""
+        counts = {item.name: getattr(self, item.name) for item in fields(self)}
+        rejected = self.unsupported_quotes + self.ambiguous_quotes
+        counts["unsupported_content_rate"] = rejected / self.fields if self.fields else 0.0
+        return counts
 
 
 @dataclass
 class Prediction:
-    """Hold typed document-offset spans and directed ACTION-to-argument links.
-
-    ``confidence`` maps a span or link to the highest confidence of the generated fields
-    that produced it; it stays empty when outputs were parsed without confidences.
-    """
+    """Hold typed document-offset spans and directed ACTION-to-argument links."""
 
     spans: set[SpanKey] = field(default_factory=set)
     links: set[LinkKey] = field(default_factory=set)
-    confidence: dict[SpanKey | LinkKey, float] = field(default_factory=dict)
-
-    def note(self, key: SpanKey | LinkKey, value: float | None) -> None:
-        """Record a confidence for a span or link, keeping the highest value."""
-        if value is not None:
-            self.confidence[key] = max(value, self.confidence.get(key, 0.0))
 
 
-def header_sentences(notice: Notice, count_tokens: Callable[[str], int], limit: int) -> int:
-    """Return how many leading sentences fit in ``limit`` tokens (0 when none fit)."""
-    sentences = notice.sentences
-    stop = 0
-    while stop < len(sentences):
-        text = notice.text[sentences[0].start : sentences[stop].end]
-        if count_tokens(text) > limit:
-            break
-        stop += 1
-    return stop
+@dataclass(frozen=True)
+class ResolvedField:
+    """One accepted field: label, TIME role or None, and document offsets."""
+
+    label: str
+    role: str | None
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class ResolvedEvent:
+    """An event of one window: its ACTION and accepted arguments, in output order."""
+
+    window: Window
+    sentence: int
+    action: ResolvedField
+    arguments: tuple[ResolvedField, ...]
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def build_source(notice: Notice, window: Window) -> str:
+    """Return the model input: reference date line and coded window sentences.
+
+    Whitespace runs inside a sentence are shown as single spaces because the tokenizer
+    keeps neither newlines nor repeated spaces; quotes are matched with the same rule.
+    """
+    date = notice.reference_date.isoformat() if notice.reference_date else UNKNOWN_DATE
+    lines = [DATE_LINE + date]
+    for code, sentence in enumerate(notice.sentences[window.first : window.stop], 1):
+        lines.append(f"{SENTENCE_MARK}S{code} {_flat(sentence.text)}")
+    return EVENT_SEPARATOR.join(lines)
 
 
 def build_windows(
-    notice: Notice,
-    count_tokens: Callable[[str], int],
-    max_tokens: int,
-    overlap: int = 1,
-    header_tokens: int = 0,
+    notice: Notice, count_tokens: Callable[[str], int], max_tokens: int, overlap: int = 1
 ) -> list[Window]:
-    """Pack consecutive sentences into windows of at most ``max_tokens`` tokens.
+    """Pack consecutive sentences into windows whose source fits ``max_tokens`` tokens.
 
-    ``count_tokens`` measures window text without any task prefix, so callers subtract
-    the prefix and end-of-sequence tokens from the model limit. A single sentence longer
-    than the budget forms its own window and is truncated later by the tokenizer.
-    Consecutive windows share ``overlap`` sentences. A notice without sentences has no
-    windows.
-
-    With ``header_tokens``, every window that does not start at the first sentence gets
-    a header of the leading sentences that fit in ``header_tokens`` (only those before
-    the window), and its body budget shrinks by the header and separator tokens.
+    ``count_tokens`` measures ``build_source`` text without special tokens, so callers
+    subtract the end-of-sequence token from the model limit. Windows end at sentence
+    boundaries and consecutive windows share ``overlap`` sentences. A sentence whose
+    source alone exceeds the budget forms its own window and is truncated later by the
+    tokenizer. A notice without sentences has no windows.
     """
-    if max_tokens < 1 or overlap < 0 or header_tokens < 0:
-        raise ValueError("max_tokens must be positive; overlap and header non-negative")
-    sentences = notice.sentences
-    lead = header_sentences(notice, count_tokens, header_tokens) if header_tokens else 0
+    if max_tokens < 1 or overlap < 0:
+        raise ValueError("max_tokens must be positive and overlap non-negative")
+    count = len(notice.sentences)
     windows: list[Window] = []
     first = 0
-    while first < len(sentences):
-        header_stop = min(lead, first)
-        budget = max_tokens
-        if header_stop:
-            header = notice.text[sentences[0].start : sentences[header_stop - 1].end]
-            budget = max(1, max_tokens - count_tokens(header) - 1)
+    while first < count:
         stop = first + 1
-        while stop < len(sentences):
-            text = notice.text[sentences[first].start : sentences[stop].end]
-            if count_tokens(text) > budget:
-                break
+        while stop < count and count_tokens(build_source(notice, Window(first, stop + 1))) <= (
+            max_tokens
+        ):
             stop += 1
-        bounds = (sentences[first].start, sentences[stop - 1].end)
-        if header_stop:
-            header_bounds = (sentences[0].start, sentences[header_stop - 1].end)
-            windows.append(Window(first, stop, *bounds, header_stop, *header_bounds))
-        else:
-            windows.append(Window(first, stop, *bounds))
-        if stop == len(sentences):
+        windows.append(Window(first, stop))
+        if stop == count:
             break
         first = max(stop - overlap, first + 1)
     return windows
 
 
-def window_text(notice: Notice, window: Window) -> str:
-    """Return the window's header (if any), separator, and exact body text."""
-    body = notice.text[window.start : window.end]
-    if not window.header_stop:
-        return body
-    return notice.text[window.header_start : window.header_end] + HEADER_SEPARATOR + body
+def owners(windows: list[Window]) -> dict[int, Window]:
+    """Map each sentence to the window in which it lies farthest from an edge.
 
-
-def window_sentences(notice: Notice, window: Window) -> list:
-    """Return the header and body sentences that a window's spans may lie in."""
-    return [*notice.sentences[: window.header_stop], *notice.sentences[window.first : window.stop]]
+    Predictions in an overlap are kept from that window; ties keep the earlier window.
+    """
+    result: dict[int, Window] = {}
+    for window in windows:
+        for index in range(window.first, window.stop):
+            best = result.get(index)
+            if best is None or window.edge_distance(index) > best.edge_distance(index):
+                result[index] = window
+    return result
 
 
 def _literal(piece: str) -> str:
-    # The tokenizer normalizes a horizontal ellipsis to three full stops.
-    words = (re.escape(word).replace(r"\.\.\.", r"(?:\.\.\.|…)") for word in piece.split())
-    return r"\s+".join(words)
+    parts = []
+    for word in piece.split():
+        # The tokenizer normalizes a horizontal ellipsis to three full stops.
+        escaped = re.escape(word).replace(r"\.\.\.", r"(?:\.\.\.|…)")
+        # Decoding puts a space after an added format token such as "@".
+        for mark in (SENTENCE_MARK, FIELD_SEPARATOR):
+            escaped = escaped.replace(re.escape(mark), rf"\s*{re.escape(mark)}\s*")
+        parts.append(escaped)
+    return r"\s+".join(parts)
 
 
 def _pattern(quote: str) -> re.Pattern[str] | None:
+    quote = re.sub(rf"\s*([{re.escape(SENTENCE_MARK + FIELD_SEPARATOR)}])\s*", r"\1", quote)
     pieces = re.split(rf"\s*{re.escape(UNKNOWN)}\s*", quote.strip())
     if not any(piece.strip() for piece in pieces) and len(pieces) == 1:
         return None
@@ -255,12 +221,12 @@ def _pattern(quote: str) -> re.Pattern[str] | None:
 
 
 def find_quote(text: str, quote: str) -> list[tuple[int, int]]:
-    """Return every, possibly overlapping, match of a quote in text.
+    """Return every, possibly overlapping, match of a generated quote in text.
 
-    Whitespace runs in the quote match any whitespace run. ``<unk>`` matches one or more
-    non-space characters with optional whitespace on either side, because decoding may
-    add a space next to it. ``...`` also matches ``…``. Matches are ordered by start
-    offset and never begin or end with whitespace introduced by ``<unk>``.
+    Whitespace runs in the quote match any whitespace run, and spaces next to ``@`` or
+    ``|`` are optional, because the tokenizer keeps neither newlines nor repeated spaces
+    and decoding adds a space after these added tokens. ``<unk>`` matches one or more
+    non-space characters; ``...`` also matches ``…``. Matches are ordered by start.
     """
     pattern = _pattern(quote)
     if pattern is None:
@@ -268,7 +234,8 @@ def find_quote(text: str, quote: str) -> list[tuple[int, int]]:
     matches = []
     position = 0
     while (match := pattern.search(text, position)) is not None:
-        matches.append(match.span())
+        if match.end() > match.start():
+            matches.append(match.span())
         position = match.start() + 1
     return matches
 
@@ -294,10 +261,18 @@ def gold_keys(annotation: Annotation) -> Prediction:
 
 @dataclass(frozen=True)
 class Target:
-    """A window target and the spans omitted because their quote cannot locate them."""
+    """A window target and the reference evidence the format cannot express."""
 
     text: str
     unquotable_spans: int = 0
+
+
+def _sentence_of(notice: Notice, window: Window, start: int, end: int) -> int | None:
+    for index in range(window.first, window.stop):
+        sentence = notice.sentences[index]
+        if sentence.start <= start and end <= sentence.end:
+            return index
+    return None
 
 
 def linearize(
@@ -306,261 +281,220 @@ def linearize(
     window: Window,
     surface: Callable[[str], str] | None = None,
 ) -> Target:
-    """Serialize the evidence that lies wholly inside a window as a deterministic target.
+    """Serialize the events whose ACTION lies in the window as one line per event.
 
-    An event appears when its ACTION lies in the window body and keeps only arguments in
-    the window, including its header. Other body spans, including arguments of events
-    whose ACTION lies elsewhere, appear once as span fields; unused header spans are left
-    to the windows whose body holds them. ``surface`` maps a quote to the form the model
-    can emit (for example a tokenizer encode/decode round trip, which turns unknown
-    characters into ``<unk>``); occurrence indices are counted on that form so that the
-    parser selects the same match. A span whose quote cannot locate it is omitted and
-    counted; when it is an ACTION, its in-window arguments become span fields.
+    An event keeps the arguments that lie in the window. ``surface`` maps a quote to the
+    form the model can emit (a tokenizer encode/decode round trip, which turns unknown
+    characters into ``<unk>``). A span is omitted and counted when its quote does not
+    occur exactly once in its sentence, because the parser would reject it; an event
+    whose ACTION is omitted is dropped. Spans outside every event cannot be expressed.
     """
-    text = window_text(notice, window)
-    inside = {
-        span.span_id: span
-        for span in annotation.spans
-        if window.to_window(span.start, span.end) is not None
-    }
+    by_id = {span.span_id: span for span in annotation.spans}
+    unquotable: set[str] = set()
 
-    def render(name: str, span_id: str) -> str | None:
-        span = inside[span_id]
-        quote = " ".join(span.text.split())
+    def render(span_id: str, name: str) -> str | None:
+        span = by_id[span_id]
+        index = _sentence_of(notice, window, span.start, span.end)
+        if index is None:
+            return None
+        sentence = notice.sentences[index]
+        quote = _flat(span.text)
         if surface is not None:
-            quote = " ".join(surface(quote).split())
-        matches = find_quote(text, quote)
-        position = window.to_window(span.start, span.end)
-        if position not in matches:
-            return None
-        value = f"{KEYS[name]}: {quote}"
-        if len(matches) > 1:
-            value += f" {OCCURRENCE_MARK} {matches.index(position) + 1}"
-        return value
-
-    rendered = {}
-    unquotable = set()
-    for span_id, span in inside.items():
-        rendered[span_id] = render(span.label, span_id)
-        if rendered[span_id] is None:
+            quote = _flat(surface(quote))
+        local = (span.start - sentence.start, span.end - sentence.start)
+        if find_quote(sentence.text, quote) != [local]:
             unquotable.add(span_id)
-    events = sorted(
-        (
-            event
-            for event in annotation.events
-            if event.action_span_id in inside
-            and event.action_span_id not in unquotable
-            and not window.in_header(
-                inside[event.action_span_id].start, inside[event.action_span_id].end
-            )
-        ),
-        key=lambda event: (inside[event.action_span_id].start, inside[event.action_span_id].end),
-    )
-    emitted: set[str] = set(unquotable)
-    segments = []
-    for event in events:
-        arguments = sorted(
-            (
-                argument
-                for argument in event.arguments
-                if argument.span_id in inside and argument.span_id not in unquotable
-            ),
-            key=lambda argument: (
-                inside[argument.span_id].start,
-                inside[argument.span_id].end,
-                argument.role or inside[argument.span_id].label,
-            ),
-        )
-        parts = [rendered[event.action_span_id]]
-        parts += [
-            render(argument.role or inside[argument.span_id].label, argument.span_id)
-            for argument in arguments
-        ]
-        emitted.add(event.action_span_id)
-        emitted.update(argument.span_id for argument in arguments)
-        segments.append(f"{EVENT_MARK} " + f" {FIELD_MARK} ".join(parts))
-    rest = sorted(
-        (
-            span
-            for span_id, span in inside.items()
-            if span_id not in emitted and not window.in_header(span.start, span.end)
-        ),
-        key=lambda span: (span.start, span.end, span.label),
-    )
-    segments += [f"{SPAN_MARK} {rendered[span.span_id]}" for span in rest]
-    return Target(" ".join(segments) if segments else EMPTY_TARGET, len(unquotable))
-
-
-def _field(raw: str, keys: dict[str, str]) -> tuple[str, str, int | None] | None:
-    raw, _, occurrence = raw.partition(OCCURRENCE_MARK)
-    for word in sorted(keys, key=len, reverse=True):
-        if raw.startswith(f"{word}:"):
-            quote = raw[len(word) + 1 :].strip()
-            number = occurrence.strip()
-            if not quote or (occurrence and not number.isdigit()):
-                return None
-            return keys[word], quote, int(number) if number else None
-    return None
-
-
-def _resolve(
-    text: str,
-    quote: str,
-    occurrence: int | None,
-    near: int | None,
-    used: set[tuple[int, int]],
-    stats: ParseStats,
-) -> tuple[int, int] | None:
-    matches = find_quote(text, quote)
-    if not matches:
-        stats.unresolved_quotes += 1
-        return None
-    if occurrence is not None:
-        if not 1 <= occurrence <= len(matches):
-            stats.unresolved_quotes += 1
             return None
-        return matches[occurrence - 1]
-    if len(matches) == 1:
-        return matches[0]
-    stats.ambiguous_quotes += 1
-    if near is not None:
-        return min(matches, key=lambda match: (abs(match[0] - near), match[0]))
-    return next((match for match in matches if match not in used), matches[0])
+        return f"{name}:{quote}{SENTENCE_MARK}S{index - window.first + 1}"
+
+    lines = []
+    events = [
+        event
+        for event in annotation.events
+        if _sentence_of(notice, window, *_bounds(by_id[event.action_span_id])) is not None
+    ]
+    for event in sorted(events, key=lambda e: _bounds(by_id[e.action_span_id])):
+        action = render(event.action_span_id, "ACTION")
+        if action is None:
+            continue
+        parts = [action]
+        for argument in sorted(
+            event.arguments, key=lambda a: (*_bounds(by_id[a.span_id]), a.role or "")
+        ):
+            span = by_id[argument.span_id]
+            name = f"TIME[{argument.role}]" if span.label == "TIME" else span.label
+            rendered = render(argument.span_id, name)
+            if rendered is not None:
+                parts.append(rendered)
+        lines.append(FIELD_SEPARATOR.join(parts))
+    return Target(EVENT_SEPARATOR.join(lines), len(unquotable))
 
 
-def parse(
-    output: str,
-    notice: Notice,
-    window: Window,
-    stats: ParseStats,
-    confidences: Sequence[float] | None = None,
-) -> Prediction:
-    """Resolve one generated target to document offsets, counting rejected fields.
+def _bounds(span) -> tuple[int, int]:
+    return span.start, span.end
 
-    ``output`` is decoded text that keeps sentinel and ``<unk>`` tokens. Unknown keys,
-    unmatched quotes, and spans crossing a sentence boundary are dropped. A repeated quote
-    without an occurrence index resolves to the match nearest its event's ACTION, or to
-    the first unused match for an ACTION or span field. Arguments of an event without a
-    usable ACTION are kept as unlinked spans.
 
-    ``confidences``, when given, holds one value per non-empty field in output order (see
-    ``vit5_examples.field_confidences``). A span takes its field's value and a link the
-    lower of its two fields. A list whose length differs from the field count is ignored
-    and counted in ``stats.confidence_mismatches``.
+def _resolve_field(
+    raw: str, notice: Notice, window: Window, stats: ParseStats
+) -> ResolvedField | None:
+    stats.fields += 1
+    match = _FIELD.match(raw)
+    if match is None:
+        stats.malformed_fields += 1
+        return None
+    label, role, quote = match["label"], match["role"], match["quote"].strip()
+    code = int(match["code"])
+    if (label == "TIME") != (role is not None) or (role and role not in TIME_ROLES):
+        stats.malformed_fields += 1
+        return None
+    if not quote or not 1 <= code <= window.stop - window.first:
+        stats.malformed_fields += 1
+        return None
+    sentence = notice.sentences[window.first + code - 1]
+    matches = find_quote(sentence.text, quote)
+    if not matches:
+        stats.unsupported_quotes += 1
+        return None
+    if len(matches) > 1:
+        stats.ambiguous_quotes += 1
+        return None
+    start, end = matches[0]
+    return ResolvedField(label, role, sentence.start + start, sentence.start + end)
+
+
+def parse(output: str, notice: Notice, window: Window, stats: ParseStats) -> list[ResolvedEvent]:
+    """Resolve one generated target into events with document offsets.
+
+    ``output`` is decoded text that keeps ``<unk>``. A field is accepted only when it is
+    well formed and its quote occurs exactly once in the cited sentence. An event whose
+    first field is not an accepted ACTION is dropped with its arguments; an ACTION in a
+    later position counts as malformed.
     """
     output = unicodedata.normalize("NFC", _CONTROL.sub(" ", output)).strip()
-    text = window_text(notice, window)
-    sentences = window_sentences(notice, window)
-    prediction = Prediction()
-    used: set[tuple[int, int]] = set()
     stats.windows += 1
     if output == EMPTY_TARGET:
         stats.empty_windows += 1
-        return prediction
-
-    def accept(position: tuple[int, int], label: str, value: float | None) -> SpanKey | None:
-        mapped = window.to_document(*position)
-        if mapped is None:
-            stats.cross_sentence_spans += 1
-            return None
-        start, end = mapped
-        if not any(s.start <= start and end <= s.end for s in sentences):
-            stats.cross_sentence_spans += 1
-            return None
-        used.add(position)
-        stats.accepted_fields += 1
-        key = (start, end, label)
-        prediction.spans.add(key)
-        prediction.note(key, value)
-        return key
-
-    pieces = _SEGMENT.split(output)
-    total = sum(
-        1 for marker_body in pieces[2::2] for raw in marker_body.split(FIELD_MARK) if raw.strip()
-    )
-    if confidences is not None and len(confidences) != total:
-        stats.confidence_mismatches += 1
-        confidences = None
-    position_in_output = 0
-    if pieces[0].strip():
-        stats.malformed_segments += 1
-    for marker, body in zip(pieces[1::2], pieces[2::2], strict=True):
-        keys = SPAN_KEYS if marker == SPAN_MARK else EVENT_KEYS
-        parsed = []
-        for raw in body.split(FIELD_MARK):
-            if not raw.strip():
-                continue
-            stats.fields += 1
-            value = confidences[position_in_output] if confidences is not None else None
-            position_in_output += 1
-            item = _field(raw.strip(), keys)
-            if item is None:
-                stats.invalid_fields += 1
-                continue
-            parsed.append((*item, value))
-        if marker == SPAN_MARK:
-            for label, quote, occurrence, value in parsed:
-                position = _resolve(text, quote, occurrence, None, used, stats)
-                if position is not None:
-                    accept(position, label, value)
+        return []
+    events = []
+    for line in output.split(EVENT_SEPARATOR):
+        if not line.strip():
             continue
         stats.events += 1
-        action = None
-        action_value = None
-        arguments = parsed
-        if parsed and parsed[0][0] == "ACTION":
-            _, quote, occurrence, action_value = parsed[0]
-            arguments = parsed[1:]
-            position = _resolve(text, quote, occurrence, None, used, stats)
-            if position is not None:
-                action = accept(position, "ACTION", action_value)
-        if action is None:
+        raws = [raw for raw in _NEXT_FIELD.split(line) if raw.strip()]
+        resolved = [_resolve_field(raw, notice, window, stats) for raw in raws]
+        action = resolved[0] if resolved else None
+        if action is None or action.label != "ACTION":
             stats.events_without_action += 1
-        for name, quote, occurrence, value in arguments:
-            if name == "ACTION":
-                stats.invalid_fields += 1
+            continue
+        arguments = []
+        for item in resolved[1:]:
+            if item is None:
                 continue
-            label = "TIME" if name in TIME_ROLES else name
-            near = window.to_window(action[0], action[1])[0] if action else None
-            position = _resolve(text, quote, occurrence, near, used, stats)
-            if position is None:
+            if item.label == "ACTION":
+                stats.malformed_fields += 1
                 continue
-            argument = accept(position, label, value)
-            if argument is not None and action is not None:
-                link = (action, argument, name)
-                prediction.links.add(link)
-                if value is not None and action_value is not None:
-                    prediction.note(link, min(value, action_value))
-    return prediction
+            arguments.append(item)
+        index = _sentence_of(notice, window, action.start, action.end)
+        events.append(ResolvedEvent(window, index, action, tuple(arguments)))
+    return events
 
 
-def merge(predictions: Iterable[Prediction]) -> Prediction:
-    """Union window predictions of one document."""
-    merged = Prediction()
-    for prediction in predictions:
-        merged.spans |= prediction.spans
-        merged.links |= prediction.links
-        for key, value in prediction.confidence.items():
-            merged.note(key, value)
-    return merged
+def _draft(notice: Notice, events: list[ResolvedEvent]) -> str:
+    """Write accepted events in the draft schema read by ``parse_proposal``."""
+    span_ids: dict[tuple[int, int, str], str] = {}
+    spans, drafts = [], []
+
+    def span_id(item: ResolvedField) -> str:
+        key = (item.start, item.end, item.label)
+        if key not in span_ids:
+            span_ids[key] = f"p{len(span_ids) + 1}"
+            sentence = next(
+                s for s in notice.sentences if s.start <= item.start and item.end <= s.end
+            )
+            text = notice.text[item.start : item.end]
+            exact, position = [], 0
+            while (found := sentence.text.find(text, position)) != -1:
+                exact.append(found)
+                position = found + 1
+            spans.append(
+                {
+                    "span_id": span_ids[key],
+                    "label": item.label,
+                    "sentence_id": sentence.sentence_id,
+                    "text": text,
+                    "occurrence": exact.index(item.start - sentence.start),
+                }
+            )
+        return span_ids[key]
+
+    for number, event in enumerate(events, 1):
+        drafts.append(
+            {
+                "event_id": f"e{number}",
+                "action_span_id": span_id(event.action),
+                "arguments": [
+                    {"span_id": span_id(item), "role": item.role} for item in event.arguments
+                ],
+            }
+        )
+    return json.dumps({"spans": spans, "events": drafts}, ensure_ascii=False)
 
 
-def filter_by_confidence(prediction: Prediction, span_min: float, link_min: float) -> Prediction:
-    """Keep spans and links whose confidence reaches the thresholds.
+def _merge_duplicates(events: list[ResolvedEvent], stats: ParseStats) -> list[ResolvedEvent]:
+    """Join events of one ACTION and keep one role for each argument span."""
+    merged: dict[tuple[int, int], list] = {}
+    for event in events:
+        key = (event.action.start, event.action.end)
+        if key in merged:
+            stats.merged_duplicate_events += 1
+            merged[key][1].extend(event.arguments)
+        else:
+            merged[key] = [event, list(event.arguments)]
+    result = []
+    for event, arguments in merged.values():
+        kept: dict[tuple[int, int, str], ResolvedField] = {}
+        for item in arguments:
+            key = (item.start, item.end, item.label)
+            if key in kept:
+                stats.conflicting_arguments += kept[key].role != item.role
+                continue
+            kept[key] = item
+        result.append(ResolvedEvent(event.window, event.sentence, event.action, (*kept.values(),)))
+    return result
 
-    Items without a recorded confidence are kept. A link is dropped with either endpoint,
-    so every kept link still joins two kept spans.
+
+def resolve_document(
+    notice: Notice, windows: list[Window], events: Iterable[ResolvedEvent], stats: ParseStats
+) -> Annotation:
+    """Combine window events of one notice into a validated model annotation.
+
+    An event is kept only from the window that owns its ACTION sentence (``owners``).
+    Events are then checked with ``parse_proposal``; an event that fails validation is
+    dropped and counted, and the remaining events are returned as one annotation.
     """
-    spans = {s for s in prediction.spans if prediction.confidence.get(s, 1.0) >= span_min}
-    links = {
-        link
-        for link in prediction.links
-        if link[0] in spans
-        and link[1] in spans
-        and prediction.confidence.get(link, 1.0) >= link_min
-    }
-    confidence = {k: v for k, v in prediction.confidence.items() if k in spans or k in links}
-    return Prediction(spans, links, confidence)
+    owner = owners(windows)
+    kept = []
+    for event in events:
+        if owner.get(event.sentence) != event.window:
+            stats.events_outside_owner += 1
+            continue
+        kept.append(event)
+    kept = _merge_duplicates(kept, stats)
+    try:
+        annotation = parse_proposal(notice, _draft(notice, kept))
+    except ValueError:
+        accepted: list[ResolvedEvent] = []
+        for event in kept:
+            try:
+                parse_proposal(notice, _draft(notice, [*accepted, event]))
+            except ValueError:
+                stats.invalid_events += 1
+                continue
+            accepted.append(event)
+        kept = accepted
+        annotation = parse_proposal(notice, _draft(notice, kept))
+    stats.accepted_events += len(kept)
+    return annotation
 
 
 def scorer_row(doc_id: str, prediction: Prediction) -> dict:

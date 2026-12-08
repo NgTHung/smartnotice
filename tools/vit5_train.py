@@ -1,8 +1,11 @@
 """Fine-tune ViT5 on frozen train windows and keep the checkpoint with the best validation links.
 
-Only train and validation are read. Selection uses validation link micro-F1, then span
-micro-F1, computed with ``vit5_examples.exact_scores``; reported results come from the
-shared scorer. The run directory receives ``run.json`` (provenance hashes checked by the
+Only train and validation are read. Every epoch logs the cross-entropy per target token
+on train and validation; evaluation epochs also generate validation and score the
+role-labeled link micro-F1 (the report's main metric), then span micro-F1, with
+``vit5_examples.exact_scores``. The best of these selects the checkpoint, and training
+stops ``patience`` epochs after the best one. Reported results come from the shared
+scorer. The run directory receives ``run.json`` (provenance hashes checked by the
 scorer), ``train_log.jsonl``, ``validation-predictions.json`` and the best checkpoint.
 
     uv run --extra vit5 python tools/vit5_train.py --split data/processed/<release> \
@@ -44,6 +47,7 @@ from smartnotice.modeling.vit5_model import (
     generate,
     load_model,
     load_tokenizer,
+    token_loss,
 )
 from smartnotice.preprocessing.split import DEFAULT_SEED
 from transformers import get_linear_schedule_with_warmup
@@ -59,16 +63,15 @@ class TrainConfig:
     max_source: int = 1024
     max_target: int = 1024
     overlap_sentences: int = 1
-    header_tokens: int = 0
-    random_windows: float = 0.0
     optimizer: str = "adamw"
     lr: float = 3e-4
     weight_decay: float = 0.01
     warmup_ratio: float = 0.05
     epochs: int = 20
-    patience: int = 3
-    eval_every: int = 2
-    first_eval: int = 2
+    # Epochs without a better validation score before training stops.
+    patience: int = 5
+    eval_every: int = 1
+    first_eval: int = 1
     batch: int = 4
     grad_accum: int = 4
     eval_batch: int = 8
@@ -171,7 +174,7 @@ def make_optimizer(model, config: TrainConfig):
 
 def evaluate(model, tokenizer, documents, examples, config, device) -> tuple[dict, list, dict]:
     """Generate validation windows and return scores, scorer rows, and parse counts."""
-    outputs, timing, _ = generate(
+    outputs, timing = generate(
         model,
         tokenizer,
         examples,
@@ -220,37 +223,22 @@ def main() -> None:
         validation_docs = validation_docs[: args.limit_validation]
 
     tokenizer = load_tokenizer(config.model, config.revision)
-
-    def windows(documents, sampler=None):
-        return build_examples(
-            documents,
-            tokenizer,
-            config.max_source,
-            config.overlap_sentences,
-            header_tokens=config.header_tokens,
-            rng=sampler,
-            random_share=config.random_windows,
-        )
-
-    train_examples, train_stats = windows(train_docs)
-    validation_examples, validation_stats = windows(validation_docs)
-    # Random windows are drawn once per epoch up front, from their own seeded stream, so
-    # the schedule knows the step count and a rerun sees the same windows.
-    epoch_examples = [train_examples] * config.epochs
-    if config.random_windows:
-        sampler = random.Random(f"windows-{config.seed}")
-        epoch_examples = [windows(train_docs, sampler)[0] for _ in range(config.epochs)]
+    train_examples, train_stats = build_examples(
+        train_docs, tokenizer, config.max_source, config.overlap_sentences
+    )
+    validation_examples, validation_stats = build_examples(
+        validation_docs, tokenizer, config.max_source, config.overlap_sentences
+    )
     target_lengths = [len(tokenizer(example.target)["input_ids"]) for example in train_examples]
     truncated_targets = sum(length > config.max_target for length in target_lengths)
 
-    model = load_model(config.model, device, config.revision)
+    model = load_model(config.model, device, tokenizer, config.revision)
     if config.gradient_checkpointing:
         model.gradient_checkpointing_enable()
         model.config.use_cache = False
     optimizer = make_optimizer(model, config)
-    total_steps = sum(
-        math.ceil(math.ceil(len(examples) / config.batch) / config.grad_accum)
-        for examples in epoch_examples
+    total_steps = config.epochs * math.ceil(
+        math.ceil(len(train_examples) / config.batch) / config.grad_accum
     )
     scheduler = get_linear_schedule_with_warmup(
         optimizer, int(config.warmup_ratio * total_steps), total_steps
@@ -265,11 +253,15 @@ def main() -> None:
         "config": asdict(config),
         "smoke_limits": {"train": args.limit_train, "validation": args.limit_validation},
         "environment": environment(device),
+        "parameters": {
+            "total": sum(p.numel() for p in model.parameters()),
+            "trainable": sum(p.numel() for p in model.parameters() if p.requires_grad),
+            "vocabulary": len(tokenizer),
+        },
         "data": {
             "train_documents": len(train_docs),
             "validation_documents": len(validation_docs),
             "train": asdict(train_stats),
-            "train_windows_per_epoch": [len(examples) for examples in epoch_examples],
             "validation": asdict(validation_stats),
             "train_targets_over_max_target": truncated_targets,
             "train_target_tokens_max": max(target_lengths, default=0),
@@ -280,22 +272,23 @@ def main() -> None:
         "history": [],
     }
     log = (args.output / "train_log.jsonl").open("w", encoding="utf-8")
-    best, best_key, stale, step = None, None, 0, 0
+    best, best_key, step = None, None, 0
     train_seconds = 0.0
     for epoch in range(1, config.epochs + 1):
         model.train()
         epoch_started = time.perf_counter()
-        losses = []
-        current = epoch_examples[epoch - 1]
-        batch_count = math.ceil(len(current) / config.batch)
-        for index, batch in enumerate(batches(current, config.batch, rng), 1):
+        loss_sum, loss_tokens = 0.0, 0
+        batch_count = math.ceil(len(train_examples) / config.batch)
+        for index, batch in enumerate(batches(train_examples, config.batch, rng), 1):
             inputs = encode_sources(tokenizer, batch, config.max_source).to(device)
             labels = encode_targets(tokenizer, batch, config.max_target).to(device)
             with autocast(device, config.precision):
                 loss = model(**inputs, labels=labels).loss
             if not torch.isfinite(loss):
                 raise SystemExit(f"Non-finite loss at epoch {epoch}, batch {index}")
-            losses.append(loss.item())
+            count = int((labels != -100).sum())
+            loss_sum += loss.item() * count
+            loss_tokens += count
             scaler.scale(loss / config.grad_accum).backward()
             if index % config.grad_accum == 0 or index == batch_count:
                 scaler.unscale_(optimizer)
@@ -310,7 +303,18 @@ def main() -> None:
         entry = {
             "epoch": epoch,
             "optimizer_steps": step,
-            "train_loss": sum(losses) / len(losses),
+            # Training loss averages over the epoch while weights change (dropout on).
+            "train_loss": loss_sum / loss_tokens,
+            "validation_loss": token_loss(
+                model,
+                tokenizer,
+                validation_examples,
+                max_source=config.max_source,
+                max_target=config.max_target,
+                batch_size=config.eval_batch,
+                device=device,
+                precision=config.precision,
+            ),
             "train_seconds": seconds,
         }
         due = epoch >= config.first_eval and (epoch - config.first_eval) % config.eval_every == 0
@@ -326,7 +330,7 @@ def main() -> None:
             entry["validation"] = scores
             key = (scores["link"]["f1"], scores["span"]["f1"])
             if best_key is None or key > best_key:
-                best_key, best, stale = key, epoch, 0
+                best_key, best = key, epoch
                 write_json(args.output / "validation-predictions.json", rows)
                 write_json(args.output / "validation-parse_stats.json", scores["parse"])
                 if args.save_checkpoint:
@@ -339,17 +343,15 @@ def main() -> None:
                         max_source=config.max_source,
                         max_target=config.max_target,
                         overlap_sentences=config.overlap_sentences,
-                        header_tokens=config.header_tokens,
                     ).save(checkpoint)
-            else:
-                stale += 1
         if device.type == "cuda":
             entry["peak_memory_mib"] = torch.cuda.max_memory_allocated(device) / 2**20
         record["history"].append(entry)
         log.write(json.dumps(entry, ensure_ascii=False) + "\n")
         log.flush()
         print(json.dumps(entry, ensure_ascii=False), flush=True)
-        if stale >= config.patience:
+        if best is not None and epoch - best >= config.patience:
+            record["stopped_early_after_epoch"] = epoch
             break
         if out_of_time:
             record["stopped_for_time_after_epoch"] = epoch
@@ -363,6 +365,7 @@ def main() -> None:
     }
     record["timing"] = {
         "train_seconds": train_seconds,
+        "train_minutes": train_seconds / 60,
         "total_seconds": time.perf_counter() - started,
         "seconds_per_optimizer_step": train_seconds / step if step else None,
     }

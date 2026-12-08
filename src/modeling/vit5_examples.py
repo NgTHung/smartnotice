@@ -5,31 +5,25 @@ offers the Hugging Face ``__call__`` and ``decode`` methods, so tests can use a 
 stand-in tokenizer.
 """
 
-import math
-import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 from smartnotice.modeling.vit5_data import Document
 from smartnotice.modeling.vit5_format import (
-    EVENT_MARK,
-    FIELD_MARK,
-    SPAN_MARK,
     LinkKey,
     ParseStats,
     Prediction,
+    ResolvedEvent,
     SpanKey,
     Window,
+    build_source,
     build_windows,
     gold_keys,
     linearize,
-    merge,
     parse,
-    window_text,
+    resolve_document,
 )
-
-PREFIX = "trích xuất sự kiện: "
 
 
 @dataclass(frozen=True)
@@ -61,7 +55,7 @@ def token_counter(tokenizer) -> Callable[[str], int]:
 
 
 def decode_ids(tokenizer, ids: Iterable[int]) -> str:
-    """Decode ids while keeping sentinel and ``<unk>`` tokens that the parser reads."""
+    """Decode ids while keeping the ``<unk>`` tokens that the parser reads."""
     return tokenizer.decode(
         list(ids), skip_special_tokens=False, clean_up_tokenization_spaces=False
     )
@@ -76,121 +70,62 @@ def surface_form(tokenizer) -> Callable[[str], str]:
     return surface
 
 
-def window_budget(tokenizer, max_source: int, prefix: str = PREFIX) -> int:
-    """Return the window text tokens that fit after the prefix and end-of-sequence token.
-
-    Raises ``ValueError`` when the prefix leaves no room for text.
-    """
-    budget = max_source - token_counter(tokenizer)(prefix) - 1
-    if budget < 1:
-        raise ValueError("max_source leaves no room for window text")
-    return budget
-
-
 def build_examples(
-    documents: Iterable[Document],
-    tokenizer,
-    max_source: int,
-    overlap: int = 1,
-    prefix: str = PREFIX,
-    header_tokens: int = 0,
-    rng: random.Random | None = None,
-    random_share: float = 0.5,
+    documents: Iterable[Document], tokenizer, max_source: int, overlap: int = 1
 ) -> tuple[list[Example], ExampleStats]:
     """Split documents into sentence windows and serialize their targets.
 
-    Documents without an annotation (test and domain test) get ``target=None``. Windows
-    follow ``build_windows``; a sentence longer than the budget forms its own window and
-    the caller's tokenizer truncation shortens it. ``header_tokens`` adds the notice's
-    leading sentences to later windows (see ``build_windows``).
-
-    With ``rng`` (training only), each document is windowed with a smaller budget drawn
-    uniformly from ``[budget // 2, budget]`` with probability ``random_share``, so that
-    the model sees sentences at different window positions across epochs. Prediction
-    callers pass no ``rng`` and get the deterministic windows.
+    A window's source, plus the end-of-sequence token, fits ``max_source`` tokens unless
+    one sentence alone is longer; the caller's tokenizer truncation then shortens it.
+    Documents without an annotation (test and domain test) get ``target=None``. Raises
+    ``ValueError`` when ``max_source`` leaves no room for text.
     """
-    if not 0 <= random_share <= 1:
-        raise ValueError("random_share must lie in [0, 1]")
+    if max_source < 2:
+        raise ValueError("max_source leaves no room for window text")
     count = token_counter(tokenizer)
-    full = window_budget(tokenizer, max_source, prefix)
     surface = surface_form(tokenizer)
     stats = ExampleStats()
     examples = []
     for document in documents:
         notice = document.notice
         stats.documents += 1
-        budget = full
-        if rng is not None and rng.random() < random_share:
-            budget = rng.randint(max(1, full // 2), full)
-        for window in build_windows(notice, count, budget, overlap, header_tokens):
+        for window in build_windows(notice, count, max_source - 1, overlap):
             target = None
             if document.annotation is not None:
                 built = linearize(document.annotation, notice, window, surface)
                 stats.unquotable_spans += built.unquotable_spans
                 target = built.text
-            source = prefix + window_text(notice, window)
-            examples.append(Example(notice.doc_id, window, source, target))
+            examples.append(Example(notice.doc_id, window, build_source(notice, window), target))
             stats.windows += 1
     return examples, stats
 
 
-def field_confidences(tokenizer, ids: list[int], logprobs: list[float]) -> list[float]:
-    """Return one confidence per non-empty generated field, in output order.
-
-    Fields are the token runs after an event, field, or span sentinel, matching the
-    fields that ``vit5_format.parse`` reads. A field's confidence is the geometric mean
-    of its token probabilities, so it lies in (0, 1]. Sentinel tokens are excluded.
-    Raises ``ValueError`` when ``ids`` and ``logprobs`` differ in length.
-    """
-    if len(ids) != len(logprobs):
-        raise ValueError("Each generated token needs one log-probability")
-    markers = set(tokenizer.convert_tokens_to_ids([EVENT_MARK, FIELD_MARK, SPAN_MARK]))
-    runs: list[list[tuple[int, float]]] = []
-    current: list[tuple[int, float]] | None = None
-    for token, logprob in zip(ids, logprobs, strict=True):
-        if token in markers:
-            if current:
-                runs.append(current)
-            current = []
-        elif current is not None:
-            current.append((token, logprob))
-    if current:
-        runs.append(current)
-    return [
-        math.exp(sum(lp for _, lp in run) / len(run))
-        for run in runs
-        if decode_ids(tokenizer, [token for token, _ in run]).strip()
-    ]
-
-
 def resolve_outputs(
-    documents: Iterable[Document],
-    examples: list[Example],
-    outputs: list[str],
-    confidences: list[list[float]] | None = None,
+    documents: Iterable[Document], examples: list[Example], outputs: list[str]
 ) -> tuple[dict[str, Prediction], ParseStats]:
-    """Parse generated window outputs and merge them per document.
+    """Parse generated window outputs and combine them per document.
 
-    ``outputs`` and the optional per-field ``confidences`` follow the order of
-    ``examples``. Every document receives a prediction, empty when none of its windows
-    produced accepted evidence. Raises ``ValueError`` when the counts differ or an
-    example names an unknown document.
+    ``outputs`` follows the order of ``examples``. Every document receives a
+    prediction, empty when none of its windows produced an accepted event. Raises
+    ``ValueError`` when the counts differ or an example names an unknown document.
     """
-    if len(examples) != len(outputs) or (
-        confidences is not None and len(confidences) != len(outputs)
-    ):
+    if len(examples) != len(outputs):
         raise ValueError("Each example needs exactly one generated output")
     notices = {document.notice.doc_id: document.notice for document in documents}
     stats = ParseStats()
-    windows: dict[str, list[Prediction]] = {doc_id: [] for doc_id in notices}
-    for index, (example, output) in enumerate(zip(examples, outputs, strict=True)):
+    windows: dict[str, list[Window]] = {doc_id: [] for doc_id in notices}
+    events: dict[str, list[ResolvedEvent]] = {doc_id: [] for doc_id in notices}
+    for example, output in zip(examples, outputs, strict=True):
         if example.doc_id not in notices:
             raise ValueError(f"Example for unknown document: {example.doc_id}")
-        values = confidences[index] if confidences is not None else None
-        windows[example.doc_id].append(
-            parse(output, notices[example.doc_id], example.window, stats, values)
-        )
-    return {doc_id: merge(items) for doc_id, items in windows.items()}, stats
+        notice = notices[example.doc_id]
+        windows[example.doc_id].append(example.window)
+        events[example.doc_id] += parse(output, notice, example.window, stats)
+    predictions = {}
+    for doc_id, notice in notices.items():
+        annotation = resolve_document(notice, windows[doc_id], events[doc_id], stats)
+        predictions[doc_id] = gold_keys(annotation)
+    return predictions, stats
 
 
 def single_role_links(links: Iterable[LinkKey]) -> set[LinkKey]:
@@ -216,11 +151,12 @@ def prf(expected: set, predicted: set) -> dict:
 
 
 def exact_scores(documents: Iterable[Document], predictions: dict[str, Prediction]) -> dict:
-    """Score typed spans and labeled links against the documents' annotations.
+    """Score typed spans and role-labeled links against the documents' annotations.
 
-    Matches the span and link micro-F1 of the shared extraction scorer, which also drops
-    pairs with several roles. It is used for checkpoint selection on validation; reported
-    results come from the shared scorer. Raises ``ValueError`` for an unlabeled document.
+    ``link`` is the role-labeled link micro-F1 (the report's main extraction metric) and
+    matches the shared extraction scorer, which also drops pairs with several roles. It
+    selects checkpoints on validation; reported results come from the shared scorer.
+    Raises ``ValueError`` for an unlabeled document.
     """
     spans, gold_spans, links, gold_links = set(), set(), set(), set()
     for document in documents:

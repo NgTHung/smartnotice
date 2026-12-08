@@ -1,8 +1,14 @@
 """Generate scorer rows from a saved ViT5 checkpoint without reading reference labels.
 
-Test and domain-test notices are loaded without annotations, so this tool can run on a
-training host that never receives reserved labels. Use it on test and domain test only
-after the checkpoint and decoding settings are frozen on validation.
+Reference labels never reach generation: every part, train and validation included, is
+passed without annotations. Test and domain-test notices are loaded without labels, so
+this tool can run on a training host that never receives reserved labels. Use it on
+test and domain test only after the checkpoint and decoding settings are frozen on
+validation. Predicting ``train`` gives the training-side score of the selected model.
+
+With ``--latency``, each document is generated alone and the summary reports its
+latency in milliseconds (median and 95th percentile), including window building,
+generation, and post-processing.
 
     uv run --extra vit5 python tools/vit5_predict.py --split data/processed/<release> \
         --checkpoint <run>/checkpoint --output <run> --parts test domain_test
@@ -10,6 +16,8 @@ after the checkpoint and decoding settings are frozen on validation.
 
 import argparse
 import json
+import statistics
+import time
 from pathlib import Path
 
 import torch
@@ -18,21 +26,13 @@ from smartnotice.modeling.vit5_examples import build_examples, resolve_outputs
 from smartnotice.modeling.vit5_format import scorer_row
 from smartnotice.modeling.vit5_model import FormatConfig, generate, load_model, load_tokenizer
 
-PARTS = ("validation", "test", "domain_test")
+PARTS = ("train", "validation", "test", "domain_test")
 
 
-def write_confidence(path: Path, predictions: dict) -> None:
-    """Write per-document span and link confidences next to the scorer rows."""
-    rows = {}
-    for doc_id, prediction in predictions.items():
-        score = prediction.confidence
-        rows[doc_id] = {
-            "spans": sorted([*span, score.get(span)] for span in prediction.spans),
-            "links": sorted(
-                [list(a), list(b), role, score.get((a, b, role))] for a, b, role in prediction.links
-            ),
-        }
-    path.write_text(json.dumps(rows, ensure_ascii=False) + "\n", encoding="utf-8")
+def percentile(values: list[float], share: float) -> float:
+    """Return the nearest-rank percentile of non-empty values."""
+    ordered = sorted(values)
+    return ordered[max(0, min(len(ordered) - 1, round(share * len(ordered)) - 1))]
 
 
 def main() -> None:
@@ -46,71 +46,90 @@ def main() -> None:
     parser.add_argument("--max-new-tokens", type=int, default=1024)
     parser.add_argument("--beams", type=int, default=1)
     parser.add_argument("--precision", default="fp32")
-    parser.add_argument("--constrained", action="store_true", help="quotes copy window text")
-    parser.add_argument(
-        "--confidence", action="store_true", help="also write per-span and per-link confidence"
-    )
-    parser.add_argument("--repeat", default="off", choices=("off", "stop", "ban"))
-    parser.add_argument("--tag", default="", help="suffix that keeps decoding variants apart")
+    parser.add_argument("--latency", action="store_true", help="time each document alone")
     args = parser.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     settings = FormatConfig.load(args.checkpoint)
     tokenizer = load_tokenizer(args.checkpoint)
-    model = load_model(args.checkpoint, device)
+    model = load_model(args.checkpoint, device, tokenizer)
     args.output.mkdir(parents=True, exist_ok=True)
+    options = {
+        "max_source": settings.max_source,
+        "max_new_tokens": args.max_new_tokens,
+        "batch_size": args.batch,
+        "device": device,
+        "precision": args.precision,
+        "num_beams": args.beams,
+    }
     for part in args.parts:
-        stem = f"{part}{args.tag}"
-        target = args.output / f"{stem}-predictions.json"
+        target = args.output / f"{part}-predictions.json"
         if target.exists():
             raise SystemExit(f"Refusing to overwrite {target}")
+        if device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(device)
         documents = load_part(args.split, part)
-        # Reference labels never reach generation, even for validation.
         unlabeled = [type(d)(d.notice, d.group_id) for d in documents]
-        examples, _ = build_examples(
-            unlabeled,
-            tokenizer,
-            settings.max_source,
-            settings.overlap_sentences,
-            settings.prefix,
-            settings.header_tokens,
-        )
-        outputs, timing, confidences = generate(
-            model,
-            tokenizer,
-            examples,
-            max_source=settings.max_source,
-            max_new_tokens=args.max_new_tokens,
-            batch_size=args.batch,
-            device=device,
-            precision=args.precision,
-            num_beams=args.beams,
-            constrained=args.constrained,
-            prefix=settings.prefix,
-            with_confidence=args.confidence,
-            repeat_mode=args.repeat,
-        )
-        predictions, stats = resolve_outputs(unlabeled, examples, outputs, confidences)
+        latency_ms = []
+        if args.latency:
+            examples, outputs, seconds = [], [], 0.0
+            limit = 0
+            for document in unlabeled:
+                started = time.perf_counter()
+                own, _ = build_examples(
+                    [document], tokenizer, settings.max_source, settings.overlap_sentences
+                )
+                generated, timing = generate(model, tokenizer, own, **options)
+                resolve_outputs([document], own, generated)
+                latency_ms.append((time.perf_counter() - started) * 1000)
+                examples += own
+                outputs += generated
+                seconds += timing["seconds"]
+                limit += timing["outputs_at_token_limit"]
+            timing = {"seconds": seconds, "windows": len(examples), "outputs_at_token_limit": limit}
+        else:
+            examples, _ = build_examples(
+                unlabeled, tokenizer, settings.max_source, settings.overlap_sentences
+            )
+            outputs, timing = generate(model, tokenizer, examples, **options)
+        predictions, stats = resolve_outputs(unlabeled, examples, outputs)
         rows = [scorer_row(doc_id, prediction) for doc_id, prediction in predictions.items()]
         target.write_text(json.dumps(rows, ensure_ascii=False) + "\n", encoding="utf-8")
-        if args.confidence:
-            write_confidence(args.output / f"{stem}-confidence.json", predictions)
+        (args.output / f"{part}-outputs.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "doc_id": e.doc_id,
+                        "first": e.window.first,
+                        "stop": e.window.stop,
+                        "output": o,
+                    }
+                    for e, o in zip(examples, outputs, strict=True)
+                ],
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
         summary = {
             "checkpoint": str(args.checkpoint),
             "part": part,
             "documents": len(unlabeled),
-            "decoding": {
-                "beams": args.beams,
-                "max_new_tokens": args.max_new_tokens,
-                "constrained": args.constrained,
-                "confidence": args.confidence,
-                "repeat": args.repeat,
-            },
+            "decoding": {"beams": args.beams, "max_new_tokens": args.max_new_tokens},
             "precision": args.precision,
+            "device": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
             "parse": stats.as_dict(),
             "generation": timing,
         }
-        (args.output / f"{stem}-parse_stats.json").write_text(
+        if latency_ms:
+            summary["latency_ms_per_document"] = {
+                "p50": statistics.median(latency_ms),
+                "p95": percentile(latency_ms, 0.95),
+                "documents": len(latency_ms),
+            }
+        if device.type == "cuda":
+            summary["peak_memory_gib"] = torch.cuda.max_memory_allocated(device) / 2**30
+        (args.output / f"{part}-parse_stats.json").write_text(
             json.dumps(summary, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
         print(part, json.dumps(summary["parse"]), f"{timing['seconds']:.1f}s", flush=True)

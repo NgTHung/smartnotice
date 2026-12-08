@@ -1,39 +1,36 @@
-import pytest
+import datetime
+
 from smartnotice.modeling.vit5_format import (
     EMPTY_TARGET,
-    EVENT_MARK,
-    FIELD_MARK,
-    HEADER_SEPARATOR,
-    OCCURRENCE_MARK,
-    SPAN_MARK,
-    UNKNOWN,
     ParseStats,
+    ResolvedEvent,
+    ResolvedField,
     Window,
+    build_source,
     build_windows,
     find_quote,
     gold_keys,
     linearize,
-    merge,
+    owners,
     parse,
+    resolve_document,
     scorer_row,
-    window_text,
 )
 from smartnotice.schemas import Annotation, Notice
 
-# Synthetic notice: both events share wording, so quotes repeat inside one window.
+# Synthetic notice: both events share wording, so quotes repeat across sentences.
 SENTENCES = (
     "Sinh viên K24 đăng ký học phần trước 20/11.",
     "Sinh viên K24 nộp học phí trước 20/11.",
     "Liên hệ qua email phòng đào tạo.",
 )
-E, F, S, N = EVENT_MARK, FIELD_MARK, SPAN_MARK, OCCURRENCE_MARK
 
 
 def words(text: str) -> int:
     return len(text.split())
 
 
-def make_notice(sentences=SENTENCES, separator="\n") -> Notice:
+def make_notice(sentences=SENTENCES, separator="\n", reference_date=None) -> Notice:
     text = separator.join(sentences)
     rows, position = [], 0
     for index, sentence in enumerate(sentences, 1):
@@ -53,7 +50,8 @@ def make_notice(sentences=SENTENCES, separator="\n") -> Notice:
             "source_type": "email",
             "source_ref": "synthetic",
             "raw_sha256": "0" * 64,
-            "reference_date_origin": "missing",
+            "reference_date": reference_date,
+            "reference_date_origin": "email_header" if reference_date else "missing",
             "text": text,
             "sentences": rows,
             "group_id": "g1",
@@ -109,225 +107,151 @@ def whole(notice) -> Window:
     return build_windows(notice, words, 1000)[0]
 
 
-def test_round_trip_marks_repeated_quotes_and_restores_offsets():
+def resolve(output, notice, windows=None, stats=None):
+    stats = stats if stats is not None else ParseStats()
+    windows = windows or [whole(notice)]
+    events = [e for w in windows for e in parse(output, notice, w, stats)]
+    return gold_keys(resolve_document(notice, windows, events, stats)), stats
+
+
+def test_source_holds_reference_date_and_sentence_codes():
+    notice = make_notice(reference_date=datetime.date(2026, 11, 2))
+    source = build_source(notice, Window(1, 3))
+    assert source.splitlines() == [
+        "ngày tham chiếu: 2026-11-02",
+        f"@S1 {SENTENCES[1]}",
+        f"@S2 {SENTENCES[2]}",
+    ]
+    assert build_source(make_notice(), Window(0, 1)).startswith("ngày tham chiếu: không rõ\n")
+
+
+def test_round_trip_writes_one_line_per_event_and_restores_offsets():
     notice = make_notice()
     annotation = make_annotation(notice)
     target = linearize(annotation, notice, whole(notice)).text
-    assert target.count(E) == 2 and target.count(F) == 5 and S not in target
-    assert f"hạn: 20/11 {N} 1" in target and f"bắt đầu: 20/11 {N} 2" in target
-    stats = ParseStats()
-    prediction = parse(target + " </s>", notice, whole(notice), stats)
-    gold = gold_keys(annotation)
-    assert prediction.spans == gold.spans
-    assert prediction.links == gold.links
-    assert stats.accepted_fields == stats.fields == 7
-    assert stats.unresolved_quotes == stats.invalid_fields == stats.ambiguous_quotes == 0
-
-
-def test_linearize_is_deterministic_and_empty_window_is_empty():
-    notice = make_notice()
-    annotation = make_annotation(notice)
-    first = linearize(annotation, notice, whole(notice)).text
-    assert first == linearize(annotation, notice, whole(notice)).text
-    empty = Annotation(doc_id=notice.doc_id, annotator_id="synthetic", spans=[], events=[])
-    assert linearize(empty, notice, whole(notice)).text == EMPTY_TARGET
-    stats = ParseStats()
-    assert parse("</s>", notice, whole(notice), stats).spans == set()
-    assert stats.empty_windows == 1
-
-
-def test_windows_overlap_and_keep_oversized_sentence_alone():
-    notice = make_notice()
-    windows = build_windows(notice, words, 17, overlap=1)
-    assert [(w.first, w.stop) for w in windows] == [(0, 2), (1, 3)]
-    single = build_windows(notice, words, 3, overlap=1)
-    assert [(w.first, w.stop) for w in single] == [(0, 1), (1, 2), (2, 3)]
-    with pytest.raises(ValueError):
-        build_windows(notice, words, 0)
-
-
-def test_window_split_keeps_unlinked_arguments_as_spans():
-    notice = make_notice()
-    annotation = make_annotation(notice)
-    windows = build_windows(notice, words, 3, overlap=0)
-    stats = ParseStats()
-    merged = merge(parse(linearize(annotation, notice, w).text, notice, w, stats) for w in windows)
-    gold = gold_keys(annotation)
-    assert merged.spans == gold.spans
-    channel_link = next(link for link in gold.links if link[1][2] == "CHANNEL")
-    assert merged.links == gold.links - {channel_link}
-    assert linearize(annotation, notice, windows[2]).text == f"{S} kênh: email phòng đào tạo"
-
-
-def test_quotes_match_across_collapsed_whitespace():
-    notice = make_notice(("Sinh viên K24 đăng ký học\nphần trước 20/11.",))
-    start = notice.text.index("học\nphần")
-    assert find_quote(notice.text, "học phần") == [(start, start + 8)]
-    stats = ParseStats()
-    output = f"{E} việc: đăng ký học phần {F} hạn: 20/11"
-    prediction = parse(output, notice, whole(notice), stats)
-    action = next(s for s in prediction.spans if s[2] == "ACTION")
-    assert notice.text[action[0] : action[1]] == "đăng ký học\nphần"
-    assert len(prediction.links) == 1
-
-
-def test_unknown_token_matches_unrepresentable_characters():
-    notice = make_notice(("Đăng ký từ 20/11–25/11 tại “cổng” trường.",))
-    assert find_quote(notice.text, f"20/11{UNKNOWN}25/11") == [(11, 22)]
-    assert find_quote(notice.text, f"{UNKNOWN}cổng{UNKNOWN}") == [(27, 33)]
-    annotation = Annotation.model_validate(
-        {
-            "doc_id": notice.doc_id,
-            "annotator_id": "synthetic",
-            "spans": [
-                span(notice, "a1", "ACTION", "Đăng ký"),
-                span(notice, "t1", "TIME", "20/11–25/11"),
-            ],
-            "events": [
-                {
-                    "event_id": "e1",
-                    "action_span_id": "a1",
-                    "evidence_sentence_ids": ["s1"],
-                    "arguments": [{"span_id": "t1", "role": "EVENT_TIME"}],
-                }
-            ],
-        }
-    )
-    target = linearize(annotation, notice, whole(notice), lambda q: q.replace("–", UNKNOWN)).text
-    assert f"thời gian: 20/11{UNKNOWN}25/11" in target
-    prediction = parse(target, notice, whole(notice), ParseStats())
-    assert prediction.links == gold_keys(annotation).links
-
-
-def test_repeated_quote_without_occurrence_resolves_near_action():
-    notice = make_notice()
-    stats = ParseStats()
-    prediction = parse(f"{E} việc: nộp học phí {F} bắt đầu: 20/11", notice, whole(notice), stats)
-    ((action, argument, role),) = prediction.links
-    assert role == "START" and argument[0] == notice.text.rindex("20/11")
-    assert stats.ambiguous_quotes == 1
-
-
-@pytest.mark.parametrize(
-    ("output", "counter"),
-    [
-        (f"{E} việc: nộp học bổng", "unresolved_quotes"),
-        (f"{E} việc: nộp học phí {F} khi nào: 20/11 {N} 2", "invalid_fields"),
-        (f"{E} việc: nộp học phí {F} hạn: 20/11 {N} 7", "unresolved_quotes"),
-        (f"{E} việc: nộp học phí {F} hạn: 20/11 {N} hai", "invalid_fields"),
-        (f"{E} việc: nộp học phí {F} không có dấu hai chấm", "invalid_fields"),
-        (f"{E} hạn: 20/11 {N} 1", "events_without_action"),
-        (f"{S} hạn: 20/11 {N} 1", "invalid_fields"),
-        ("việc: nộp học phí", "malformed_segments"),
-        (f"{E} việc: 20/11. Sinh viên", "cross_sentence_spans"),
-    ],
-)
-def test_malformed_fields_are_counted_and_dropped(output, counter):
-    notice = make_notice()
-    stats = ParseStats()
-    prediction = parse(output, notice, whole(notice), stats)
-    assert getattr(stats, counter) >= 1
-    for start, end, label in prediction.spans:
-        assert any(s.start <= start and end <= s.end for s in notice.sentences)
-        assert label in {"ACTION", "TIME"}
-
-
-def test_event_without_action_keeps_arguments_unlinked():
-    notice = make_notice()
-    stats = ParseStats()
-    prediction = parse(f"{E} hạn: 20/11 {N} 1", notice, whole(notice), stats)
-    assert prediction.links == set() and len(prediction.spans) == 1
-
-
-def test_scorer_row_uses_identical_stage_one_spans():
-    notice = make_notice()
-    annotation = make_annotation(notice)
-    row = scorer_row(notice.doc_id, gold_keys(annotation))
-    assert row["spans"] == row["stage_one_spans"] and len(row["links"]) == 5
-    assert all(len(link) == 3 and link[0][2] == "ACTION" for link in row["links"])
-
-
-def test_unquotable_action_is_omitted_and_its_arguments_kept_as_spans():
-    notice = make_notice()
-    annotation = make_annotation(notice)
-    target = linearize(
-        annotation, notice, whole(notice), lambda q: "không có" if q == "nộp học phí" else q
-    )
-    assert target.unquotable_spans == 1 and target.text.count(E) == 1
-    prediction = parse(target.text, notice, whole(notice), ParseStats())
-    gold = gold_keys(annotation)
-    assert prediction.spans == {s for s in gold.spans if s[2] != "ACTION" or s[0] < 20}
-    assert all(link[0][0] < 20 for link in prediction.links)
-
-
-def test_unknown_token_edges_do_not_absorb_whitespace():
-    text = "Mở “cổng” và đọc trường… xem 20/11 – 25/11."
-    start = text.index("“")
-    assert find_quote(text, f"{UNKNOWN}cổng{UNKNOWN}") == [(start, start + 6)]
-    assert find_quote(text, f"20/11{UNKNOWN} 25/11") == [(text.index("20/11"), len(text) - 1)]
-    assert find_quote(text, "trường...") == [(text.index("trường"), text.index("…") + 1)]
-
-
-def header_windows(notice):
-    # s1 has 9 words: it fits the header cap and later windows carry it.
-    return build_windows(notice, words, 10, overlap=0, header_tokens=9)
-
-
-def test_header_precedes_later_windows_and_maps_offsets_back():
-    notice = make_notice()
-    windows = header_windows(notice)
-    assert [(w.first, w.stop, w.header_stop) for w in windows] == [(0, 1, 0), (1, 2, 1), (2, 3, 1)]
-    second = windows[1]
-    text = window_text(notice, second)
-    assert text == SENTENCES[0] + HEADER_SEPARATOR + SENTENCES[1]
-    start = text.index("nộp học phí")
-    assert second.to_document(start, start + 11) == (
-        notice.text.index("nộp học phí"),
-        notice.text.index("nộp học phí") + 11,
-    )
-    assert second.to_document(0, 4) == (0, 4)
-    junction = len(SENTENCES[0]) - 2
-    assert second.to_document(junction, junction + 5) is None
-    assert second.to_window(0, 4) == (0, 4) and second.in_header(0, 4)
-    assert not second.in_header(*second.to_document(start, start + 11))
-    assert build_windows(notice, words, 10, overlap=0) == [
-        Window(w.first, w.stop, w.start, w.end) for w in windows
+    assert target.splitlines() == [
+        "ACTION:đăng ký học phần@S1|AUDIENCE:Sinh viên K24@S1|TIME[DEADLINE]:20/11@S1",
+        "ACTION:nộp học phí@S2|AUDIENCE:Sinh viên K24@S2|TIME[START]:20/11@S2"
+        "|CHANNEL:email phòng đào tạo@S3",
     ]
+    prediction, stats = resolve(target + " </s>", notice)
+    gold = gold_keys(annotation)
+    assert prediction.spans == gold.spans and prediction.links == gold.links
+    assert stats.fields == 7 and stats.accepted_events == 2
+    assert stats.as_dict()["unsupported_content_rate"] == 0.0
 
 
-def test_header_argument_links_to_action_in_later_window():
+def test_decoded_spacing_after_format_tokens_still_parses():
     notice = make_notice()
-    spans = [
-        span(notice, "u1", "AUDIENCE", "Sinh viên K24"),
-        span(notice, "a1", "ACTION", "đăng ký học phần"),
-        span(notice, "a2", "ACTION", "nộp học phí"),
-    ]
+    target = linearize(make_annotation(notice), notice, whole(notice)).text
+    decoded = target.replace("@", "@ ").replace("|", "| ").replace("\n", "\n ")
+    prediction, _ = resolve(decoded, notice)
+    assert prediction == gold_keys(make_annotation(notice))
+
+
+def test_unsupported_and_ambiguous_quotes_are_rejected_and_counted():
+    notice = make_notice(("Sinh viên nộp đơn và nộp đơn bổ sung trước 20/11.",))
+    output = "ACTION:nộp đơn@S1|TIME[DEADLINE]:20/11@S1\nACTION:nộp đơn bổ sung@S1|CHANNEL:cổng@S1"
+    prediction, stats = resolve(output, notice)
+    # "nộp đơn" occurs twice; "cổng" is absent. Only the second ACTION survives.
+    assert stats.ambiguous_quotes == 1 and stats.unsupported_quotes == 1
+    assert stats.events_without_action == 1 and stats.fields == 4
+    assert stats.as_dict()["unsupported_content_rate"] == 0.5
+    start = notice.text.index("nộp đơn bổ sung")
+    assert prediction.spans == {(start, start + 15, "ACTION")} and prediction.links == set()
+
+
+def test_quote_must_lie_in_the_cited_sentence():
+    notice = make_notice()
+    _, stats = resolve("ACTION:nộp học phí@S1", notice)
+    assert stats.unsupported_quotes == 1 and stats.accepted_events == 0
+
+
+def test_malformed_fields_are_counted():
+    notice = make_notice()
+    output = (
+        "ACTION:đăng ký học phần@S1|TIME:20/11@S1|AUDIENCE[START]:Sinh viên K24@S1"
+        "|CHANNEL:email phòng đào tạo@S9|DOCUMENT:đơn|ACTION:nộp học phí@S2"
+    )
+    prediction, stats = resolve(output, notice)
+    assert stats.malformed_fields == 5
+    assert prediction.spans == {(14, 30, "ACTION")}
+
+
+def test_repeated_quote_in_one_sentence_is_left_out_of_the_target():
+    notice = make_notice(("Sinh viên nộp đơn và nộp đơn bổ sung.",))
+    spans = [span(notice, "a1", "ACTION", "nộp đơn"), span(notice, "d1", "DOCUMENT", "đơn bổ sung")]
     events = [
-        {"event_id": "e1", "action_span_id": "a1", "evidence_sentence_ids": ["s1"],
-         "arguments": [{"span_id": "u1"}]},
-        {"event_id": "e2", "action_span_id": "a2", "evidence_sentence_ids": ["s1", "s2"],
-         "arguments": [{"span_id": "u1"}]},
-    ]  # fmt: skip
+        {"event_id": "e1", "action_span_id": "a1", "evidence_sentence_ids": ["s1"], "arguments": []}
+    ]
     annotation = Annotation.model_validate(
-        {"doc_id": notice.doc_id, "annotator_id": "synthetic", "spans": spans, "events": events}
+        {"doc_id": notice.doc_id, "annotator_id": "x", "spans": spans, "events": events}
     )
-    windows = header_windows(notice)
-    second = linearize(annotation, notice, windows[1]).text
-    # The header's own event and spans stay with the window whose body holds them.
-    assert second == f"{E} việc: nộp học phí {F} đối tượng: Sinh viên K24 {N} 1"
-    assert linearize(annotation, notice, windows[2]).text == EMPTY_TARGET
-    stats = ParseStats()
-    merged = merge(parse(linearize(annotation, notice, w).text, notice, w, stats) for w in windows)
-    assert merged.spans == gold_keys(annotation).spans
-    assert merged.links == gold_keys(annotation).links
-    plain = build_windows(notice, words, 10, overlap=0)
-    lost = merge(parse(linearize(annotation, notice, w).text, notice, w, stats) for w in plain)
-    assert len(lost.links) == 1
+    target = linearize(annotation, notice, whole(notice))
+    assert target.text == EMPTY_TARGET and target.unquotable_spans == 1
 
 
-def test_quote_across_header_junction_is_rejected():
+def test_find_quote_ignores_whitespace_layout_and_reads_unknown_tokens():
+    text = "Email: abc@xyz.vn\n  hạn  nộp… ngày 20/11 ✓."
+    assert find_quote(text, "abc@ xyz.vn hạn nộp...") == [(7, text.index("…") + 1)]
+    date = text.index("20/11")
+    assert find_quote(text, "20/11 <unk>") == [(date, text.index("✓") + 1)]
+    assert find_quote(text, "không có") == []
+
+
+def test_windows_overlap_and_overlap_events_come_from_the_window_farther_from_an_edge():
     notice = make_notice()
-    window = header_windows(notice)[1]
+    windows = build_windows(notice, words, 26)
+    assert [(w.first, w.stop) for w in windows] == [(0, 2), (1, 3)]
+    owner = owners(windows)
+    assert owner[0] == windows[0] and owner[2] == windows[1]
+    # Sentence 1 is an edge of both windows; the tie keeps the earlier window.
+    assert owner[1] == windows[0]
+    output = "ACTION:nộp học phí@S2|TIME[START]:20/11@S2"
+    late = "ACTION:nộp học phí@S1|TIME[START]:20/11@S1"
     stats = ParseStats()
-    prediction = parse(f"{S} việc: 20/11. Sinh viên", notice, window, stats)
-    assert prediction.spans == set() and stats.cross_sentence_spans == 1
+    events = parse(output, notice, windows[0], stats) + parse(late, notice, windows[1], stats)
+    annotation = resolve_document(notice, windows, events, stats)
+    assert stats.events_outside_owner == 1 and len(annotation.events) == 1
+
+
+def test_oversized_sentence_forms_its_own_window():
+    windows = build_windows(make_notice(), words, 3)
+    assert [(w.first, w.stop) for w in windows] == [(0, 1), (1, 2), (2, 3)]
+
+
+def test_duplicate_events_merge_and_conflicting_roles_keep_the_first():
+    notice = make_notice()
+    output = (
+        "ACTION:đăng ký học phần@S1|TIME[DEADLINE]:20/11@S1\n"
+        "ACTION:đăng ký học phần@S1|TIME[START]:20/11@S1|AUDIENCE:Sinh viên K24@S1"
+    )
+    prediction, stats = resolve(output, notice)
+    assert stats.merged_duplicate_events == 1 and stats.conflicting_arguments == 1
+    roles = {link[2] for link in prediction.links}
+    assert roles == {"DEADLINE", "AUDIENCE"}
+
+
+def test_event_failing_validation_is_dropped_and_counted():
+    notice = make_notice()
+    bad = ResolvedField("ACTION", None, 0, 4)  # Not a whole quote but valid offsets.
+    window = whole(notice)
+    good = parse("ACTION:nộp học phí@S2", notice, window, ParseStats())[0]
+    # An ACTION reused as another event's argument breaks the proposal contract.
+    broken = ResolvedEvent(window, 0, bad, (ResolvedField("ACTION", None, 0, 4),))
+    stats = ParseStats()
+    annotation = resolve_document(notice, [window], [good, broken], stats)
+    assert stats.invalid_events == 1 and len(annotation.events) == 1
+
+
+def test_empty_output_counts_an_empty_window():
+    notice = make_notice()
+    prediction, stats = resolve("</s>", notice)
+    assert prediction.spans == set() and stats.empty_windows == 1
+
+
+def test_scorer_row_lists_spans_twice_and_sorted_links():
+    notice = make_notice()
+    row = scorer_row(notice.doc_id, gold_keys(make_annotation(notice)))
+    assert row["spans"] == row["stage_one_spans"] and row["spans"] == sorted(row["spans"])
+    assert all(link[0][2] == "ACTION" for link in row["links"])
