@@ -5,7 +5,7 @@ from email.message import EmailMessage
 import pytest
 from smartnotice.parsers.email import parse_email
 from smartnotice.parsers.html import parse_html
-from smartnotice.preprocessing.dates import normalize_date
+from smartnotice.preprocessing.dates import normalize_date, normalize_time_evidence
 from smartnotice.preprocessing.text import normalize_and_redact, segment_sentences
 
 
@@ -78,6 +78,24 @@ def test_nfc_redaction_precedes_exact_sentence_offsets():
 )
 def test_numeric_date_normalization(value, reference, expected, inferred):
     assert normalize_date(value, reference) == (expected, inferred)
+
+
+@pytest.mark.parametrize(
+    ("value", "reference", "expected"),
+    [
+        ("Trước ngày 25/11/2026", None, (date(2026, 11, 25), False)),
+        ("đến hết ngày 25.11", date(2026, 11, 1), (date(2026, 11, 25), True)),
+        ("hạn chót: 25-11", None, (None, False)),
+        ("từ 25/11/2026 đến 30/11/2026", None, (None, False)),
+        ("trước 15 phút", date(2026, 11, 1), (None, False)),
+        ("01 - 13/03/2025", None, (None, False)),
+        ("đến 31/02/2026", None, (None, False)),
+    ],
+)
+def test_time_evidence_normalization_accepts_cues_and_rejects_ambiguous_dates(
+    value, reference, expected
+):
+    assert normalize_time_evidence(value, reference) == expected
 
 
 def test_segmentation_keeps_titles_and_list_markers_with_their_text():

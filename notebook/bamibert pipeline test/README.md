@@ -13,6 +13,8 @@ Mỗi notebook nạp bản phát hành `split_65_15_20_v3_3_2026-11-15` đã chu
 | [07 Cụm theo luật và bộ nối](07-span-rules-linkers.ipynb) | Chấm sáu cấu hình trên validation, huấn luyện đầu nối BamiBERT và so sánh cấu hình đã chốt với nối gần nhất trên test |
 | [08 BamiBERT theo công việc](08-action-conditioned-kaggle.ipynb) | Huấn luyện hai giai đoạn trên GPU, suy luận từ văn bản test và chấm cục bộ |
 
+[Bộ trọng số và cách chạy notebook 08](08-bamibert-theo-cong-viec.md)
+
 ## Chạy lại
 
 1. Chỉ định thư mục bản Drive v3.3 đã tải bằng `SMARTNOTICE_SPLIT_ROOT`. Thư mục có `record.json`, `checksums.json`, `assignments.jsonl`, văn bản và chú giải train/validation, văn bản test và `reference_only_do_not_train_on_test/annotations.jsonl`. Mã nạp kiểm tra hash, phân bổ nhóm, schema và vị trí cụm. Các notebook mở chú giải test ở bước chấm.

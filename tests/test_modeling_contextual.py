@@ -1,5 +1,8 @@
+from datetime import date
+
 import pytest
 from smartnotice.modeling.data import Document, labeled_links
+from smartnotice.preprocessing.dates import normalize_time_evidence
 from smartnotice.schemas import Annotation, Argument, Event, Sentence, Span
 
 pytest.importorskip("torch")
@@ -10,6 +13,31 @@ from smartnotice.modeling.contextual import (
     TemplateExtractor,
 )
 from smartnotice.modeling.extraction import decode_notice
+from smartnotice.modeling.metrics import date_map, date_scores
+
+
+def test_normalizing_time_evidence_keeps_exact_link_offsets(notices):
+    text = "Nộp đơn trước ngày 25/11/2026."
+    sentence = Sentence(sentence_id="s1", start=0, end=len(text), text=text)
+    notice = notices[0].model_copy(update={"text": text, "sentences": [sentence]})
+    action = (0, len("Nộp đơn"), "ACTION")
+    full_time = (text.index("trước"), len(text) - 1, "TIME")
+    bare_time = (text.index("25/"), len(text) - 1, "TIME")
+    scored = decode_notice(
+        notice,
+        {action, full_time},
+        {(action, full_time, "DEADLINE")},
+        "fixture",
+        time_normalizer=normalize_time_evidence,
+    )
+    strict = decode_notice(notice, {action, full_time}, {(action, full_time, "DEADLINE")}, "strict")
+    reference = decode_notice(
+        notice, {action, bare_time}, {(action, bare_time, "DEADLINE")}, "reference"
+    )
+    assert labeled_links(scored) == labeled_links(strict)
+    assert scored.events[0].arguments[0].normalized_date == date(2026, 11, 25)
+    assert strict.events[0].arguments[0].normalized_date is None
+    assert date_scores(date_map(reference), date_map(scored))["explicit"]["correct_dates"] == 0
 
 
 def test_context_pipeline_recovers_evidence_from_a_notice_without_annotations(notices):

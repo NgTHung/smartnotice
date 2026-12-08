@@ -2,6 +2,8 @@
 
 import random
 from collections import defaultdict
+from collections.abc import Callable
+from datetime import date
 from itertools import product
 
 import torch
@@ -262,9 +264,14 @@ def decode(doc: TokenDocument, spans: set[SpanKey], links: set[LinkKey]) -> Anno
 
 
 def decode_notice(
-    notice: Notice, spans: set[SpanKey], links: set[LinkKey], annotator_id: str
+    notice: Notice,
+    spans: set[SpanKey],
+    links: set[LinkKey],
+    annotator_id: str,
+    *,
+    time_normalizer: Callable[[str, date | None], tuple[date | None, bool]] | None = None,
 ) -> Annotation:
-    """Build events on supplied notice offsets and validate their source evidence."""
+    """Build events on source offsets with an optional TIME value normalizer."""
     actions = {s for s in spans if s[2] == "ACTION"}
     used = actions | {b for _, b, _ in links}
     ids = {key: f"s{i}" for i, key in enumerate(sorted(used))}
@@ -280,7 +287,9 @@ def decode_notice(
             if key[2] == "TIME":
                 value = notice.text[key[0] : key[1]]
                 normalized, inferred = (None, False)
-                if "/" in value or value.count("-") == 2:
+                if time_normalizer is not None:
+                    normalized, inferred = time_normalizer(value, notice.reference_date)
+                elif "/" in value or value.count("-") == 2:
                     normalized, inferred = normalize_date(value, notice.reference_date)
                 arguments.append(
                     Argument(

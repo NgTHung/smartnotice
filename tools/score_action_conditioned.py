@@ -10,9 +10,10 @@ from smartnotice.modeling.data import labeled_links, load_development, sha256, s
 from smartnotice.modeling.experiment import write_summary
 from smartnotice.modeling.extraction import decode_notice
 from smartnotice.modeling.metrics import prf, span_scores
+from smartnotice.preprocessing.dates import normalize_time_evidence
 
 
-def _score(docs, raw):
+def _score(docs, raw, *, time_normalizer=None):
     rows = {r["doc_id"]: r for r in raw}
     if len(rows) != len(raw) or rows.keys() != {d.notice.doc_id for d in docs}:
         raise ValueError("Prediction IDs differ from frozen split")
@@ -51,7 +52,12 @@ def _score(docs, raw):
             ):
                 cross_sentence[0] += (a, b, role) in links
                 cross_sentence[1] += 1
-        outputs[notice.doc_id] = spans, decode_notice(notice, spans, links, "action-conditioned")
+        outputs[notice.doc_id] = (
+            spans,
+            decode_notice(
+                notice, spans, links, "action-conditioned", time_normalizer=time_normalizer
+            ),
+        )
     predicted_types, expected_types = defaultdict(set), defaultdict(set)
     for ident, (spans, _) in outputs.items():
         for a, b, label in spans:
@@ -81,6 +87,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split", type=Path, required=True)
     parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--compare-date-normalization", action="store_true")
     args = parser.parse_args()
     metadata = json.loads((args.run / "run.json").read_text(encoding="utf8"))
     development, provenance = load_development(args.split)
@@ -89,8 +96,17 @@ def main() -> None:
     report = {"kaggle_run_sha256": sha256(args.run / "run.json")}
     for part, docs in (("validation", development["validation"]), ("test", _test_docs(args.split))):
         path = args.run / f"{part}-predictions.json"
-        report[part] = _score(docs, json.loads(path.read_text(encoding="utf8")))
+        rows = json.loads(path.read_text(encoding="utf8"))
+        report[part] = _score(docs, rows)
         report[part]["predictions_sha256"] = sha256(path)
+        if args.compare_date_normalization:
+            cue_aware = _score(docs, rows, time_normalizer=normalize_time_evidence)
+            if any(cue_aware[key] != report[part][key] for key in ("link", "span")):
+                raise RuntimeError("Date normalization changed the exact span or relation scores")
+            report[part]["cue_aware_normalization"] = {
+                "dates": cue_aware["dates"],
+                "event": cue_aware["event"],
+            }
     write_summary(args.run / "local_scores.json", report)
     for part in ("validation", "test"):
         print(part, report[part]["link"]["micro"], report[part]["event"])
