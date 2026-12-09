@@ -1,0 +1,382 @@
+{
+  "epochs_each": 4,
+  "seed": 42,
+  "batch": 8,
+  "torch": "2.12.1+cu132",
+  "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+  "documents": {
+    "train": 403,
+    "validation": 93
+  },
+  "train_sources": {
+    "email": 281,
+    "web": 122
+  },
+  "provenance": {
+    "hashes": {
+      "record.json": "5acc26f107d823ab51397f63c411c5557142938bf2df8c398b51f84140ff0188",
+      "assignments.jsonl": "81ffaddf337269cb74897ec7512432ee3209331f17fe54d5e78d7be7b7376fac",
+      "train/notices.jsonl": "b8ecae24944e97f6f9cdaecc0c2774392b93f3eb93c62651ae8fad53a622994d",
+      "train/annotations.jsonl": "209eb56a8ee49a4d2caefb47723bfb03546d03b9fe769a5e691fc28e4aeb0717",
+      "validation/notices.jsonl": "4fea800cbd6be2b2326807912de0dcd0d2c2b2da25a4ae786f93d857105ce62a",
+      "validation/annotations.jsonl": "7232cf78b55aa97e1baef02f569d0ac66ce2a56a80caaa14db6651cd2bf678e8"
+    },
+    "split_counts": {
+      "train": 403,
+      "test": 126,
+      "validation": 93,
+      "domain_test": 62
+    },
+    "annotation_origin": "local_assistant_curated_rule_draft (534 inherited, v3.2 audience rules) + assistant_draft gpt-6.1-sol (150 new web)",
+    "gold_ready": false,
+    "manual_group_review_completed": false
+  },
+  "runner_sha256": "a854194a0dc45dc3322d3f235d8711343580c6306f73429903e1754dca42ffc9",
+  "tokenizer_sha256": "183448efae14b63980e4000b292eee87a60459e2fd8190d5969691512cdb5fe6",
+  "stages": {
+    "span": [
+      {
+        "epoch": 1,
+        "cutoffs_from_validation": {
+          "ACTION": 0.45,
+          "TIME": 0.55,
+          "AUDIENCE": 0.45,
+          "CONDITION": 0.55,
+          "CHANNEL": 0.55,
+          "DOCUMENT": 0.55
+        },
+        "train": {
+          "metric": {
+            "matched": 2408,
+            "predicted": 6487,
+            "expected": 4664,
+            "f1": 0.43188951663527936
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 0.0001043575727672707,
+            "examples": 1529,
+            "candidate_labels": 26480310,
+            "positive_candidate_labels": 5604
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 477,
+            "predicted": 1429,
+            "expected": 1078,
+            "f1": 0.3805345033905066
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 0.00014091157080900962,
+            "examples": 364,
+            "candidate_labels": 5953224,
+            "positive_candidate_labels": 1316
+          }
+        }
+      },
+      {
+        "epoch": 2,
+        "cutoffs_from_validation": {
+          "ACTION": 0.55,
+          "TIME": 0.55,
+          "AUDIENCE": 0.55,
+          "CONDITION": 0.45,
+          "CHANNEL": 0.55,
+          "DOCUMENT": 0.45
+        },
+        "train": {
+          "metric": {
+            "matched": 3035,
+            "predicted": 6561,
+            "expected": 4664,
+            "f1": 0.5407572383073497
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 7.735937225085204e-05,
+            "examples": 1529,
+            "candidate_labels": 26480310,
+            "positive_candidate_labels": 5604
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 509,
+            "predicted": 1414,
+            "expected": 1078,
+            "f1": 0.4085072231139647
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 0.0001303988236435436,
+            "examples": 364,
+            "candidate_labels": 5953224,
+            "positive_candidate_labels": 1316
+          }
+        }
+      },
+      {
+        "epoch": 3,
+        "cutoffs_from_validation": {
+          "ACTION": 0.55,
+          "TIME": 0.45,
+          "AUDIENCE": 0.55,
+          "CONDITION": 0.55,
+          "CHANNEL": 0.55,
+          "DOCUMENT": 0.55
+        },
+        "train": {
+          "metric": {
+            "matched": 3482,
+            "predicted": 6899,
+            "expected": 4664,
+            "f1": 0.6022658479633313
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 5.5715174927317095e-05,
+            "examples": 1529,
+            "candidate_labels": 26480310,
+            "positive_candidate_labels": 5604
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 545,
+            "predicted": 1385,
+            "expected": 1078,
+            "f1": 0.44254973609419407
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 0.00012858372316923295,
+            "examples": 364,
+            "candidate_labels": 5953224,
+            "positive_candidate_labels": 1316
+          }
+        }
+      },
+      {
+        "epoch": 4,
+        "cutoffs_from_validation": {
+          "ACTION": 0.55,
+          "TIME": 0.55,
+          "AUDIENCE": 0.55,
+          "CONDITION": 0.55,
+          "CHANNEL": 0.55,
+          "DOCUMENT": 0.65
+        },
+        "train": {
+          "metric": {
+            "matched": 3489,
+            "predicted": 6269,
+            "expected": 4664,
+            "f1": 0.6382511661940913
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 4.9579469961853586e-05,
+            "examples": 1529,
+            "candidate_labels": 26480310,
+            "positive_candidate_labels": 5604
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 522,
+            "predicted": 1233,
+            "expected": 1078,
+            "f1": 0.4517524881003894
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 0.00012797791301100633,
+            "examples": 364,
+            "candidate_labels": 5953224,
+            "positive_candidate_labels": 1316
+          }
+        }
+      }
+    ],
+    "role": [
+      {
+        "epoch": 1,
+        "cutoffs_from_validation": {
+          "START": 0.35,
+          "DEADLINE": 0.45,
+          "EVENT_TIME": 0.45,
+          "AUDIENCE": 0.65,
+          "CONDITION": 0.55,
+          "CHANNEL": 0.45,
+          "DOCUMENT": 0.45
+        },
+        "train": {
+          "metric": {
+            "matched": 1879,
+            "predicted": 10167,
+            "expected": 3847,
+            "f1": 0.2681604110175539
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 1.3904301126630561e-05,
+            "examples": 7566,
+            "candidate_labels": 158533641,
+            "positive_candidate_labels": 4574
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 242,
+            "predicted": 1736,
+            "expected": 873,
+            "f1": 0.18551169030279802
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 2.682629121999459e-05,
+            "examples": 1626,
+            "candidate_labels": 32365711,
+            "positive_candidate_labels": 1067
+          }
+        }
+      },
+      {
+        "epoch": 2,
+        "cutoffs_from_validation": {
+          "START": 0.65,
+          "DEADLINE": 0.75,
+          "EVENT_TIME": 0.65,
+          "AUDIENCE": 0.75,
+          "CONDITION": 0.65,
+          "CHANNEL": 0.65,
+          "DOCUMENT": 0.55
+        },
+        "train": {
+          "metric": {
+            "matched": 2022,
+            "predicted": 7693,
+            "expected": 3847,
+            "f1": 0.3504332755632582
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 1.3294297537118323e-05,
+            "examples": 7566,
+            "candidate_labels": 158533641,
+            "positive_candidate_labels": 4574
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 234,
+            "predicted": 1243,
+            "expected": 873,
+            "f1": 0.22117202268431002
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 2.8989897982750106e-05,
+            "examples": 1626,
+            "candidate_labels": 32365711,
+            "positive_candidate_labels": 1067
+          }
+        }
+      },
+      {
+        "epoch": 3,
+        "cutoffs_from_validation": {
+          "START": 0.55,
+          "DEADLINE": 0.55,
+          "EVENT_TIME": 0.75,
+          "AUDIENCE": 0.55,
+          "CONDITION": 0.55,
+          "CHANNEL": 0.55,
+          "DOCUMENT": 0.45
+        },
+        "train": {
+          "metric": {
+            "matched": 2251,
+            "predicted": 7286,
+            "expected": 3847,
+            "f1": 0.40438336477140036
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 6.347878732525436e-06,
+            "examples": 7566,
+            "candidate_labels": 158533641,
+            "positive_candidate_labels": 4574
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 242,
+            "predicted": 1124,
+            "expected": 873,
+            "f1": 0.24236354531797696
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 3.084825984746639e-05,
+            "examples": 1626,
+            "candidate_labels": 32365711,
+            "positive_candidate_labels": 1067
+          }
+        }
+      },
+      {
+        "epoch": 4,
+        "cutoffs_from_validation": {
+          "START": 0.55,
+          "DEADLINE": 0.65,
+          "EVENT_TIME": 0.65,
+          "AUDIENCE": 0.75,
+          "CONDITION": 0.65,
+          "CHANNEL": 0.65,
+          "DOCUMENT": 0.55
+        },
+        "train": {
+          "metric": {
+            "matched": 2256,
+            "predicted": 6607,
+            "expected": 3847,
+            "f1": 0.4316051272240291
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 5.918720877095323e-06,
+            "examples": 7566,
+            "candidate_labels": 158533641,
+            "positive_candidate_labels": 4574
+          }
+        },
+        "validation": {
+          "metric": {
+            "matched": 231,
+            "predicted": 934,
+            "expected": 873,
+            "f1": 0.25567238516878804
+          },
+          "loss": {
+            "mean_loss_per_candidate_label": 3.1962203126275365e-05,
+            "examples": 1626,
+            "candidate_labels": 32365711,
+            "positive_candidate_labels": 1067
+          }
+        }
+      }
+    ]
+  },
+  "selected_cutoffs": {
+    "span": {
+      "ACTION": 0.55,
+      "TIME": 0.55,
+      "AUDIENCE": 0.55,
+      "CONDITION": 0.55,
+      "CHANNEL": 0.55,
+      "DOCUMENT": 0.65
+    },
+    "role": {
+      "START": 0.55,
+      "DEADLINE": 0.65,
+      "EVENT_TIME": 0.65,
+      "AUDIENCE": 0.75,
+      "CONDITION": 0.65,
+      "CHANNEL": 0.65,
+      "DOCUMENT": 0.55
+    }
+  },
+  "checkpoints_sha256": {
+    "span": "8944ad37e70d860830f7fc23ba84357f3a77822d16c3e0325648c7389b9980fd",
+    "role": "fb8c84ff2c9f72e4e78133d40a074d50fb593a0f50f5f3841f8a88c406bb5f05"
+  },
+  "seconds": 1055.9292779000025
+}

@@ -24,3 +24,9 @@ Trên cùng 62 thông báo web giữ riêng, bộ trọng số Kaggle đã chố
 | So sánh ghép cặp trên tập web | [Chênh lệch và khoảng tin cậy](followup-20261209/domain-comparison.json) |
 
 Các chỉ số dùng nhãn tham chiếu có máy hỗ trợ. Điểm trong `historical` của `released-metrics.json` lấy từ dự đoán Kaggle đã lưu. Điểm trong `replay` lấy từ lần chạy lại cùng bộ trọng số. Mất mát pha tìm đối số dùng hành động tham chiếu làm đầu vào. Số đo chất lượng trong thư mục được công bố ở mức tổng hợp.
+
+## Đường học và phép kiểm thử ngày 10/12/2026
+
+Lượt theo dõi dùng 403 thông báo huấn luyện và 93 thông báo xác thực, seed 42, bốn epoch mỗi pha. Sau mỗi epoch, nhóm đo cả mất mát và F1 trên toàn bộ từng tập. Mất mát pha tìm đối số dùng hành động tham chiếu. F1 liên kết cùng pha dùng hành động do pha đầu dự đoán và được tính trước bước xử lý xung đột vai trò. [Log theo epoch](followup-20261210/learning-curves.json)
+
+Hai bộ trọng số được chọn trên tập xác thực, rồi dùng để chấm 126 thông báo kiểm thử thường. F1 đoạn là 46,00%, F1 liên kết là 21,58% và F1 sự kiện đầy đủ là 3,15%. Tệp kết quả ghi mã băm của chính hai checkpoint dùng cho lượt vẽ đường học. [Kết quả kiểm thử](followup-20261210/ordinary-test-metrics.json)
