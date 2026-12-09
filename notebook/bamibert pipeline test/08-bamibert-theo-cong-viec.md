@@ -11,6 +11,7 @@ Notebook 08 tìm các đoạn bằng chứng và gắn đối số vào từng h
 | [Mã huấn luyện và suy luận](../../tools/run_action_conditioned.py) | Mô hình hai pha, tập cửa sổ, tối ưu hóa, chọn trọng số và ngưỡng trên tập xác thực. Sau khi chốt, xuất dự đoán trên tập kiểm thử. |
 | [Mã chấm](../../tools/score_action_conditioned.py) | Đối chiếu dự đoán với nhãn tham chiếu theo biên ký tự, nhãn, vai trò và ngày. |
 | [Kết quả tổng hợp](results/08-cue-aware-scores.json) | Số đếm, precision, recall, F1 và mã băm của dự đoán gốc. |
+| [Nhật ký huấn luyện và kiểm thử](results/08-bamibert-run-logs/README.md) | Log Kaggle, cấu hình, mất mát theo lượt, điểm kiểm thử và kết quả đối chứng trên web giữ riêng. |
 
 Tải [bộ trọng số đã huấn luyện của notebook 08](https://drive.google.com/open?id=1dGGJ95hHHRs_GuirqWL9XytrpCj4sfZD) từ Google Drive. Gói ZIP gồm hai checkpoint, ngưỡng trong run.json, cấu hình bộ mã hóa, tokenizer và mã băm trong MANIFEST.json. Mã SHA-256 của gói là ddc40f4b239b3289bcb434621583953c0f6c5502080d01897608b2210092c05a.
 

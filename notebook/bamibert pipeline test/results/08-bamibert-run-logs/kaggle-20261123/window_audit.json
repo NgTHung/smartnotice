@@ -1,0 +1,26 @@
+{
+  "train": {
+    "span": {
+      "windows_or_query_windows": 1529,
+      "reachable_unique": 4374,
+      "reference": 4664
+    },
+    "role": {
+      "windows_or_query_windows": 4645,
+      "reachable_unique": 3629,
+      "reference": 3847
+    }
+  },
+  "validation": {
+    "span": {
+      "windows_or_query_windows": 364,
+      "reachable_unique": 1037,
+      "reference": 1078
+    },
+    "role": {
+      "windows_or_query_windows": 1626,
+      "reachable_unique": 855,
+      "reference": 873
+    }
+  }
+}

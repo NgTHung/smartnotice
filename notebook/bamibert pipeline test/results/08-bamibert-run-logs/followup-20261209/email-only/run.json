@@ -1,0 +1,31 @@
+{
+  "span_cuts": {
+    "ACTION": 0.55,
+    "TIME": 0.55,
+    "AUDIENCE": 0.55,
+    "CONDITION": 0.45,
+    "CHANNEL": 0.55,
+    "DOCUMENT": 0.55
+  },
+  "role_cuts": {
+    "START": 0.65,
+    "DEADLINE": 0.65,
+    "EVENT_TIME": 0.65,
+    "AUDIENCE": 0.55,
+    "CONDITION": 0.25,
+    "CHANNEL": 0.65,
+    "DOCUMENT": 0.55
+  },
+  "training_documents": 281,
+  "training_sources": {
+    "email": 281
+  },
+  "validation_documents": 93,
+  "seed": 42,
+  "batch": 8,
+  "epochs_each": 4,
+  "train_loss_probe_documents": 64,
+  "validation_loss_probe_documents": 40,
+  "torch": "2.12.1+cu132",
+  "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU"
+}

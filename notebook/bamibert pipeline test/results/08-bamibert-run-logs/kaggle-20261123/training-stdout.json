@@ -1,0 +1,47 @@
+[
+  {
+    "stream_name": "stdout",
+    "time": 54.02016032,
+    "data": "GPU: Tesla T4\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 182.56497935,
+    "data": "span 1 {'matched': 482, 'predicted': 1541, 'expected': 1078, 'f1': 0.36807941962581137}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 206.565629555,
+    "data": "span 2 {'matched': 493, 'predicted': 1377, 'expected': 1078, 'f1': 0.4016293279022403}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 231.329189739,
+    "data": "span 3 {'matched': 455, 'predicted': 1004, 'expected': 1078, 'f1': 0.43707973102785785}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 256.927134397,
+    "data": "span 4 {'matched': 526, 'predicted': 1303, 'expected': 1078, 'f1': 0.44183116337673245}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 342.320288866,
+    "data": "role 1 {'matched': 182, 'predicted': 1029, 'expected': 873, 'f1': 0.19137749737118823}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 423.74272669,
+    "data": "role 2 {'matched': 202, 'predicted': 1062, 'expected': 873, 'f1': 0.20878552971576228}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 505.106438913,
+    "data": "role 3 {'matched': 225, 'predicted': 999, 'expected': 873, 'f1': 0.2403846153846154}\n"
+  },
+  {
+    "stream_name": "stdout",
+    "time": 586.333147762,
+    "data": "role 4 {'matched': 221, 'predicted': 886, 'expected': 873, 'f1': 0.25127913587265494}\n"
+  }
+]
