@@ -100,3 +100,18 @@ Generated pairs retain `doc_id`, event/profile IDs, original evidence text, prof
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.
 
 Any group containing a reserved web notice is removed from the ordinary pool. Its web documents receive `domain_test`; related email receives `excluded`. The `split` command writes `doc_id`, `group_id`, `split`, `text_sha256`, `seed` and `similarity`. The hash binds each assignment to the exact UTF-8 prepared text. Candidate training and the development audit reject a missing or mismatched text hash. Rows with the same `text_sha256` must share one frozen group, including inside train, so duplicates cannot cross grouped folds. This check uses assignment metadata. When regenerating legacy assignments, use the original notices and grouping settings and verify that split membership agrees with the frozen record. Candidate readers also accept imported snapshots that omit grouping settings. Persist assignments and review group merges before training. Synthetic flags travel with every notice and derived pair.
+
+### Optional BamiBERT web imports
+
+Set SMARTNOTICE_HF_TOKEN on the backend to a read token scoped to the private
+phattruong344/SmartNotice Space. Restart the server or recreate the Compose service.
+Keep the tracker on localhost. Session creation is open and does not enforce a GPU quota.
+Never place the token in browser code or commit it.
+
+In Add notice, select Use BamiBERT and enter authorized synthetic or reviewed web text.
+POST /v1/notices accepts the boolean use_bamibert on web inputs only (default false).
+Only prepared text (up to 12,000 characters) and publication date go to the Space.
+Email and demo feeds stay local. The backend checks offsets against prepared text.
+A missing token or unavailable Space returns 503. Existing tracker rules reject empty
+event lists and ambiguous deadlines. The extractor field identifies bamibert-space.
+The eligibility decision remains separate. The Space currently returns no confidence scores.

@@ -16,6 +16,7 @@ from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 
+from .bamibert import SpaceError
 from .contracts import (
     Answer,
     Board,
@@ -99,6 +100,12 @@ def create_app(*, extract: Extractor = extract_demo, predict: Predictor = demo_d
         if isinstance(exc, Conflict):
             return JSONResponse({"detail": str(exc)}, 409)
         return JSONResponse({"detail": "Invalid input or unsupported notice format"}, 422)
+
+    @app.exception_handler(SpaceError)
+    async def space_unavailable(request, exc):
+        return JSONResponse(
+            {"detail": "BamiBERT unavailable. Check server configuration or retry."}, 503
+        )
 
     @app.exception_handler(UnknownEvent)
     async def missing(request, exc):

@@ -206,13 +206,21 @@ $('#import').onclick = () => {
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
+  const remote = Object.assign(el('input',''), {type:'checkbox'});
+  const published = Object.assign(el('input',''), {type:'date'});
+  const demoText = text.value;
+  const example = 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.';
+  remote.onchange = () => {
+    if (text.value === (remote.checked ? demoText : example)) text.value = remote.checked ? example : demoText;
+    text.maxLength = remote.checked ? 12000 : 16000;
+  };
   dialog('Add notice',el('p','muted','Use synthetic web text. Keep the stream and action identical to revise a task.'),
     form(() => run(async () => {
-      const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
+      const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value,use_bamibert:remote.checked,reference_date:published.value || null});
       filter = 'All';
       selected = next.changes.at(-1)?.event_id;
       return next;
-    }), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
+    }), el('label','','Stream ID',stream),el('label','',remote,' Use BamiBERT (send prepared text and date to Hugging Face)'), el('label','','Publication date (optional)',published), el('label','','Notice text (demo uses | between fields)',text),
       el('button','primary','Import notice')));
 };
 

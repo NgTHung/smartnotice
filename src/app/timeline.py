@@ -6,6 +6,7 @@ from hashlib import sha256
 
 from smartnotice.labeling.validation import validate_annotation
 
+from .bamibert import extract_bamibert
 from .contracts import (
     Answer,
     Board,
@@ -97,12 +98,13 @@ class Timeline:
         if not synthetic and data.stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
         notice = prepare_input(data, synthetic=synthetic)
-        key = (data.stream, data.kind, notice.raw_sha256, notice.reference_date)
+        remote = data.kind == "web" and data.use_bamibert
+        key = (data.stream, data.kind, notice.raw_sha256, notice.reference_date, remote)
         if key in self.seen:
             return
         if len(self.seen) >= 300:
             raise Conflict("Snapshot limit reached. Start a new session.")
-        annotation = self.extract(notice)
+        annotation = extract_bamibert(notice) if remote else self.extract(notice)
         validate_annotation(annotation, notice)
         spans = {s.span_id: s for s in annotation.spans}
         sentences = {s.sentence_id: s.text for s in notice.sentences}

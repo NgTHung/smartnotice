@@ -30,6 +30,7 @@ class WebInput(Record):
     """Submit extracted page text and an optional verified publication date."""
 
     kind: Literal["web"]
+    use_bamibert: bool = Field(default=False, strict=True)
     stream: Stream
     text: str = Field(min_length=1, max_length=16000)
     reference_date: date | None = None

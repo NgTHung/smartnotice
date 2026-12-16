@@ -198,3 +198,63 @@ def test_openapi_matches_export_and_static_assets(client):
     assert client.get("/openapi.json").json() == json.loads(contract.read_text(encoding="utf-8"))
     assert "SmartNotice" in client.get("/").text
     assert client.get("/app.js").status_code == 200
+
+
+def test_space_opt_in(client, monkeypatch):
+    import httpx
+    from smartnotice.app import bamibert
+
+    text = "Nộp hồ sơ ngày 25/12."
+    start = text.index("25")
+    event = {
+        "action": {"text": "Nộp hồ sơ", "start": 0, "end": 9, "label": "ACTION"},
+        "arguments": [
+            {
+                "text": "25/12",
+                "start": start,
+                "end": start + 5,
+                "label": "TIME",
+                "role": "DEADLINE",
+                "date": "2026-12-25",
+                "inferred_year": True,
+            }
+        ],
+    }
+    calls = []
+
+    def serve(request):
+        calls.append(request.method)
+        assert request.headers["Authorization"] == "Bearer fake"
+        if request.method == "POST":
+            assert json.loads(request.content) == {"data": [text, "2026-12-01"]}
+            return httpx.Response(200, json={"event_id": "abc"})
+        return httpx.Response(
+            200,
+            text="event: heartbeat\n\nevent: complete\ndata: "
+            + json.dumps([{"events": [event]}])
+            + "\n\n",
+        )
+
+    data = dict(
+        kind="web", stream="test", text=text, reference_date="2026-12-01", use_bamibert=True
+    )
+    monkeypatch.delenv("SMARTNOTICE_HF_TOKEN", raising=False)
+    assert client.post("/v1/notices", json=data).status_code == 503
+    constructor = httpx.Client
+    monkeypatch.setattr(
+        bamibert.httpx,
+        "Client",
+        lambda **kw: constructor(transport=httpx.MockTransport(serve), **kw),
+    )
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    assert client.post("/v1/notices", json=dict(data, use_bamibert=False)).status_code == 422
+    assert not calls
+    for _ in range(2):
+        response = client.post("/v1/notices", json=data)
+        task = response.json()["events"][0]
+        assert task["due"] == "2026-12-25" and task["inferred"]
+        assert task["extractor"] == "bamibert-space"
+    assert calls == ["POST", "GET"]
+    event["action"]["end"] = 2
+    assert client.post("/v1/notices", json=dict(data, stream="other")).status_code == 503
+    assert len(client.get("/v1/timeline").json()["events"]) == 1
