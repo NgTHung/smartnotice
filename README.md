@@ -16,6 +16,16 @@ uv run python tools/run_notebooks.py
 
 The demo reads synthetic Vietnamese notices from `data/raw/examples/`. Its corpus counts exercise the workflow; they do not measure model quality or real collection progress.
 
+## Run the student tracker
+
+Start the session-only dashboard and FastAPI service from the repository root.
+
+```powershell
+uv run uvicorn smartnotice.app.api:app --no-access-log
+```
+
+Open [the timeline](http://127.0.0.1:8000/) and enter `2025` for the admission year. Select `Web +1` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, local watchers, model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
+
 Open the three notebooks with:
 
 ```powershell

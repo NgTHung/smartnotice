@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmartNotice · My timeline</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header><nav>
+    <div class="brand">
+      <svg viewBox="0 0 36 36" width="35" height="35" aria-hidden="true">
+        <rect width="36" height="36" rx="11" fill="#086556"/>
+        <path d="M10 11h16M10 17h10M10 23h5m4 0 3 3 6-8" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>SmartNotice
+    </div>
+    <div class="actions">
+      <button id="profile">Profile</button>
+      <button id="import" class="primary">＋ Add notice</button>
+      <button id="session" aria-label="Session tools" title="Session tools">•••</button>
+    </div>
+  </nav></header>
+  <main>
+    <div class="intro">
+      <div><div class="eyebrow" id="mode">Student workspace</div>
+        <h1>My timeline</h1><div id="counts" class="muted" aria-live="polite"></div>
+      </div>
+      <section class="feeds" aria-label="Feed controls">
+        <div class="eyebrow" id="feed-label">Demo feeds</div>
+        <div class="actions" id="feeds"></div>
+      </section>
+    </div>
+    <div class="columns">
+      <section>
+        <div id="tabs" class="actions" aria-label="Filter tasks"></div>
+        <div id="timeline"></div>
+      </section>
+      <aside id="detail" tabindex="-1" aria-label="Selected task"></aside>
+    </div>
+    <footer>Session-only workspace <span>·</span> <a href="/docs" target="_blank" rel="noopener">API docs ↗</a></footer>
+  </main>
+  <dialog id="modal">
+    <button class="close" aria-label="Close">×</button>
+    <div id="dialog-body"></div>
+    <p class="error" role="alert"></p>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

@@ -1,0 +1,11 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!.python-version
+!src/
+src/**
+!src/**/*.py
+!src/app/static/*.html
+!src/app/static/*.css
+!src/app/static/*.js

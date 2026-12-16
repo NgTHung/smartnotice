@@ -4,6 +4,8 @@ Annotations need stable evidence so every extracted task can be checked against 
 
 The Pydantic models in [`src/schemas.py`](../src/schemas.py) define accepted fields. JSON Lines files use UTF-8, one object per line. Unknown schema fields fail validation.
 
+The [tracker API](tracker.md) uses these preparation and evidence rules for transient predictions. Its [OpenAPI contract](openapi.json) defines session objects separately from corpus annotations.
+
 ## Trace a document
 
 The raw manifest records a relative `path`, `source_type` (`email` or `web`), `source_ref`, collection time, and optional `reference_date`, `selector`, `group_id`, `domain_holdout`, `synthetic`, and `pii_names`. Email entries require a nonblank `consent_ref`; `prepare()` stops the batch when one is missing because the manifest is the last consent boundary before text enters the corpus. Paths stay beneath the manifest directory. Name lists and consent references remain in private raw storage.

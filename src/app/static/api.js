@@ -1,0 +1,36 @@
+// The session secret stays in this tab's memory. No profile or source goes into a URL.
+let token;
+
+export async function request(path, method = 'GET', body) {
+  const headers = {};
+  if (token) headers.Authorization = 'Bearer ' + token;
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
+  if (response.status === 204) return;
+  const result = await response.json();
+  if (!response.ok) {
+    if (response.status === 401) token = null;
+    throw new Error(result.detail || 'Request failed');
+  }
+  return result;
+}
+
+export async function startSession(demo) {
+  if (token) await request('session', 'DELETE');
+  token = (await request('sessions', 'POST', {demo})).token;
+  return request('timeline');
+}
+
+export function connectWatcher() {
+  return navigator.clipboard.writeText(token);
+}
+
+window.addEventListener('pagehide', () => {
+  if (!token) return;
+  fetch('/v1/session', {
+    method: 'DELETE', headers: {Authorization: 'Bearer ' + token}, keepalive: true
+  }).catch(() => {}); // The server expires abandoned sessions independently.
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload();
+});
