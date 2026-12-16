@@ -6,9 +6,11 @@ readme = "README.md"
 requires-python = ">=3.12,<3.15"
 dependencies = [
   "beautifulsoup4>=4.13,<5",
+  "fastapi>=0.115,<1",
   "httpx>=0.28,<1",
   "pandas>=2.2,<4",
   "pydantic>=2.11,<3",
+  "uvicorn>=0.34,<1",
 ]
 
 [project.optional-dependencies]
@@ -27,8 +29,11 @@ requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["smartnotice", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling"]
+packages = ["smartnotice", "smartnotice.app", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling"]
 package-dir = {smartnotice = "src"}
+
+[tool.setuptools.package-data]
+"smartnotice.app" = ["static/*"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
