@@ -1,0 +1,244 @@
+"""Store service accounts and login tokens in a SQLite file separate from workspaces."""
+
+import hashlib
+import hmac
+import os
+import re
+import secrets
+import sqlite3
+import time
+import unicodedata
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
+from math import ceil
+from pathlib import Path
+from threading import Lock
+
+LOGIN_SECONDS = 12 * 3600
+DEFAULT_PATH = Path("data/tracker/accounts.sqlite3")
+USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
+MIN_PASSWORD, MAX_PASSWORD = 12, 128
+# The PBKDF2-HMAC-SHA256 work factor in the OWASP Password Storage Cheat Sheet.
+ITERATIONS = 600_000
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS accounts (
+        username TEXT PRIMARY KEY,
+        password TEXT NOT NULL,
+        created REAL NOT NULL,
+        disabled INTEGER NOT NULL DEFAULT 0
+    )""",
+    """CREATE TABLE IF NOT EXISTS logins (
+        token_hash TEXT PRIMARY KEY,
+        username TEXT NOT NULL,
+        expires REAL NOT NULL
+    )""",
+)
+
+
+def token_hash(token: str) -> str:
+    """Return the SHA-256 form under which a login token is stored."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def normalize_username(username: str) -> str:
+    """Remove outer spaces and case so one account has one spelling."""
+    return username.strip().lower()
+
+
+def login_required_from_env() -> bool:
+    """Read `SMARTNOTICE_REQUIRE_LOGIN`: 1 requires login; 0, empty or unset does not.
+
+    Other values raise ValueError, so a typing mistake cannot leave the service open.
+    """
+    value = os.environ.get("SMARTNOTICE_REQUIRE_LOGIN", "").strip()
+    if value not in {"", "0", "1"}:
+        raise ValueError("SMARTNOTICE_REQUIRE_LOGIN must be 0 or 1")
+    return value == "1"
+
+
+def _digest(password: str, salt: bytes, iterations: int) -> bytes:
+    # Vietnamese input methods emit composed or decomposed characters for one password.
+    data = unicodedata.normalize("NFKC", password).encode()
+    return hashlib.pbkdf2_hmac("sha256", data, salt, iterations)
+
+
+def _protect(password: str) -> str:
+    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        raise ValueError(f"Password must have {MIN_PASSWORD} to {MAX_PASSWORD} characters")
+    salt = secrets.token_bytes(16)
+    return f"pbkdf2_sha256${ITERATIONS}${salt.hex()}${_digest(password, salt, ITERATIONS).hex()}"
+
+
+def _matches(password: str, stored: str) -> bool:
+    _, iterations, salt, digest = stored.split("$")
+    actual = _digest(password, bytes.fromhex(salt), int(iterations))
+    return hmac.compare_digest(actual, bytes.fromhex(digest))
+
+
+class Accounts:
+    """Manage accounts and their login tokens.
+
+    The file holds usernames, salted PBKDF2 password hashes, creation times and SHA-256
+    hashes of login tokens. It holds no notice, profile or workspace key. A login
+    ends after `LOGIN_SECONDS`, on logout, or when its account gets a new password,
+    is disabled or is deleted. The service and the CLI can use one file at the same
+    time. The first added account creates the file.
+    """
+
+    def __init__(self, path: Path, *, clock: Callable[[], float] = time.time):
+        self.path = Path(path)
+        self.clock = clock
+
+    @classmethod
+    def from_env(cls) -> "Accounts":
+        """Use `SMARTNOTICE_ACCOUNTS` as the file path, or `data/tracker/` under the cwd."""
+        return cls(Path(os.environ.get("SMARTNOTICE_ACCOUNTS", DEFAULT_PATH)))
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        if not self.path.exists():
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.touch(mode=0o600)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for statement in SCHEMA:
+                db.execute(statement)
+            yield db
+
+    def add(self, username: str, password: str) -> None:
+        """Create an account; raise ValueError for an invalid or existing username."""
+        username = normalize_username(username)
+        if not USERNAME.fullmatch(username):
+            raise ValueError("Username must have 3 to 32 characters from a-z, 0-9, '.', '_', '-'")
+        stored = _protect(password)
+        with self._db() as db:
+            try:
+                db.execute(
+                    "INSERT INTO accounts (username, password, created) VALUES (?, ?, ?)",
+                    (username, stored, self.clock()),
+                )
+            except sqlite3.IntegrityError:
+                raise ValueError("Account already exists") from None
+
+    def _change(self, username: str, statement: str, *values: object) -> None:
+        """Apply a statement ending in `WHERE username = ?` and end the account's logins."""
+        username = normalize_username(username)
+        if not self.path.exists():
+            raise ValueError("Unknown account")
+        with self._db() as db:
+            if db.execute(statement, (*values, username)).rowcount != 1:
+                raise ValueError("Unknown account")
+            db.execute("DELETE FROM logins WHERE username = ?", (username,))
+
+    def set_password(self, username: str, password: str) -> None:
+        """Replace a password and end the account's logins."""
+        stored = _protect(password)
+        self._change(username, "UPDATE accounts SET password = ? WHERE username = ?", stored)
+
+    def set_disabled(self, username: str, disabled: bool) -> None:
+        """Refuse or allow new logins; either change ends existing ones."""
+        self._change(username, "UPDATE accounts SET disabled = ? WHERE username = ?", int(disabled))
+
+    def delete(self, username: str) -> None:
+        """Remove the account row and its logins."""
+        self._change(username, "DELETE FROM accounts WHERE username = ?")
+
+    def list(self) -> list[dict[str, str | bool]]:
+        """Return username, UTC creation time and disabled state, sorted by username."""
+        if not self.path.exists():
+            return []
+        with self._db() as db:
+            rows = db.execute("SELECT username, created, disabled FROM accounts ORDER BY username")
+            return [
+                {
+                    "username": username,
+                    "created": datetime.fromtimestamp(created, UTC).isoformat(timespec="seconds"),
+                    "disabled": bool(disabled),
+                }
+                for username, created, disabled in rows
+            ]
+
+    def login(self, username: str, password: str) -> str | None:
+        """Return a new login token, or None if the credentials do not allow a login."""
+        username = normalize_username(username)
+        row = None
+        if self.path.exists():
+            with self._db() as db:
+                row = db.execute(
+                    "SELECT password FROM accounts WHERE username = ?", (username,)
+                ).fetchone()
+        # Check a placeholder for an unknown username, so response time does not reveal
+        # which accounts exist.
+        stored = row[0] if row else f"pbkdf2_sha256${ITERATIONS}${'00' * 16}${'00' * 32}"
+        if not _matches(password, stored) or row is None:
+            return None
+        token, now = secrets.token_urlsafe(32), self.clock()
+        with self._db() as db:
+            db.execute("DELETE FROM logins WHERE expires <= ?", (now,))
+            # The CLI can reset or disable the account while the password is checked.
+            cursor = db.execute(
+                "INSERT INTO logins SELECT ?, username, ? FROM accounts"
+                " WHERE username = ? AND password = ? AND disabled = 0",
+                (token_hash(token), now + LOGIN_SECONDS, username, row[0]),
+            )
+            return token if cursor.rowcount == 1 else None
+
+    def active(self, login: str) -> bool:
+        """Report whether a token hash belongs to a login that has not ended."""
+        if not self.path.exists():
+            return False
+        with self._db() as db:
+            query = "SELECT 1 FROM logins WHERE token_hash = ? AND expires > ?"
+            return db.execute(query, (login, self.clock())).fetchone() is not None
+
+    def logout(self, login: str) -> None:
+        """End the login with this token hash."""
+        if self.path.exists():
+            with self._db() as db:
+                db.execute("DELETE FROM logins WHERE token_hash = ?", (login,))
+
+
+class LoginThrottle:
+    """Limit password checks per username within a fixed window, in memory.
+
+    Unknown usernames count as well, so a pause does not reveal an account. When
+    more than `capacity` usernames are tracked, the oldest window is dropped.
+    """
+
+    def __init__(
+        self,
+        *,
+        attempts: int = 10,
+        window: float = 900,
+        capacity: int = 10000,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.attempts = attempts
+        self.window = window
+        self.capacity = capacity
+        self.clock = clock
+        self._seen: dict[str, tuple[float, int]] = {}
+        self._guard = Lock()
+
+    def __len__(self) -> int:
+        return len(self._seen)
+
+    def wait(self, username: str) -> int:
+        """Count one attempt and return 0, or return the seconds until the next is allowed."""
+        now = self.clock()
+        with self._guard:
+            started, count = self._seen.get(username, (now, 0))
+            if now - started >= self.window:
+                del self._seen[username]
+                started, count = now, 0
+            if count >= self.attempts:
+                return ceil(started + self.window - now)
+            self._seen[username] = (started, count + 1)
+            if len(self._seen) > self.capacity:
+                del self._seen[next(iter(self._seen))]
+            return 0
+
+    def clear(self, username: str) -> None:
+        """Forget the attempts of a username after a successful login."""
+        with self._guard:
+            self._seen.pop(username, None)

@@ -3,6 +3,8 @@ services:
     build: .
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      SMARTNOTICE_REQUIRE_LOGIN: ${SMARTNOTICE_REQUIRE_LOGIN:-0}
     read_only: true
     cap_drop:
       - ALL

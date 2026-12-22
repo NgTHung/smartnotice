@@ -20,6 +20,28 @@ class SessionRequired(TrackerError):
     status, code = 401, "session_required"
 
 
+class LoginRequired(TrackerError):
+    """Reject a missing, expired or revoked login."""
+
+    status, code = 401, "login_required"
+
+
+class InvalidCredentials(TrackerError):
+    """Reject a login without saying which part of it was wrong."""
+
+    status, code = 401, "invalid_credentials"
+
+
+class TooManyAttempts(TrackerError):
+    """Pause logins for one username after repeated failures."""
+
+    status, code = 429, "too_many_attempts"
+
+    def __init__(self, retry_after: int):
+        super().__init__("Too many login attempts. Retry later.")
+        self.retry_after = retry_after
+
+
 class NotFound(TrackerError):
     """Reject an unknown or expired workspace key or calendar path."""
 
