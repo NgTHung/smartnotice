@@ -24,7 +24,7 @@ These observations come from the code on `feat/backend-auth` on 2026-12-22.
 |---|---|
 | [`Accounts.active`](../src/app/accounts.py) returns only whether a login is valid. | The API does not know who sends a request, so data cannot belong to an account. |
 | A client handles a login token, a session token and a workspace key. | Anyone with the workspace key opens the workspace, and an unsaved workspace ends after 30 idle minutes. |
-| [`WebFeed`](../src/app/web_feed.py) keeps notices in memory and creates no task. | School notices never reach a timeline. |
+| [`WebFeed`](../src/app/web_feed.py) keeps notices in memory, and the service lists their titles without creating tasks. | School notices never reach a timeline. |
 | [`tools/watch.py`](../tools/watch.py) has a second web poller and sends mail to one session. | Two components read web pages with different rules. |
 | The mail watcher rereads its folder on every poll and stops at the first rejected message. | One message without a task blocks all later messages. |
 | `POST /v1/notices` extracts within the request, and a workspace accepts one notice at a time. | Clients must wait, retry and keep the order themselves. |
@@ -95,7 +95,7 @@ One SQLite file replaces the separate account and workspace files. Foreign keys 
 | `logins`, `agents`, `pairing_codes` | Hashed secret, account ID, times; an agent also has a label and its last upload time |
 | `workspaces` | Account ID, encrypted timeline snapshot, calendar token, storage notice version, acceptance time |
 | `subscriptions` | Account ID and school source ID |
-| `notices` | Origin, owner of a private notice, stream, revision, prepared text, keyed text hash, reference date, state, failure code |
+| `notices` | Origin, owner of a private notice, stream, revision, title and link of a school notice, prepared text, keyed content hash, reference date, state, failure code |
 | `extractions` | Notice ID, extractor ID, validated annotation |
 | `deliveries` | Notice ID, account ID, order, state |
 
@@ -146,7 +146,7 @@ The extractor for private notices runs on the service machine. Sending private n
 
 ## Connect school sources
 
-The operator enables sources, and each user subscribes to the ones they want. `WebFeed` keeps its robots rules, request spacing and failure states. It enqueues a notice when the prepared text is new or changed, and the stored hash prevents repeated extraction after a restart.
+The operator enables sources, and each user subscribes to the ones they want. `WebFeed` keeps its robots rules, request spacing and failure states. It enqueues a notice when the redacted title or the prepared text is new or changed, and the stored hash prevents repeated extraction after a restart.
 
 A new subscription delivers the notices currently held for that source. Unsubscribing stops later deliveries and keeps existing tasks. A page that disappears does not cancel its tasks.
 
@@ -217,7 +217,7 @@ Disconnecting an agent in the dashboard offers to delete its data. This removes 
 
 ## Change the API and dashboard
 
-Removing sessions breaks existing clients. The dashboard and the watcher are the only clients in this repository, so the routes keep the `/v1` path and the OpenAPI version becomes 2.0.0.
+Removing sessions breaks existing clients. The dashboard and the watcher are the only clients in this repository, so the routes keep the `/v1` path and the API version becomes 2.0.0.
 
 | Route | Behavior |
 |---|---|
@@ -227,10 +227,11 @@ Removing sessions breaks existing clients. The dashboard and the watcher are the
 | `POST /v1/demo` | Return a demo token for a temporary workspace |
 | `POST /v1/notices` | Accept a notice and return 202 with its ID and state |
 | `GET /v1/notices`, `POST /v1/notices/{id}/retry`, `DELETE /v1/notices/{id}` | List private notices, retry a failure or remove a record |
-| `GET /v1/sources`, `PUT` and `DELETE /v1/subscriptions/{source_id}` | List sources and change subscriptions |
+| `GET /v1/sources`, `PUT` and `DELETE /v1/subscriptions/{source_id}` | List sources, which stays public, and change subscriptions |
 | `POST /v1/agents/pairing-codes`, `POST /v1/agents` | Create a pairing code; exchange it for an agent token |
 | `GET /v1/agents`, `DELETE /v1/agents/{id}` | List or revoke agents, optionally with their data |
 | `POST /v1/agent/notices` | Accept redacted mail from an agent token |
+| `GET /v1/sources/{source_id}/notices` | List public notice titles and links, as today |
 | Timeline, event, profile and calendar routes | Keep their behavior and use the account's workspace |
 
 `POST /v1/sessions`, `DELETE /v1/session`, the workspace key and `SMARTNOTICE_REQUIRE_LOGIN` are removed. Another account's object returns 404, which does not reveal that it exists.
@@ -271,7 +272,7 @@ The accounts branch has not been merged, so its schema can change without a migr
 
 ## Build in steps
 
-Each step leaves the application usable and updates the tracker guide and the OpenAPI file.
+Each step leaves the application usable and updates the tracker guide.
 
 | Step | Result | Done when |
 |---|---|---|
@@ -283,7 +284,7 @@ Each step leaves the application usable and updates the tracker guide and the Op
 | 6. Google connector | Mail from one label | A real Workspace account completes a login and an upload |
 | 7. Microsoft connector | Mail from one folder | A school administrator approves the application and a real account completes an upload |
 
-Merge the open pull requests [#35](https://github.com/NgTHung/smartnotice/pull/35) and [#36](https://github.com/NgTHung/smartnotice/pull/36) first, because steps 1 and 4 build on them. Steps 6 and 7 depend on the schools and must not delay the course deployment.
+Merge [#36](https://github.com/NgTHung/smartnotice/pull/36) first, because step 1 builds on its accounts. Step 4 extends the source routes from [#35](https://github.com/NgTHung/smartnotice/pull/35). Steps 6 and 7 depend on the schools and must not delay the course deployment.
 
 Model integration runs in parallel through issues [#5](https://github.com/NgTHung/smartnotice/issues/5) to [#8](https://github.com/NgTHung/smartnotice/issues/8). Without a packaged extractor for ordinary prose, real school notices and mail end as `failed`. Steps 4 to 7 can be tested with synthetic notices in the demo format, but students gain nothing from them before that model exists.
 

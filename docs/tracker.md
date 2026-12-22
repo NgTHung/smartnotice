@@ -32,7 +32,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) lists the open decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) lists the open decisions. |
 
 ## Use the API without the dashboard
 
@@ -60,11 +60,12 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `POST /v1/calendar/rotate` | Replace the calendar path. The previous URL returns 404. |
 | `DELETE /v1/calendar` | Delete the saved copy and its calendar. The open session keeps its data in memory. |
 | `GET /calendar/{token}.ics` | Serve the saved calendar to calendar apps without a bearer token. |
+| `GET /v1/sources` | List the followed school listings with the result of their last check. Needs no session. |
+| `GET /v1/sources/{source_id}/notices` | List the titles, links and dates of one source's notices. Needs no session. |
 
-The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8000/openapi.json). Regenerate it after editing routes or record types. The contract test checks for drift.
+The service generates [its schema](http://127.0.0.1:8000/openapi.json) from the routes and record types. Run these tests after editing either:
 
 ```powershell
-uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
@@ -95,7 +96,7 @@ Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login
 2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
 3. Send `POST /v1/auth/logout` with the login token.
 
-A login lasts 12 hours and does not extend with use. Logout ends that login and its sessions. A password reset, `disable`, `enable` or `delete` ends every login of the account, and its sessions fail on their next request. Saved workspaces do not belong to an account: they stay reachable by their key, and calendar URLs never need a login.
+A login lasts 12 hours and does not extend with use. Logout ends that login and its sessions. A password reset, `disable`, `enable` or `delete` ends every login of the account, and its sessions fail on their next request. Saved workspaces do not belong to an account: they stay reachable by their key, and calendar URLs never need a login. The [school notice](#show-school-notices) routes stay public too.
 
 After ten failed attempts for one username, the service rejects its logins until 15 minutes after the first of them, even with the right password. Restarting the service clears the count. Anyone who knows a username can cause this pause, so a public deployment also needs request limits at its proxy.
 
@@ -129,6 +130,26 @@ A workspace imports one notice at a time and rejects others with `busy`, includi
 
 The demo limits each workspace to 60 tasks, 300 distinct snapshots and 300 transitions. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
 
+## Show school notices
+
+The service can follow the [configured university listings](collection.md#follow-listings-in-the-background) and show their latest notices under `School notices` in the dashboard. It follows none by default and then sends no request to any school. Set these variables before starting the service:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SMARTNOTICE_SOURCES` | empty | Comma-separated source IDs: `hcmus-student`, `uit-student`, `ueh-training`, `ueh-student` |
+| `SMARTNOTICE_POLL_MINUTES` | `30` | Minutes between checks of one source, from 10 to 1440 |
+
+```powershell
+$env:SMARTNOTICE_SOURCES = "uit-student,ueh-student"
+uv run uvicorn smartnotice.app.api:app --no-access-log
+```
+
+Compose passes both variables to the container. An unknown source or an invalid interval stops the service at startup with the name of the variable.
+
+All sessions share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
+
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team must decide on that step before the service creates tasks from them.
+
 ## Subscribe to a calendar
 
 Open the session menu and choose `Save and create link`. The service saves the workspace and returns a calendar URL and a workspace key. Add the URL to a calendar app as a subscription: `Open in calendar app` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
@@ -150,8 +171,8 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
 | 401 | `login_required` | Log in again, then start a new session. The login is missing, expired or ended. |
 | 401 | `invalid_credentials` | Ask for the username and password again. A disabled account gives the same answer. |
-| 404 | `not_found` | Refresh the timeline or check the path. A saved workspace or calendar may have expired or been deleted. |
-| 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
+| 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A saved workspace or calendar may have expired or been deleted. |
+| 405 | `method_not_allowed` | Use a method listed in Swagger UI. |
 | 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Split notices with ambiguous actions or deadlines. |
 | 409 | `session_full` | Start a new session. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |

@@ -115,7 +115,7 @@ def test_first_poll_publishes_prepared_notices_in_listing_order(site, feed):
     assert status.last_success is not None
 
 
-def test_only_prepared_text_changes_raise_the_revision(site, feed):
+def test_unrelated_page_changes_keep_the_revision(site, feed):
     site.list("a")
     seen = []
     for body in ("Nộp A.", "Nộp A.", "Nộp B.", "Nộp A."):
@@ -124,14 +124,33 @@ def test_only_prepared_text_changes_raise_the_revision(site, feed):
         seen.append(texts(feed)["a"][0])
     assert seen == [1, 1, 2, 3]
     before = feed.notices(NAME)[0]
-    # Scripts, counters, titles and redacted values do not change the task text.
-    noise = article("Nộp A. Gọi 0987654321.<script>1</script>", "Thông báo học phần mới")
+    # Scripts, posting dates and redacted values do not change the title or the text.
+    noise = article("Nộp A. Gọi 0987654321.<script>1</script>")
     site.put("a", noise.replace("22/12/2026", "23/12/2026"))
     feed.poll(NAME)
     after = feed.notices(NAME)[0]
     assert after.revision == 3 and after.notice is before.notice
-    assert (after.title, after.published) == ("Thông báo học phần mới", date(2026, 12, 23))
+    assert (after.title, after.published) == (before.title, date(2026, 12, 23))
     assert after.checked_at >= before.checked_at and after.changed_at == before.changed_at
+
+
+def test_a_title_change_raises_the_revision_and_keeps_the_prepared_text(site, feed):
+    site.list("a")
+    site.put("a", article(title="Thông báo học bổng, liên hệ a@b.vn"))
+    feed.poll(NAME)
+    before = feed.notices(NAME)[0]
+    # Redaction hides the new address, and extra spaces are no change either.
+    site.put("a", article(title="Thông báo  học bổng, liên hệ c@d.vn"))
+    feed.poll(NAME)
+    assert feed.notices(NAME)[0].revision == 1
+
+    title = "[GIA HẠN đến 30/12/2026] Thông báo học bổng"
+    site.put("a", article(title=title))
+    feed.poll(NAME)
+    after = feed.notices(NAME)[0]
+    assert (after.title, after.revision) == (title, 2)
+    assert after.changed_at == after.checked_at
+    assert after.notice is before.notice
 
 
 def test_new_links_are_read_before_known_ones_and_requests_stay_bounded(site, feed):

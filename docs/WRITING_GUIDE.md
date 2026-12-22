@@ -65,7 +65,7 @@ Before adding a paragraph, search for the fact and link to its owner if it exist
 | Course deliverables and proposal targets | [docs/assignment.md](assignment.md) and its linked original PDFs |
 | Persisted fields and validation rules | [docs/interface.md](interface.md) and [src/schemas.py](../src/schemas.py) |
 | Planned application components, build order and open decisions | [docs/system-design-2026-12-22.md](system-design-2026-12-22.md) |
-| Implemented application behavior and API | [docs/tracker.md](tracker.md) and [docs/openapi.json](openapi.json) |
+| Implemented application behavior and API | [docs/tracker.md](tracker.md) and the schema the running service generates |
 | Collection and annotation procedures | [docs/collection.md](collection.md) and [docs/annotation.md](annotation.md) |
 | Evaluation methods and experiment provenance | [docs/evaluation.md](evaluation.md) |
 | Install, run, and user workflow entry points | [README.md](../README.md), with detailed annotation steps in their protocol |
