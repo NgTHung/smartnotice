@@ -53,9 +53,10 @@ logger = logging.getLogger(__name__)
 class FeedNotice:
     """Hold the latest prepared text of one public article.
 
-    revision starts at one and rises when the prepared text changes, also when it
-    returns to an earlier version. published is an unverified candidate, so notice
-    has no reference date. checked_at is the last time the site confirmed the text.
+    revision starts at one and rises when the title or the prepared text changes, also
+    when it returns to an earlier version. A new posting date alone does not raise it.
+    published is an unverified candidate, so notice has no reference date. checked_at
+    is the last time the site confirmed the notice.
     removed means that the site reported the page missing twice in a row.
     """
 
@@ -341,12 +342,14 @@ class _SourceFeed:
             repost = (title, notice.text)
             if any((o.title, o.notice.text) == repost and not o.removed for o in others):
                 raise NoticeRejected("duplicate")
-        changed = old is None or old.notice.text != notice.text
+        if old and old.notice.text == notice.text:
+            notice = old.notice
+        changed = old is None or (old.title, old.notice) != (title, notice)
         current = FeedNotice(
             stream=stream,
             url=page.link.url,
             title=title,
-            notice=notice if changed else old.notice,
+            notice=notice,
             revision=(old.revision if old else 0) + changed,
             published=article.date_candidate,
             date_status=article.date_status,

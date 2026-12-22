@@ -79,6 +79,27 @@ def test_sources_and_notices_are_readable_without_a_session(fast):
         assert client.get(f"/v1/sources/{OTHER}/notices").json() == []
 
 
+def test_a_client_sees_an_extension_announced_only_in_the_title(fast):
+    extended = threading.Event()
+
+    def respond(request):
+        response = school(request)
+        if not extended.is_set() or request.url.path == "/robots.txt":
+            return response
+        return httpx.Response(200, html=response.text.replace("Thông báo", "[GIA HẠN] Thông báo"))
+
+    feed = build(respond, (NAME,))
+    client = TestClient(create_app(schools=feed))  # No lifespan, so the test polls itself.
+    feed.poll(NAME)
+    (before,) = client.get(f"/v1/sources/{NAME}/notices").json()
+    extended.set()
+    feed.poll(NAME)
+    (after,) = client.get(f"/v1/sources/{NAME}/notices").json()
+    assert (before["id"], before["revision"]) == (after["id"], 1)
+    assert after["title"].startswith("[GIA HẠN]") and after["revision"] == 2
+    assert after["changed_at"] == after["checked_at"]
+
+
 def test_responses_hold_no_article_text_and_redacted_titles(fast):
     with TestClient(create_app(schools=build())) as client:
         settle(client)

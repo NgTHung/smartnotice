@@ -112,7 +112,7 @@ Compose passes both variables to the container. An unknown source or an invalid 
 
 All sessions share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
 
-The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team must decide on that step before the service creates tasks from them.
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team must decide on that step before the service creates tasks from them.
 
 ## Subscribe to a calendar
 

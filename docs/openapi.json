@@ -498,7 +498,7 @@
       },
       "SchoolNotice": {
         "additionalProperties": false,
-        "description": "Point to one public notice without its text.\n\nThe title is redacted automatically and no person reviewed it. `published` is an\nunverified date from the page. `revision` rises when the prepared text changes.\n`removed` means that the site no longer serves the page.",
+        "description": "Point to one public notice without its text.\n\nThe title is redacted automatically and no person reviewed it. `published` is an\nunverified date from the page. `revision` rises when the title or the prepared\ntext changes, but not when only a date does. `removed` means that the site no\nlonger serves the page.",
         "properties": {
           "changed_at": {
             "format": "date-time",

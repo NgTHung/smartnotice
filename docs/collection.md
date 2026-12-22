@@ -52,7 +52,7 @@ with httpx.Client(timeout=20) as client:
 
 A cycle runs every 30 minutes by default and at least ten minutes apart. It reads up to three listing pages, stops at an older one that fails, follows the 15 newest eligible links and requests at most 15 articles, unread ones first. A source holds up to 30 pages, so a notice stays available after it leaves the listing.
 
-Comparison uses the prepared text. `revision` rises when that text changes. A new page counter, script or redacted phone number leaves it unchanged. A page whose last two requests both returned 404 or 410 is marked `removed` and stays readable, because a missing page does not cancel a task.
+Comparison uses the redacted title and the prepared text. `revision` rises when either changes, because a school may announce an extension only in the title. A new page counter, script, posting date or redacted phone number leaves it unchanged. A page whose last two requests both returned 404 or 410 is marked `removed` and stays readable, because a missing page does not cancel a task.
 
 | State | Meaning |
 |---|---|

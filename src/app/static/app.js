@@ -375,7 +375,10 @@ $('#import').onclick = () => {
 
 function schoolNotice(notice) {
   const link = Object.assign(el('a', '', notice.title), {href: notice.url, target: '_blank', rel: 'noopener noreferrer'});
-  const facts = [notice.published ? 'Posted ' + dateLabel(notice.published) : 'No posting date'];
+  const facts = notice.published ? ['Posted ' + dateLabel(notice.published)] : [];
+  if (notice.date_status === 'missing') facts.push('No posting date');
+  if (notice.date_status === 'conflict') facts.push('Dates conflict');
+  if (notice.date_status === 'invalid') facts.push(notice.published ? 'Another date is unreadable' : 'Date unreadable');
   if (notice.revision > 1) facts.push('Updated ' + new Date(notice.changed_at).toLocaleString('en-GB'));
   if (notice.warnings.includes('attachment_context_review')) facts.push('Has attachments');
   if (notice.removed) facts.push('Removed by the school');

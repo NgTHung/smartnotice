@@ -295,8 +295,9 @@ class SchoolNotice(Record):
     """Point to one public notice without its text.
 
     The title is redacted automatically and no person reviewed it. `published` is an
-    unverified date from the page. `revision` rises when the prepared text changes.
-    `removed` means that the site no longer serves the page.
+    unverified date from the page. `revision` rises when the title or the prepared
+    text changes, but not when only a date does. `removed` means that the site no
+    longer serves the page.
     """
 
     id: Stream
