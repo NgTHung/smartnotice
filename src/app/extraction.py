@@ -67,6 +67,8 @@ def run_extractor(extract: Extractor, notice: Notice) -> Annotation:
     """
     with model_errors():
         annotation = extract(notice)
+        if not isinstance(annotation, Annotation):
+            raise TypeError("Expected an Annotation")
         validate_annotation(annotation, notice)
     if not annotation.events:
         raise NoEvents("No task was found in this notice")

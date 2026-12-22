@@ -51,7 +51,9 @@ uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
-A stream represents one related set of notices. The tracker matches case-folded action text within that stream. A renamed action becomes a new task. Two identical actions in one snapshot cause a conflict. Omission never cancels a task. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction. Submit revisions in order. If a later submission to the same stream finishes extraction first, the earlier one returns a conflict and changes nothing.
+A stream represents one related set of notices. The tracker matches case-folded action text within that stream. A renamed action becomes a new task. Two identical actions in one snapshot cause a conflict. Omission never cancels a task. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction.
+
+A session imports one notice at a time and rejects others with `busy`. Submit revisions in order and wait for each response before sending the next. The service applies revisions in the order it accepts them, so an older revision retried after a newer one replaces it.
 
 A changed event replaces its source deadline and retains its open, done or cancelled status. A change elsewhere on the page leaves a manual correction intact. The history holds summaries and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
 
@@ -74,7 +76,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy` | Retry after a delay. A full extractor or session pool frees up as work finishes; `Retry-After` gives the seconds. |
+| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The session is importing another notice, or the extractor or session pool is full. |
 
 ## Connect the selected models
 
@@ -82,7 +84,7 @@ Call `create_app(extract=extractor, predict=LightGBMAdapter(score))` at service 
 
 The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The demo timeline accepts one deadline per event. A missing reference year remains unresolved. Inferred years appear in the UI.
 
-Extraction runs outside the session lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time; change `max_extractions` in `create_app` to match the model's capacity. Set a timeout inside the extractor because the service cannot stop a running call. The scorer runs inside the session lock and rescores every task after a profile change, so keep it short.
+Extraction runs outside the session lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time, one per session; change `max_extractions` in `create_app` to match the model's capacity. Set a timeout inside the extractor because the service cannot stop a running call. The scorer runs inside the session lock and rescores every task after a profile change, so keep it short.
 
 Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extractor cannot accept a notice, for example because of its length. `ValueError`, `LookupError` and `TypeError` count as invalid model output. Other exceptions count as an unavailable model.
 
@@ -99,7 +101,7 @@ uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-0
 uv run python tools/watch.py --url https://example.invalid/notice --selector article --once
 ```
 
-Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. A failed poll stops the client.
+Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. Any other failed poll stops it.
 
 Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
 

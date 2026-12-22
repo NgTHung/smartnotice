@@ -34,7 +34,14 @@ from .contracts import (
     Student,
 )
 from .decisions import Predictor, demo_decision
-from .errors import Busy, InvalidInput, SessionRequired, TrackerError
+from .errors import (
+    Busy,
+    InvalidInput,
+    ModelInvalidOutput,
+    ModelUnavailable,
+    SessionRequired,
+    TrackerError,
+)
 from .extraction import Extractor, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
 from .timeline import Timeline
@@ -52,7 +59,7 @@ class _SessionState:
     tracker: Timeline
     touched: float = field(default_factory=monotonic)
     lock: Lock = field(default_factory=Lock)
-    imports: int = 0
+    importing: bool = False
     closed: bool = False
 
     @contextmanager
@@ -64,8 +71,16 @@ class _SessionState:
             yield self.tracker
 
     def expired(self) -> bool:
-        """Report idleness. A session waiting for an extraction is in use."""
-        return not self.imports and monotonic() - self.touched >= IDLE_SECONDS
+        """Report idleness. A session running an import is in use."""
+        return not self.importing and monotonic() - self.touched >= IDLE_SECONDS
+
+
+def _origin(exc: BaseException) -> str:
+    # Exception messages can quote submitted text, so name the type and location only.
+    frame = exc.__traceback__
+    while frame.tb_next:
+        frame = frame.tb_next
+    return f"{type(exc).__name__} at {frame.tb_frame.f_code.co_filename}:{frame.tb_lineno}"
 
 
 def _failure(status: int, code: ErrorCode, detail: str, headers=None) -> JSONResponse:
@@ -80,8 +95,9 @@ def create_app(
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
-    At most max_extractions submitted notices are extracted at once. Further
-    submissions receive a retryable error, which keeps worker threads available.
+    At most max_extractions submitted notices are extracted at once, one per
+    session. Further submissions receive a retryable error, which keeps worker
+    threads available.
     Synthetic feeds always use the demo extractor.
     """
     sessions: dict[str, _SessionState] = {}
@@ -99,6 +115,21 @@ def create_app(
             for key, state in list(sessions.items()):
                 if state.expired():
                     discard(key)
+
+    @contextmanager
+    def one_import(session: _SessionState) -> Iterator[None]:
+        # Claim before preparing the notice. Otherwise a later revision can commit
+        # first, or a client retry can take a second extraction slot.
+        with guard:
+            if session.importing:
+                raise Busy("This session is importing a notice. Retry when it finishes.")
+            session.importing = True
+        try:
+            yield
+        finally:
+            with guard:
+                session.importing = False
+                session.touched = monotonic()
 
     def run_limited(notice: Notice) -> Annotation:
         if not slots.acquire(blocking=False):
@@ -143,16 +174,7 @@ def create_app(
         try:
             response = await call_next(request)
         except Exception as exc:
-            # Exception messages can quote submitted text, so log the location only.
-            frame = exc.__traceback__
-            while frame.tb_next:
-                frame = frame.tb_next
-            logger.error(
-                "Unhandled %s at %s:%d",
-                type(exc).__name__,
-                frame.tb_frame.f_code.co_filename,
-                frame.tb_lineno,
-            )
+            logger.error("internal: %s", _origin(exc))
             response = _failure(500, "internal", "Unexpected service error")
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -163,13 +185,15 @@ def create_app(
 
     @app.exception_handler(TrackerError)
     async def rejected(request, exc):
-        if exc.__cause__ and exc.status >= 500:
-            logger.warning("%s caused by %s", exc.code, type(exc.__cause__).__name__)
+        if isinstance(exc, ModelInvalidOutput | ModelUnavailable):
+            logger.warning("%s: %s", exc.code, _origin(exc.__cause__ or exc))
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
         return _failure(exc.status, exc.code, str(exc), headers)
 
     @app.exception_handler(HTTPException)
     async def refused(request, exc):
+        if exc.status_code == 400:  # FastAPI could not decode the JSON body.
+            return await rejected(request, InvalidInput())
         code = HTTP_CODES.get(exc.status_code, "invalid_input")
         return _failure(exc.status_code, code, exc.detail, exc.headers)
 
@@ -230,25 +254,18 @@ def create_app(
     @app.post("/v1/notices", tags=["ingestion"])
     def ingest(data: NoticeInput, session: Current) -> Board:
         """Process web text or a consent-referenced MIME snapshot idempotently."""
-        try:
-            notice = prepare_input(data)
-        except (ValueError, LookupError) as exc:
-            raise InvalidInput from exc
-        with session.use() as tracker:
-            item = tracker.begin(data.stream, notice)
-            if item is None:
-                return tracker.board()
-        with guard:
-            session.imports += 1
-        try:
+        with one_import(session):
+            try:
+                notice = prepare_input(data)
+            except (ValueError, LookupError) as exc:
+                raise InvalidInput from exc
+            with session.use() as tracker:
+                if not tracker.accepts(data.stream, notice):
+                    return tracker.board()
             annotation = run_limited(notice)
-        finally:
-            with guard:
-                session.imports -= 1
-                session.touched = monotonic()
-        with session.use() as tracker:
-            tracker.commit(item, annotation)
-            return tracker.board()
+            with session.use() as tracker:
+                tracker.commit(data.stream, notice, annotation)
+                return tracker.board()
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
     def poll(source: Source, session: Current) -> Board:

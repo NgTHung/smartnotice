@@ -76,6 +76,8 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
     )
     with model_errors():
         decision = predict(row)
+        if not isinstance(decision, Decision):
+            raise TypeError("Expected a Decision")
     question = None
     if decision.label == "UNCLEAR" and profile.cohort is None and _cohorts(task.audience):
         question = Question(prompt="Bạn nhập học năm nào?")

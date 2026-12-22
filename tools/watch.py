@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 import httpx
-from smartnotice.app.watchers import WebWatcher, mail_snapshots
+from smartnotice.app.watchers import WebWatcher, mail_snapshots, submit
 
 
 def main() -> None:
@@ -38,8 +38,7 @@ def main() -> None:
                 [watcher.snapshot()] if watcher else mail_snapshots(args.mail, args.consent_ref)
             )
             for item in snapshots:
-                response = local.post("/v1/notices", json=item.model_dump(mode="json"))
-                response.raise_for_status()
+                submit(local, item)
             print("Poll complete. Refresh the timeline.")
             if args.once:
                 return

@@ -1,7 +1,9 @@
 """Check session concurrency and the error contract with invented notices only."""
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -88,22 +90,46 @@ def test_closed_session_rejects_a_finished_extraction(held):
     assert response.json()["code"] == "session_required"
 
 
-def test_older_snapshot_cannot_replace_a_newer_one(held):
+def test_session_runs_one_import_at_a_time(held):
     client, headers, extract, pending = held
-    newer = _import(client, headers, TEXT.replace("18/", "22/")).json()
+    newer = TEXT.replace("18/", "22/")
+    for text in (TEXT, newer):
+        response = _import(client, headers, text)
+        assert (response.status_code, response.json()["code"]) == (503, "busy")
+        assert int(response.headers["retry-after"]) > 0
+    assert extract.calls == 1
+    assert _import(client, _open(client), newer).status_code == 200
     extract.release[TEXT].set()
-    response = pending.result(WAIT)
-    assert (response.status_code, response.json()["code"]) == (409, "conflict")
-    assert client.get("/v1/timeline", headers=headers).json() == newer
+    first = pending.result(WAIT).json()
+    assert _import(client, headers).json() == first
+    assert extract.calls == 2
+    (event,) = _import(client, headers, newer).json()["events"]
+    assert (event["due"], event["version"]) == ("2026-12-22", 2)
 
 
-def test_simultaneous_identical_imports_record_one_change(held, pool):
-    client, headers, extract, pending = held
-    twin = pool.submit(_import, client, headers)
-    extract.release[TEXT].set()
-    boards = [pending.result(WAIT).json(), twin.result(WAIT).json()]
-    assert boards[0] == boards[1]
-    assert len(boards[0]["changes"]) == 1
+def test_import_is_claimed_before_the_notice_is_prepared(pool, monkeypatch):
+    started, release = Event(), Event()
+    prepare = service.prepare_input
+
+    def slow(data):
+        if data.text == TEXT:
+            started.set()
+            assert release.wait(WAIT)
+        return prepare(data)
+
+    monkeypatch.setattr(service, "prepare_input", slow)
+    with TestClient(create_app()) as client:
+        headers = _open(client)
+        older = pool.submit(_import, client, headers)
+        try:
+            assert started.wait(WAIT)
+            newer = TEXT.replace("18/", "22/")
+            assert _import(client, headers, newer).json()["code"] == "busy"
+        finally:
+            release.set()
+            first = older.result(WAIT)
+        assert first.status_code == 200
+        assert _import(client, headers, newer).json()["events"][0]["due"] == "2026-12-22"
 
 
 def test_session_survives_an_extraction_longer_than_the_idle_limit(held, monkeypatch):
@@ -124,14 +150,15 @@ def test_full_extractor_rejects_work_without_blocking_demo_sessions(pool):
         pending = pool.submit(_import, client, headers)
         try:
             assert extract.started[TEXT].wait(WAIT)
-            response = _import(client, headers, stream="another")
+            other = _open(client)
+            response = _import(client, other)
             assert (response.status_code, response.json()["code"]) == (503, "busy")
             assert int(response.headers["retry-after"]) > 0
             assert client.post("/v1/sessions", json={"demo": True}).status_code == 201
         finally:
             extract.release[TEXT].set()
         assert pending.result(WAIT).status_code == 200
-        assert _import(client, headers, stream="another").status_code == 200
+        assert _import(client, other).status_code == 200
 
 
 def _empty(notice):
@@ -158,6 +185,8 @@ def _raises(error):
         (_empty, 422, "no_events"),
         (_shifted, 502, "model_invalid_output"),
         (_raises(ValueError("private-detail")), 502, "model_invalid_output"),
+        (lambda notice: None, 502, "model_invalid_output"),
+        (lambda notice: {"events": []}, 502, "model_invalid_output"),
         (_raises(RuntimeError("private-detail")), 503, "model_unavailable"),
     ],
 )
@@ -168,18 +197,23 @@ def test_extractor_failures_are_classified_and_release_their_slot(extract, statu
             response = _import(client, headers)
             assert (response.status_code, response.json()["code"]) == (status, code)
             assert "private-detail" not in response.text + caplog.text
+        if status >= 500:
+            assert re.search(code + r": \w+ at .+\.py:\d+", caplog.text)
         assert not client.get("/v1/timeline", headers=headers).json()["events"]
 
 
 @pytest.mark.parametrize(
-    ("error", "status", "code"),
+    ("predict", "status", "code"),
     [
-        (ValueError("private-detail"), 502, "model_invalid_output"),
-        (RuntimeError("private-detail"), 503, "model_unavailable"),
+        (_raises(ValueError("private-detail")), 502, "model_invalid_output"),
+        (lambda row: None, 502, "model_invalid_output"),
+        (lambda row: {"label": "APPLIES"}, 502, "model_invalid_output"),
+        (lambda row: SimpleNamespace(label="UNCLEAR"), 502, "model_invalid_output"),
+        (_raises(RuntimeError("private-detail")), 503, "model_unavailable"),
     ],
 )
-def test_predictor_failure_leaves_the_session_unchanged(error, status, code):
-    with TestClient(create_app(predict=_raises(error))) as client:
+def test_predictor_failure_leaves_the_session_unchanged(predict, status, code):
+    with TestClient(create_app(predict=predict)) as client:
         headers = _open(client)
         response = _import(client, headers)
         assert (response.status_code, response.json()["code"]) == (status, code)
@@ -224,6 +258,17 @@ def test_request_errors_carry_stable_codes():
                 "not_found",
             ),
         ]
+        cases.append(
+            (
+                client.post(
+                    "/v1/notices",
+                    content=b'{"kind": "web", "text": "\xff"}',
+                    headers=headers | {"Content-Type": "application/json"},
+                ),
+                422,
+                "invalid_input",
+            )
+        )
         for eml in ("###", "U3ViamVjdDogeA0KDQo="):
             cases.append(
                 (

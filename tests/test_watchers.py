@@ -2,7 +2,8 @@
 
 import httpx
 import pytest
-from smartnotice.app.watchers import WebWatcher, mail_snapshots
+from smartnotice.app.contracts import WebInput
+from smartnotice.app.watchers import WebWatcher, mail_snapshots, submit
 
 
 def test_mail_threads_use_private_stable_keys(tmp_path):
@@ -15,6 +16,44 @@ def test_mail_threads_use_private_stable_keys(tmp_path):
     assert "example" not in first.stream
     with pytest.raises(ValueError):
         list(mail_snapshots(tmp_path, " "))
+
+
+def test_submit_waits_for_a_busy_service_and_resends_the_same_item(monkeypatch):
+    delays, bodies = [], []
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", delays.append)
+
+    def respond(request):
+        bodies.append(request.content)
+        if len(bodies) < 3:
+            return httpx.Response(503, headers={"Retry-After": "7"}, json={"code": "busy"})
+        return httpx.Response(200, json={})
+
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    transport = httpx.MockTransport(respond)
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        submit(client, item)
+    assert delays == [7, 7]
+    assert len(bodies) == 3 and len(set(bodies)) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "attempts"),
+    [(503, "busy", 4), (503, "model_unavailable", 1), (422, "no_events", 1)],
+)
+def test_submit_stops_on_permanent_or_repeated_failures(monkeypatch, status, code, attempts):
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", lambda _: None)
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(status, json={"code": code})
+
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    transport = httpx.MockTransport(respond)
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            submit(client, item, attempts=4)
+    assert len(calls) == attempts
 
 
 def test_watcher_applies_robots_selector_and_origin(monkeypatch):

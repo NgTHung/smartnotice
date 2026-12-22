@@ -24,19 +24,8 @@ from .extraction import extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
 
 
-@dataclass(frozen=True)
-class Import:
-    """Carry one prepared notice from its arrival to its commit."""
-
-    stream: str
-    notice: Notice
-    order: int
-
-    @property
-    def key(self) -> tuple:
-        """Identify a replay by stream, source kind, source bytes and reference date."""
-        notice = self.notice
-        return (self.stream, notice.source_type, notice.raw_sha256, notice.reference_date)
+def _key(stream: str, notice: Notice) -> tuple:
+    return (stream, notice.source_type, notice.raw_sha256, notice.reference_date)
 
 
 def _summary(task: Task) -> Summary:
@@ -58,8 +47,9 @@ def _source_values(task: Evidence) -> tuple:
 class Timeline:
     """Own the latest task per stream/action and an append-only session history.
 
-    Callers serialize access. Run extraction between begin and commit, outside
-    that serialization, so a slow model leaves the session readable.
+    Callers serialize access and run one import at a time. Extraction happens
+    between accepts and commit, outside that serialization, so a slow model
+    leaves the session readable.
     """
 
     predict: Predictor
@@ -68,8 +58,6 @@ class Timeline:
     changes: list[Change] = field(default_factory=list)
     seen: set[tuple] = field(default_factory=set)
     pending: list[Source] = field(default_factory=list)
-    arrivals: int = 0
-    committed: dict[str, int] = field(default_factory=dict)
 
     def board(self) -> Board:
         """Sort by deadline, then action, putting unresolved dates last."""
@@ -101,41 +89,28 @@ class Timeline:
             )
             self.events[task.id] = task
 
-    def _is_new(self, item: Import) -> bool:
-        if item.key in self.seen:
+    def accepts(self, stream: str, notice: Notice) -> bool:
+        """Return False for a replay. Raise if this session cannot take the notice."""
+        if not notice.synthetic and stream.startswith("demo-"):
+            raise Conflict("Reserved demo stream")
+        if _key(stream, notice) in self.seen:
             return False
         if len(self.seen) >= 300:
             raise SessionFull("Snapshot limit reached. Start a new session.")
         return True
 
-    def begin(self, stream: str, notice: Notice) -> Import | None:
-        """Record the arrival order of a notice, or return None for a replay."""
-        if not notice.synthetic and stream.startswith("demo-"):
-            raise Conflict("Reserved demo stream")
-        item = Import(stream, notice, self.arrivals + 1)
-        if not self._is_new(item):
-            return None
-        self.arrivals += 1
-        return item
-
-    def commit(self, item: Import, annotation: Annotation) -> None:
-        """Publish validated events from one import, or leave the session unchanged.
+    def commit(self, stream: str, notice: Notice, annotation: Annotation) -> None:
+        """Publish validated events from an accepted notice, or change nothing.
 
         Match exact case-folded actions within an explicit stream. An omitted
-        action never means cancellation. A replay committed in the meantime is
-        ignored. Raise Conflict if a later arrival in this stream came first.
+        action never means cancellation. Commits apply in call order.
         """
-        if not self._is_new(item):
-            return
-        if self.committed.get(item.stream, 0) > item.order:
-            raise Conflict("A newer snapshot of this stream was already imported")
-        notice = item.notice
         spans = {s.span_id: s for s in annotation.spans}
         sentences = {s.sentence_id: s.text for s in notice.sentences}
         tasks = {}
         for event in annotation.events:
             action = spans[event.action_span_id]
-            identity = item.stream + "|" + action.text.casefold()
+            identity = stream + "|" + action.text.casefold()
             event_id = sha256(identity.encode()).hexdigest()[:20]
             if event_id in tasks:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
@@ -149,7 +124,7 @@ class Timeline:
                 id=event_id,
                 version=old.version + 1 if old else 1,
                 action=action.text,
-                stream=item.stream,
+                stream=stream,
                 source=notice.source_type,
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,
@@ -176,14 +151,13 @@ class Timeline:
             or _source_values(task) != _source_values(self.events[task.id])
         ]
         self._commit(changed, "revised")
-        self.seen.add(item.key)
-        self.committed[item.stream] = item.order
+        self.seen.add(_key(stream, notice))
 
     def replay(self, data: NoticeInput) -> None:
         """Import one synthetic snapshot with the local demo extractor."""
-        item = self.begin(data.stream, prepare_input(data, synthetic=True))
-        if item:
-            self.commit(item, run_extractor(extract_demo, item.notice))
+        notice = prepare_input(data, synthetic=True)
+        if self.accepts(data.stream, notice):
+            self.commit(data.stream, notice, run_extractor(extract_demo, notice))
 
     def poll(self, source: Source) -> None:
         """Advance a pending synthetic feed once, preserving it on failure."""
