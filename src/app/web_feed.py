@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import math
+import os
 import traceback
 from collections import Counter
 from collections.abc import Mapping
@@ -11,7 +12,6 @@ from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
 from threading import Event, Lock, Thread
 from time import monotonic
-from typing import Literal
 
 import httpx
 from smartnotice.collectors.articles import NoticeRejected, parse_article
@@ -33,11 +33,12 @@ from smartnotice.preprocessing.pipeline import prepare_text
 from smartnotice.preprocessing.privacy import PrivacyRules
 from smartnotice.schemas import Notice
 
-from .contracts import WebInput
+from .contracts import FeedState, WebInput
 from .extraction import MAX_TEXT, NoticeTooLong, prepare_input
 
 DAY = ROBOTS_SECONDS
 MIN_INTERVAL = 600
+POLL_MINUTES = "30"
 MAX_DELAY = 6 * 3600
 MAX_LISTINGS = 3
 MAX_ARTICLES = 15
@@ -80,7 +81,7 @@ class FeedStatus:
     source. code names the failure, and skipped counts unusable pages by reason.
     """
 
-    state: Literal["starting", "ok", "stale", "error", "blocked"]
+    state: FeedState
     code: str | None
     last_success: datetime | None
     notices: int
@@ -383,6 +384,27 @@ class WebFeed:
             for name, source in self.sources.items()
         }
         self._threads: list[Thread] = []
+
+    @classmethod
+    def from_env(cls) -> "WebFeed | None":
+        """Follow the comma-separated `SMARTNOTICE_SOURCES`, or return None when it is empty.
+
+        `SMARTNOTICE_POLL_MINUTES` sets the interval, by default 30 minutes. Raise
+        ValueError with the variable name for an unknown source or an interval outside
+        10 to 1440 minutes. The HTTP client stays open until the process ends.
+        """
+        listed = os.environ.get("SMARTNOTICE_SOURCES", "").split(",")
+        names = [name for item in listed if (name := item.strip())]
+        if not names:
+            return None
+        if not SOURCES.keys() >= set(names):
+            raise ValueError(f"SMARTNOTICE_SOURCES accepts only {', '.join(SOURCES)}")
+        minutes = os.environ.get("SMARTNOTICE_POLL_MINUTES", "").strip() or POLL_MINUTES
+        # Limit the length first, because int() rejects very long numbers itself.
+        if not (minutes.isdecimal() and len(minutes) < 5 and 10 <= int(minutes) <= 1440):
+            raise ValueError("SMARTNOTICE_POLL_MINUTES must be a whole number from 10 to 1440")
+        sources = {name: SOURCES[name] for name in names}
+        return cls(httpx.Client(timeout=20), sources, interval=int(minutes) * 60)
 
     def notices(self, name: str) -> list[FeedNotice]:
         """Return notices in listing order. Raise KeyError for an unknown source."""

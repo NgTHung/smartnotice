@@ -30,6 +30,7 @@ Alert = Literal[
 ]
 EventId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{20}$")]
 Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
+FeedState = Literal["starting", "ok", "stale", "error", "blocked"]
 Year = Annotated[int, Field(strict=True, ge=1900, le=2100)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 
@@ -270,6 +271,44 @@ class Snapshot(Record):
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
     pending: list[Source]
+
+
+class SchoolSource(Record):
+    """Report how the last check of one followed school listing went.
+
+    `stale` keeps earlier notices after a failed check, while `error` has none.
+    `blocked` means that robots rules exclude the site. `code` names the failure.
+    `skipped` counts listed pages without a usable text by reason.
+    """
+
+    id: str
+    institution: str
+    listing_url: str
+    state: FeedState
+    code: str | None
+    last_success: datetime | None
+    notices: int
+    skipped: dict[str, int]
+
+
+class SchoolNotice(Record):
+    """Point to one public notice without its text.
+
+    The title is redacted automatically and no person reviewed it. `published` is an
+    unverified date from the page. `revision` rises when the prepared text changes.
+    `removed` means that the site no longer serves the page.
+    """
+
+    id: Stream
+    title: str
+    url: str
+    published: date | None
+    date_status: Literal["unverified", "missing", "invalid", "conflict"]
+    warnings: list[str]
+    revision: int
+    changed_at: datetime
+    checked_at: datetime
+    removed: bool
 
 
 class Error(Record):

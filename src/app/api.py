@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -33,6 +33,8 @@ from .contracts import (
     ErrorCode,
     Merge,
     NoticeInput,
+    SchoolNotice,
+    SchoolSource,
     Session,
     SessionRequest,
     Snapshot,
@@ -57,6 +59,7 @@ from .feeds import FEEDS
 from .ical import calendar, has_dates, subscribed
 from .store import Store, StoreFull
 from .timeline import Timeline
+from .web_feed import WebFeed
 
 IDLE_SECONDS = 1800
 MAX_SESSIONS = 64
@@ -130,6 +133,7 @@ def create_app(
     predict: Predictor = demo_decision,
     max_extractions: int = 2,
     store: Store | None = None,
+    schools: WebFeed | None = None,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
@@ -141,6 +145,10 @@ def create_app(
     Without store, every workspace lives only in memory and saving reports
     storage_unavailable. With store, a user can save a workspace and subscribe to
     its calendar URL; sessions opened with the same key share one workspace.
+
+    With schools, the app starts and stops the polling threads and lists the public
+    notices. A feed starts once, so the app then supports a single lifespan. These
+    notices reach neither the extractor nor a workspace.
     """
     sessions: dict[str, _SessionState] = {}
     saved: dict[str, _Workspace] = {}
@@ -227,9 +235,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         worker = asyncio.create_task(cleanup())
+        if schools:
+            schools.start()
         try:
             yield
         finally:
+            if schools:
+                await asyncio.to_thread(schools.stop)
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
@@ -238,7 +250,7 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="1.1.0",
+        version="1.2.0",
         lifespan=lifespan,
         description="Academic task timeline. Default predictions use demo rules.",
         responses={code: {"model": Error} for code in (401, 404, 409, 413, 422, 500, 502, 503)},
@@ -301,6 +313,40 @@ def create_app(
     async def health() -> dict[str, str]:
         """Check service availability without touching a session."""
         return {"status": "ok"}
+
+    @app.get("/v1/sources", tags=["sources"])
+    def list_sources() -> list[SchoolSource]:
+        """List the school listings this server follows, or none when it follows no school."""
+        return [
+            SchoolSource(
+                id=name,
+                institution=source.institution,
+                listing_url=source.listing_url,
+                **asdict(schools.status(name)),
+            )
+            for name, source in (schools.sources if schools else {}).items()
+        ]
+
+    @app.get("/v1/sources/{source_id}/notices", tags=["sources"])
+    def list_notices(source_id: str) -> list[SchoolNotice]:
+        """List the notices of one followed source in the order of its listing."""
+        if schools is None or source_id not in schools.sources:
+            raise NotFound("Unknown source")
+        return [
+            SchoolNotice(
+                id=item.stream,
+                title=item.title,
+                url=item.url,
+                published=item.published,
+                date_status=item.date_status,
+                warnings=item.warnings,
+                revision=item.revision,
+                changed_at=item.changed_at,
+                checked_at=item.checked_at,
+                removed=item.removed,
+            )
+            for item in schools.notices(source_id)
+        ]
 
     @app.post("/v1/sessions", status_code=201, tags=["session"])
     def start(options: SessionRequest) -> Session:
@@ -486,4 +532,4 @@ def create_app(
     return app
 
 
-app = create_app(store=Store.from_env())
+app = create_app(store=Store.from_env(), schools=WebFeed.from_env())

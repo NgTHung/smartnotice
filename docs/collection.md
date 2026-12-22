@@ -38,7 +38,7 @@ An accepted article can carry warnings. `attachment_context_review` means that t
 
 ## Follow listings in the background
 
-[`WebFeed`](../src/app/web_feed.py) polls the listings from one thread per source and shares the results in memory. The tracker service does not start it. A caller owns the HTTP client and the lifetime of the feed:
+[`WebFeed`](../src/app/web_feed.py) polls the listings from one thread per source and shares the results in memory. The [tracker service](tracker.md#show-school-notices) starts it for the sources named in `SMARTNOTICE_SOURCES`. Any other caller owns the HTTP client and the lifetime of the feed:
 
 ```python
 with httpx.Client(timeout=20) as client:

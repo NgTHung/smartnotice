@@ -11,6 +11,8 @@ const alerts = {earlier: 'Moved earlier', later: 'Rescheduled', postponed: 'Post
 const dateNames = {due: 'Deadline', start: 'Starts', event_date: 'Takes place'};
 const titles = {created: 'Added', revised: 'Source updated', edited: 'Edited', reassessed: 'Reassessed',
   ignored: 'Older notice ignored', merged: 'Merged update'};
+const schoolStates = {starting: 'First check in progress', ok: 'Up to date', error: 'Unavailable',
+  stale: 'Last check failed, earlier notices shown', blocked: 'The site does not allow automated reading'};
 let board, selected, filter = 'All', timer, busy = false;
 // The opened task and the alerts it had, shown until the user leaves it.
 let viewed;
@@ -257,7 +259,7 @@ function render() {
       return next;
     }, 'Notice updated'), 'live'));
   }
-  $('#feeds').append(button('↻ Refresh', () => run(() => request('timeline'), 'Timeline refreshed')));
+  $('#feeds').append(button('School notices', showSchools), button('↻ Refresh', () => run(() => request('timeline'), 'Timeline refreshed')));
   $('#tabs').replaceChildren();
   for (const key of Object.keys(filters)) {
     const tab = button(key + '  ' + filters[key].length, () => { filter = key; viewed = null; render(); });
@@ -370,6 +372,34 @@ $('#import').onclick = () => {
     }), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
       el('button','primary','Import notice')));
 };
+
+function schoolNotice(notice) {
+  const link = Object.assign(el('a', '', notice.title), {href: notice.url, target: '_blank', rel: 'noopener noreferrer'});
+  const facts = [notice.published ? 'Posted ' + dateLabel(notice.published) : 'No posting date'];
+  if (notice.revision > 1) facts.push('Updated ' + new Date(notice.changed_at).toLocaleString('en-GB'));
+  if (notice.warnings.includes('attachment_context_review')) facts.push('Has attachments');
+  if (notice.removed) facts.push('Removed by the school');
+  return el('li', '', link, el('small', '', facts.join(' · ')));
+}
+
+function schoolSection(source, notices) {
+  const checked = source.last_success ? ' · ' + new Date(source.last_success).toLocaleString('en-GB') : '';
+  const site = Object.assign(el('a', '', new URL(source.listing_url).hostname),
+    {href: source.listing_url, target: '_blank', rel: 'noopener noreferrer'});
+  return el('div', 'block', el('h3', '', source.institution + ' · ', site),
+    el('p', 'muted', schoolStates[source.state] + checked),
+    notices.length ? el('ul', 'schools', ...notices.map(schoolNotice)) : el('p', 'muted', 'No notice to show yet.'));
+}
+
+const showSchools = () => run(async () => {
+  const list = await request('sources');
+  const notices = await Promise.all(list.map(source => request('sources/' + source.id + '/notices')));
+  dialog('School notices', el('p', 'muted', list.length
+    ? 'Collected automatically from public pages. Open the original before acting: dates are not verified, ' +
+      'and these notices do not change your timeline.'
+    : 'This server does not follow any school page.'),
+    el('div', 'school-list', ...list.map((source, i) => schoolSection(source, notices[i]))));
+});
 
 function reset(demo, key) {
   return run(async () => {
