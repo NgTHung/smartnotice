@@ -220,3 +220,18 @@ def test_restricted_redirect_cannot_change_to_port_zero(fake_clock):
                 "https://example.invalid/notice", allowed_origin="https://example.invalid"
             )
     assert requests == ["https://example.invalid/robots.txt", "https://example.invalid/notice"]
+
+
+def test_malformed_redirect_target_is_a_value_error(fake_clock):
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(302, headers={"location": "https:\\\\other.invalid/notice"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(ValueError, match="Invalid URL"):
+            WebCollector(client).fetch("https://example.invalid/notice")
+    assert requests == ["/robots.txt", "/notice"]

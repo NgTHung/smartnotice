@@ -64,25 +64,30 @@ class WebCollector:
         elapsed = time.monotonic() - self.last_request.get(origin, float("-inf"))
         time.sleep(max(0, self.delays.get(origin, self.interval) - elapsed))
         self.last_request[origin] = time.monotonic()
-        with self.client.stream(
-            "GET", url, follow_redirects=False, headers={"User-Agent": USER_AGENT}
-        ) as response:
-            chunks, size = [], 0
-            for chunk in response.iter_bytes():
-                size += len(chunk)
-                if size > MAX_BYTES:
-                    raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {url}")
-                chunks.append(chunk)
-            # iter_bytes has decoded the body; retaining compression headers decodes it twice.
-            headers = response.headers.copy()
-            for name in ("content-encoding", "content-length", "transfer-encoding"):
-                headers.pop(name, None)
-            return httpx.Response(
-                response.status_code,
-                headers=headers,
-                content=b"".join(chunks),
-                request=response.request,
-            )
+        try:
+            with self.client.stream(
+                "GET", url, follow_redirects=False, headers={"User-Agent": USER_AGENT}
+            ) as response:
+                chunks, size = [], 0
+                for chunk in response.iter_bytes():
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {url}")
+                    chunks.append(chunk)
+                # iter_bytes has decoded the body; retaining compression headers decodes it twice.
+                headers = response.headers.copy()
+                for name in ("content-encoding", "content-length", "transfer-encoding"):
+                    headers.pop(name, None)
+                return httpx.Response(
+                    response.status_code,
+                    headers=headers,
+                    content=b"".join(chunks),
+                    request=response.request,
+                )
+        except httpx.InvalidURL as exc:
+            # HTTPX parses redirect targets while sending, and InvalidURL is
+            # neither a ValueError nor an HTTPError.
+            raise ValueError(f"Invalid URL or redirect target: {url}") from exc
 
     def _allowed(self, url: str) -> None:
         origin = self.origin(url)
