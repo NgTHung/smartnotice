@@ -13,6 +13,7 @@ import {
   alerts,
   schoolStatus,
   dateKeys,
+  timestamp,
 } from './model.js';
 
 export function history(change, selected = false) {
@@ -63,10 +64,16 @@ export function history(change, selected = false) {
     kind[change.kind] +
     ' · v' +
     change.version +
+    ' · ' +
+    timestamp(change.at) +
     '</b>' +
     '<small>' +
     esc(
-      [after.reference_date, alerts({ attention: change.alerts }), after.event_text]
+      [
+        after.reference_date && 'Ngày nguồn ' + fmt(localDate(after.reference_date)),
+        alerts({ attention: change.alerts }),
+        after.event_text,
+      ]
         .filter(Boolean)
         .join(' · ')
     ) +
@@ -107,11 +114,43 @@ function sourcePanel(e) {
  <h2>${esc(source.subject)}</h2>${source.sender ? '<small>' + esc(source.sender) + ' · ' + esc(source.received) + '</small>' : ''}
  <div class="bodyText">${e.task ? evidence(e.task) : highlightedText(source)}</div></article>`;
 }
+const dateNames = { due: 'Hạn chót', start: 'Bắt đầu', event_date: 'Diễn ra' };
+
+function sourceFacts(task) {
+  const facts = [
+    ['Ngày nguồn', task.reference_date && fmt(localDate(task.reference_date))],
+    ['Luồng tin', [task.stream, ...task.merged_streams].join(', ')],
+    ['Trích xuất', task.extractor],
+    ['Điều kiện', task.conditions.join(' · ')],
+    ['Hồ sơ cần nộp', task.documents.join(' · ')],
+  ];
+  for (const [key, name] of Object.entries(dateNames)) {
+    const stated = task.source_dates[key];
+    if (!stated && !task.edited.includes(key)) continue;
+    const original = stated?.date ? fmt(localDate(stated.date)) : 'Chưa rõ ngày';
+    facts.push([
+      name,
+      original +
+        (stated?.inferred ? ' (năm suy ra)' : '') +
+        (task.edited.includes(key) ? ' → Bạn sửa thành ' + fmt(localDate(task[key])) : ''),
+    ]);
+  }
+  return (
+    '<dl class="sourceFacts">' +
+    facts
+      .filter(([, value]) => value)
+      .map(([name, value]) => '<dt>' + name + '</dt><dd>' + esc(value) + '</dd>')
+      .join('') +
+    '</dl>'
+  );
+}
+
 function disclosure(e) {
   const source = e.notice;
   if (!source) return '';
   return `<details class="notice"><summary>${icon('book')}Xem nội dung thông báo${icon('down')}</summary>
  <div class="noticeText">${e.task ? evidence(e.task) : highlightedText(source)}</div>
+ ${e.task ? sourceFacts(e.task) : ''}
  <small>${sourceName(e)}${e.corrected ? ' · Nội dung nguồn được giữ nguyên' : ''}</small></details>`;
 }
 function sourceName(e) {
@@ -149,6 +188,7 @@ export function reviewMail(e, editing, save) {
  <label class="field">Hoạt động chính<input name="action" required value="${esc(e.action)}"></label>
  <div class="pair"><label class="field">Loại thời gian<select name="kind">${personal ? '<option value="day">Cả ngày</option>' : '<option value="deadline">Hạn chót</option><option value="start" ' + (e.kind === 'start' ? 'selected' : '') + '>Bắt đầu</option>'}<option value="event" ${meeting && (!personal || e.from) ? 'selected' : ''}>Diễn ra</option></select></label>
  <label class="field uncertain">Ngày<input type="date" name="date" required min="0001-01-01" max="9999-12-31" value="${e.day ? iso(e.day) : ''}"></label></div>
+ ${personal ? '' : '<div id="originalDate" hidden></div>'}
  <div class="pair"><label class="field"><span id="hourLabel">Bắt đầu</span><input type="time" name="from" value="${e.from || ''}"></label>
  <label class="field" id="endHour">Kết thúc<input type="time" name="to" value="${e.to || ''}"></label></div>
  <label class="field uncertain">Vị trí<input name="place" placeholder="Chưa rõ vị trí" value="${esc(personal ? e.where : mailLocation(e))}"></label>
@@ -166,11 +206,36 @@ export function reviewMail(e, editing, save) {
     el('#hourLabel').textContent = deadline ? 'Giờ hết hạn' : 'Bắt đầu';
     el('#endHour').hidden = deadline;
     f.to.disabled = deadline || allDay;
+    if (!personal) {
+      const sourceDate = e.task.source_dates[dateKeys[f.kind.value]];
+      const original = el('#originalDate');
+      const input = f.elements.date;
+      const syncOriginal = () => {
+        original.hidden = !sourceDate?.date || sourceDate.date === input.value;
+      };
+      input.oninput = syncOriginal;
+      syncOriginal();
+      if (sourceDate?.date) {
+        original.innerHTML = btn(
+          'useDate',
+          'Dùng ngày nguồn ' +
+            fmt(localDate(sourceDate.date)) +
+            (sourceDate.inferred ? ' (năm suy ra)' : ''),
+          'link'
+        );
+        original.firstElementChild.onclick = (ev) => {
+          ev.stopPropagation();
+          input.value = sourceDate.date;
+          syncOriginal();
+          input.focus();
+        };
+      }
+    }
   }
   syncKind();
   f.kind.onchange = () => {
-    syncKind();
     if (!personal) f.elements.date.value = e.task[dateKeys[f.kind.value]] || '';
+    syncKind();
   };
   f.onsubmit = (ev) => {
     ev.preventDefault();
@@ -222,7 +287,7 @@ export function detail(e, changes, answer, seq) {
      : `
  ${task.source_status !== 'scheduled' ? '<p class="hint">' + esc(schoolStatus[task.source_status] + ' · ' + (task.status_text || '')) + '</p>' : ''}
  ${alerts(task) ? '<p class="hint">' + esc(alerts(task)) + '</p>' : ''}
- ${Object.entries({ due: 'Hạn chót', start: 'Bắt đầu', event_date: 'Diễn ra' })
+ ${Object.entries(dateNames)
    .filter(([k]) => task[k] && k !== dateKeys[e.kind])
    .map(
      ([k, label]) =>
@@ -235,7 +300,7 @@ export function detail(e, changes, answer, seq) {
    )
    .join('')}
  <div class="spread">${badge(e)}<small>${esc(e.who)}</small></div>
- <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.edited.includes('due') ? ' · Bạn đã sửa hạn' : ''}</small>
+ <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · Độ tin cậy phân loại ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.edited.includes(dateKeys[e.kind]) ? ' · Bạn đã sửa ngày' : ''}</small>
  ${result(e) === 1 ? '<p class="hint">' + esc(reasonToCheck(e)) + '</p>' : ''}
  ${ask ? '<form id="answer"><div class="row"><label class="field">Năm nhập học<input name="cohort" type="number" required min="1900" max="2100"></label><button class="primary">Đánh giá lại</button></div><small>Áp dụng cho toàn bộ lịch trong phiên.</small></form>' : ''}
  `

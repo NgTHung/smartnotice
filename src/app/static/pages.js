@@ -1,5 +1,14 @@
 import { btn, icon, el, dialog, show, sources } from './ui.js';
-import { anchor, schoolStatus, alerts, esc, fmt, localDate, reviewQueue } from './model.js';
+import {
+  anchor,
+  schoolStatus,
+  alerts,
+  esc,
+  fmt,
+  localDate,
+  reviewQueue,
+  timestamp,
+} from './model.js';
 import { item } from './schedule.js';
 import { reasonToCheck } from './details.js';
 export function inbox(events, changes) {
@@ -56,6 +65,8 @@ export function inbox(events, changes) {
           '</b><small>' +
           old +
           latest +
+          ' · ' +
+          timestamp(c.at) +
           (c.alerts?.length ? ' · ' + alerts({ attention: c.alerts }) : '') +
           ' · ' +
           esc(c.after.audience.join(', ')) +

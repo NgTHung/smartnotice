@@ -26,7 +26,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 
 Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits and academic profile changes use the session API. Only the advanced import under `Nguồn tin` sends email bytes to that API, with a consent reference.
 
-Open `Hộp tin` to review uncertain email tasks. The viewer highlights validated spans in prepared text. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
+Open `Hộp tin` to review uncertain email tasks. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
 Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering and email review grouping. The app itself runs directly from FastAPI.
 

@@ -1877,3 +1877,19 @@ button:disabled {
 .syncActions { display:flex; flex-wrap:wrap; gap:10px; margin-block:12px; }
 .syncActions a { align-self:center; }
 .history small, .noticeText { overflow-wrap:anywhere; }
+
+.sourceFacts {
+  display: grid;
+  grid-template-columns: minmax(80px, 30%) minmax(0, 1fr);
+  gap: 6px 12px;
+  font-size: 14px;
+}
+.sourceFacts dt {
+  color: var(--sub);
+}
+.sourceFacts dd {
+  margin: 0;
+}
+#originalDate .link {
+  min-height: 32px;
+}

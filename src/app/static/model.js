@@ -20,6 +20,18 @@ export function todayInVietnam(instant = new Date()) {
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(instant);
   return localDate(date);
 }
+const vietnamTime = new Intl.DateTimeFormat('vi-VN', {
+  timeZone: 'Asia/Ho_Chi_Minh',
+  hour: '2-digit',
+  minute: '2-digit',
+  day: '2-digit',
+  month: '2-digit',
+  year: 'numeric',
+});
+export function timestamp(value) {
+  return vietnamTime.format(new Date(value));
+}
+
 export const verdicts = ['APPLIES', 'UNCLEAR', 'NOT_APPLIES'];
 export const result = (e) => (e.task ? verdicts.indexOf(e.task.decision.label) : -1);
 export const statusText = { open: 'Chưa xong', done: 'Đã xong', cancelled: 'Đã hủy' };
