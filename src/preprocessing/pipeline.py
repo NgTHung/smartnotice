@@ -10,9 +10,23 @@ from smartnotice.io import read_jsonl, write_jsonl
 from smartnotice.parsers.email import EmptyEmailBodyError, parse_email_details
 from smartnotice.parsers.html import parse_html
 from smartnotice.preprocessing.links import extract_links
-from smartnotice.preprocessing.privacy import load_privacy_rules
+from smartnotice.preprocessing.privacy import PrivacyRules, load_privacy_rules
 from smartnotice.preprocessing.text import normalize_and_redact, normalize_text, segment_sentences
 from smartnotice.schemas import Notice, PreparationFailure
+
+
+def prepare_text(
+    text: str, privacy: PrivacyRules, names: list[str] | None = None
+) -> tuple[str, int, list[str]]:
+    """Return prepared text, redaction count and surviving URLs for one source.
+
+    Supply fresh rules per document because the filter can learn private names.
+    An empty result requires rejection before assigning evidence offsets.
+    """
+    text, _ = extract_links(normalize_text(text), keep_in_text=True)
+    text, count = normalize_and_redact(text, names, privacy=privacy)
+    text, attachments = extract_links(text, keep_in_text=True)
+    return normalize_text(text), count, attachments
 
 
 def prepare(
@@ -92,11 +106,7 @@ def prepare(
             origin = "published" if reference else "missing"
         else:
             raise ValueError(f"Manifest line {number}: unsupported source_type")
-        # Unfold URLs before privacy filtering; HTML entities belong to the parser.
-        text, _ = extract_links(normalize_text(text), keep_in_text=True)
-        text, count = normalize_and_redact(text, row.get("pii_names"), privacy=privacy)
-        text, attachments = extract_links(text, keep_in_text=True)
-        text = normalize_text(text)
+        text, count, attachments = prepare_text(text, privacy, row.get("pii_names"))
         if not text:
             reject(number, digest, "empty_notice_body")
             continue
