@@ -97,7 +97,7 @@ A login lasts 12 hours and does not extend with use. Logout ends that login and 
 
 After ten failed attempts for one username, the service rejects its logins until 15 minutes after the first of them, even with the right password. Restarting the service clears the count. Anyone who knows a username can cause this pause, so a public deployment also needs request limits at its proxy.
 
-Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted PBKDF2-HMAC-SHA256 password hashes and SHA-256 hashes of login tokens. The iteration count follows the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Accounts have no expiry; `delete` removes the row.
+Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted scrypt password hashes and SHA-256 hashes of login tokens. The scrypt parameters N=2^14, r=8 and p=5 follow the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Each check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row.
 
 ## Follow changes to an event
 

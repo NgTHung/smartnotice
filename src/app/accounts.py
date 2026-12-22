@@ -19,8 +19,8 @@ LOGIN_SECONDS = 12 * 3600
 DEFAULT_PATH = Path("data/tracker/accounts.sqlite3")
 USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
 MIN_PASSWORD, MAX_PASSWORD = 12, 128
-# The PBKDF2-HMAC-SHA256 work factor in the OWASP Password Storage Cheat Sheet.
-ITERATIONS = 600_000
+# N, r and p from the OWASP Password Storage Cheat Sheet. One check needs 16 MiB.
+SCRYPT = (2**14, 8, 5)
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS accounts (
         username TEXT PRIMARY KEY,
@@ -57,29 +57,35 @@ def login_required_from_env() -> bool:
     return value == "1"
 
 
-def _digest(password: str, salt: bytes, iterations: int) -> bytes:
+def _digest(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
     # Vietnamese input methods emit composed or decomposed characters for one password.
     data = unicodedata.normalize("NFKC", password).encode()
-    return hashlib.pbkdf2_hmac("sha256", data, salt, iterations)
+    # OpenSSL refuses to run at its default limit of 32 MiB when N or r is raised.
+    return hashlib.scrypt(data, salt=salt, n=n, r=r, p=p, maxmem=256 * n * r)
+
+
+def _encode(salt: bytes, digest: bytes) -> str:
+    n, r, p = SCRYPT
+    return f"scrypt${n}${r}${p}${salt.hex()}${digest.hex()}"
 
 
 def _protect(password: str) -> str:
     if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
         raise ValueError(f"Password must have {MIN_PASSWORD} to {MAX_PASSWORD} characters")
     salt = secrets.token_bytes(16)
-    return f"pbkdf2_sha256${ITERATIONS}${salt.hex()}${_digest(password, salt, ITERATIONS).hex()}"
+    return _encode(salt, _digest(password, salt, *SCRYPT))
 
 
 def _matches(password: str, stored: str) -> bool:
-    _, iterations, salt, digest = stored.split("$")
-    actual = _digest(password, bytes.fromhex(salt), int(iterations))
+    _, n, r, p, salt, digest = stored.split("$")
+    actual = _digest(password, bytes.fromhex(salt), int(n), int(r), int(p))
     return hmac.compare_digest(actual, bytes.fromhex(digest))
 
 
 class Accounts:
     """Manage accounts and their login tokens.
 
-    The file holds usernames, salted PBKDF2 password hashes, creation times and SHA-256
+    The file holds usernames, salted scrypt password hashes, creation times and SHA-256
     hashes of login tokens. It holds no notice, profile or workspace key. A login
     ends after `LOGIN_SECONDS`, on logout, or when its account gets a new password,
     is disabled or is deleted. The service and the CLI can use one file at the same
@@ -169,7 +175,7 @@ class Accounts:
                 ).fetchone()
         # Check a placeholder for an unknown username, so response time does not reveal
         # which accounts exist.
-        stored = row[0] if row else f"pbkdf2_sha256${ITERATIONS}${'00' * 16}${'00' * 32}"
+        stored = row[0] if row else _encode(bytes(16), bytes(64))
         if not _matches(password, stored) or row is None:
             return None
         token, now = secrets.token_urlsafe(32), self.clock()

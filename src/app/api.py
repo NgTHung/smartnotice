@@ -73,7 +73,7 @@ from .timeline import Timeline
 
 IDLE_SECONDS = 1800
 MAX_SESSIONS = 64
-MAX_PASSWORD_CHECKS = 4  # Each check keeps a CPU core and a worker thread busy.
+MAX_PASSWORD_CHECKS = 4  # Each check holds 16 MiB and a worker thread.
 HTTP_CODES: dict[int, ErrorCode] = {404: "not_found", 405: "method_not_allowed"}
 logger = logging.getLogger(__name__)
 EventId = Annotated[str, PathParam(pattern="^[a-f0-9]{20}$")]

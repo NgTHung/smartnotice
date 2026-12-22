@@ -29,7 +29,7 @@ class Clock:
 @pytest.fixture(autouse=True)
 def cheap_hashes(monkeypatch):
     """Lower the work factor: these tests check behavior, not resistance to guessing."""
-    monkeypatch.setattr(module, "ITERATIONS", 1000)
+    monkeypatch.setattr(module, "SCRYPT", (2**4, 8, 1))
 
 
 @pytest.fixture
@@ -80,8 +80,18 @@ def test_equal_passwords_get_different_hashes(accounts):
     assert len(hashes) == 2
 
 
+def test_default_work_factor_is_stored_with_the_hash(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    accounts = Accounts(tmp_path / "accounts.sqlite3")
+    accounts.add(USER, PASSWORD)
+    with accounts._db() as db:
+        (stored,) = db.execute("SELECT password FROM accounts").fetchone()
+    assert stored.startswith("scrypt$16384$8$5$")
+    assert accounts.login(USER, PASSWORD) and accounts.login(USER, OTHER) is None
+
+
 def test_raising_the_work_factor_keeps_existing_passwords(accounts, monkeypatch):
-    monkeypatch.setattr(module, "ITERATIONS", 2000)
+    monkeypatch.setattr(module, "SCRYPT", (2**5, 8, 2))
     assert accounts.login(USER, PASSWORD)
 
 
