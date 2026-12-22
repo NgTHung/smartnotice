@@ -2,10 +2,13 @@
 
 import sqlite3
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app.api import create_app
+from smartnotice.app.extraction import extract_demo
 from smartnotice.app.store import RETENTION_SECONDS, Store
 
 TEXT = "Đăng ký học phần | K24 | Hạn 18/12/2026 | Cổng đào tạo"
@@ -159,3 +162,73 @@ def test_store_failure_during_cleanup_does_not_block_sessions(tmp_path):
 
     with TestClient(create_app(store=Broken(tmp_path / "db.sqlite3"))) as api:
         assert api.post("/v1/sessions", json={}).status_code == 201
+
+
+def test_sessions_sharing_a_workspace_run_one_import_at_a_time(tmp_path):
+    started, release = Event(), Event()
+
+    def slow(notice):
+        started.set()
+        assert release.wait(10)
+        return extract_demo(notice)
+
+    body = {"stream": "course", "kind": "web", "text": TEXT}
+    app = create_app(extract=slow, store=Store(tmp_path / "db.sqlite3"))
+    with TestClient(app) as api, ThreadPoolExecutor(1) as pool:
+        first = _session(api)
+        link = api.post("/v1/calendar", headers=first).json()
+        second = _session(api, key=link["key"])
+        pending = pool.submit(api.post, "/v1/notices", json=body, headers=first)
+        try:
+            assert started.wait(10)
+            assert api.get("/v1/timeline", headers=second).status_code == 200
+            busy = api.post("/v1/notices", json=body, headers=second)
+            assert (busy.status_code, busy.json()["code"]) == (503, "busy")
+        finally:
+            release.set()
+        board = pending.result(10).json()
+        assert api.get("/v1/timeline", headers=second).json() == board
+        assert (
+            "20261218"
+            in api.get("/v1/events/" + board["events"][0]["id"] + "/calendar", headers=second).text
+        )
+        assert api.delete("/v1/session", headers=first).status_code == 204
+        assert api.get("/v1/timeline", headers=second).status_code == 200
+
+
+def test_saved_workspace_errors_carry_stable_codes(client, tmp_path):
+    def code(response):
+        return response.status_code, response.json()["code"]
+
+    assert code(client.post("/v1/sessions", json={"key": "x" * 32})) == (404, "not_found")
+    assert code(client.get(f"/calendar/{'x' * 32}.ics")) == (404, "not_found")
+    assert code(client.post("/v1/calendar/rotate")) == (409, "conflict")
+    assert code(client.delete("/v1/calendar")) == (409, "conflict")
+    client.post("/v1/calendar").raise_for_status()
+    assert code(client.post("/v1/calendar")) == (409, "conflict")
+    with TestClient(create_app()) as api:
+        response = api.post("/v1/calendar", headers=_session(api))
+        assert code(response) == (503, "storage_unavailable")
+    with TestClient(create_app(store=Store(tmp_path / "full.sqlite3", limit=0))) as api:
+        response = api.post("/v1/calendar", headers=_session(api))
+        assert code(response) == (503, "storage_unavailable")
+
+
+def test_failed_save_is_reported_and_retried_with_the_next_change(db, monkeypatch, caplog):
+    def locked(*args):
+        raise sqlite3.OperationalError("private-detail")
+
+    with TestClient(create_app(store=db)) as api:
+        api.headers.update(_session(api))
+        api.put("/v1/profile", json={"cohort": 2024})
+        link = api.post("/v1/calendar").json()
+        body = {"stream": "course", "kind": "web", "text": TEXT}
+        with monkeypatch.context() as patch:
+            patch.setattr(db, "save", locked)
+            failed = api.post("/v1/notices", json=body)
+        assert (failed.status_code, failed.json()["code"]) == (503, "storage_unavailable")
+        assert "private-detail" not in failed.text + caplog.text
+        assert "20261218" not in api.get(link["path"]).text
+        assert len(api.get("/v1/timeline").json()["events"]) == 1
+        api.post("/v1/notices", json=body).raise_for_status()
+        assert "20261218" in api.get(link["path"]).text

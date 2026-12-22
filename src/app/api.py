@@ -354,7 +354,7 @@ def create_app(
                 raise InvalidInput from exc
             with session.use() as space:
                 if not space.tracker.accepts(data.stream, notice):
-                    return _view(space)
+                    return publish(space)  # A retry also repeats a failed save.
             annotation = run_limited(notice)
             with session.use() as space:
                 space.tracker.commit(data.stream, notice, annotation)

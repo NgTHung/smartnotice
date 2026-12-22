@@ -306,6 +306,26 @@ def test_reschedule_wording_moves_the_known_date(client, first, notice, field, d
     assert event["audience"] == ["K24"]
 
 
+@pytest.mark.parametrize(
+    ("note", "day"),
+    [
+        ("Gia hạn đến 30/12/2026", "2026-12-30"),
+        ("Được gia hạn 30/12/2026", "2026-12-30"),
+        ("Hạn nộp được gia hạn đến 30/12/2026", "2026-12-30"),
+        ("Dời lịch: 30/12/2026", "2026-12-30"),
+        ("Dời sang 14.30 ngày 30/12/2026", "2026-12-30"),
+        ("Hoãn đến 15.01.2027", "2027-01-15"),
+        ("Hạn 15.01.2027", "2027-01-15"),
+    ],
+)
+def test_extension_and_date_formats_keep_the_new_deadline(client, note, day):
+    _post(client, "Nộp hồ sơ | K24 | Hạn 20/12/2026")
+    (event,) = _post(client, "Nộp hồ sơ | " + note)["events"]
+    assert (event["due"], event["event_date"]) == (day, None)
+    assert event["source_status"] == "scheduled" and event["attention"] == ["later"]
+    assert event["audience"] == ["K24"] and event["decision"]["label"] == "APPLIES"
+
+
 def test_reschedule_after_a_postponement_restores_the_deadline(client):
     _post(client, "Nộp hồ sơ | K24 | Hạn 20/12/2026")
     _post(client, "Nộp hồ sơ | Tạm hoãn")

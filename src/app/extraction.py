@@ -4,6 +4,7 @@ import base64
 import hashlib
 import re
 from collections.abc import Callable
+from datetime import date
 
 from smartnotice.labeling.validation import validate_annotation
 from smartnotice.parsers.email import parse_email_details
@@ -23,17 +24,23 @@ TIME_FIELD = re.compile(r"(Hạn|Bắt đầu|Diễn ra)\s+(.+)", re.I)
 # The parser and the timeline share these words, so a field skipped as a status note
 # always changes the event status or moves its date.
 CANCEL_WORDS = "hủy|huỷ|bãi bỏ"
-POSTPONE_WORDS = "tạm hoãn|hoãn|tạm dừng|dừng|dời|lùi|thông báo sau"
+POSTPONE_WORDS = "tạm hoãn|hoãn|tạm dừng|dừng|dời|lùi|gia hạn|thông báo sau"
 CANCELLED = re.compile(rf"\b(?:{CANCEL_WORDS})\b", re.I)
 POSTPONED = re.compile(rf"\b(?:{POSTPONE_WORDS})\b", re.I)
 STATUS_FIELD = re.compile(
-    rf"(?:(?:sẽ|đã|bị|tạm) )*(?:{CANCEL_WORDS}|{POSTPONE_WORDS})\b.*|.*\bthông báo sau\b.*", re.I
+    rf"(?:(?:sẽ|đã|bị|được|tạm) )*(?:{CANCEL_WORDS}|{POSTPONE_WORDS})\b.*|.*\bthông báo sau\b.*",
+    re.I,
 )
 # An audience such as `Sinh viên đã hủy học phần` is not a status, so this wider
 # form applies after the audience field only.
-STATUS_NOTE = re.compile(rf".*\b(?:đã|bị|tạm) (?:{CANCEL_WORDS}|{POSTPONE_WORDS})\b.*", re.I)
+STATUS_NOTE = re.compile(rf".*\b(?:đã|bị|được|tạm) (?:{CANCEL_WORDS}|{POSTPONE_WORDS})\b.*", re.I)
+DEADLINE_WORD = re.compile(r"\bhạn\b", re.I)
+# A date is new only after wording such as `sang`, `Dời lịch:` or `Gia hạn`. Without
+# it, as in `Hoãn buổi ngày 20/12/2026`, the field may name the old date.
 NEW_DATE = re.compile(
-    r"\b(?:sang|đến|tới|qua|vào)\b.{0,25}?(?<!\d)(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?)(?!\d)", re.I
+    r"(?:\b(?:sang|đến|tới|qua|vào)\b|\b(?:dời|lùi)\b[^\d:]*:|\bgia hạn\b).{0,25}?"
+    r"(?<![\d.])(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|\d{1,2}\.\d{1,2}\.\d{4})(?!\d)",
+    re.I,
 )
 
 
@@ -94,9 +101,17 @@ def run_extractor(extract: Extractor, notice: Notice) -> Annotation:
     return annotation
 
 
+def _parse_day(value: str, reference: date | None) -> tuple[date | None, bool]:
+    # The shared parser reads `/` and `-`; notices also write 15.01.2027.
+    return normalize_date(re.sub(r"(?<=\d)\.(?=\d)", "/", value), reference)
+
+
 def _is_status(value: str, index: int) -> bool:
     if STATUS_FIELD.fullmatch(value):
         return True
+    if TIME_FIELD.fullmatch(value):
+        # `Hạn nộp được gia hạn đến 30/12/2026` moves a date that `Hạn` alone cannot read.
+        return bool(POSTPONED.search(value) and NEW_DATE.search(value))
     return (
         index > 1
         and not value.casefold().startswith(("nếu ", "hồ sơ "))
@@ -109,8 +124,9 @@ def extract_demo(notice: Notice) -> Annotation:
 
     `Hạn`, `Bắt đầu` and `Diễn ra` fields become `DEADLINE`, `START` and
     `EVENT_TIME` arguments. A field such as `Tạm hoãn` or `Hủy` stays in the
-    sentence without a span. A postponement that names its new date, such as `Hoãn
-    sang 27/12/2026`, becomes an `EVENT_TIME` argument. Each line must fit a single
+    sentence without a span. A status field that names its new date becomes an
+    argument instead: `DEADLINE` for wording such as `Gia hạn đến 27/12/2026`, and
+    `EVENT_TIME` for wording such as `Hoãn sang 27/12/2026`. Each line must fit a single
     prepared sentence. Reject malformed fields instead of silently treating arbitrary
     prose as a model prediction. Raise InvalidInput when a line does not follow the
     format.
@@ -137,19 +153,19 @@ def extract_demo(notice: Notice) -> Annotation:
                     continue
                 label = "TIME"
                 start += moved.start(1)
+                # `Gia hạn` and `dời hạn` name a deadline; the timeline places other dates.
+                role = "DEADLINE" if DEADLINE_WORD.search(value) else "EVENT_TIME"
                 value = moved.group(1)
-                day, inferred = normalize_date(value, notice.reference_date)
+                day, inferred = _parse_day(value, notice.reference_date)
                 args.append(
-                    Argument(
-                        span_id=span_id, role="EVENT_TIME", normalized_date=day, inferred=inferred
-                    )
+                    Argument(span_id=span_id, role=role, normalized_date=day, inferred=inferred)
                 )
             elif time:
                 label = "TIME"
                 role = TIME_FIELDS[time.group(1).casefold()]
                 start += time.start(2)
                 value = time.group(2)
-                day, inferred = normalize_date(value, notice.reference_date)
+                day, inferred = _parse_day(value, notice.reference_date)
                 args.append(
                     Argument(span_id=span_id, role=role, normalized_date=day, inferred=inferred)
                 )

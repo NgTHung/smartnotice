@@ -20,7 +20,7 @@ Hội thảo AI | K24 | Diễn ra 08/01/2027 | Hội trường A
 Hội thảo AI | Tạm hoãn
 ```
 
-The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027` or `Dời đến 30/12/2026` gives the new date. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
+The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
 
 ## Divide integration work
 
@@ -76,15 +76,15 @@ A revision updates the event as follows:
 |---|---|
 | A `DEADLINE`, `START` or `EVENT_TIME` date moves | The task takes the new date. The change carries the alert `earlier` or `later`; `earlier` wins when dates move both ways. |
 | The evidence sentence says `hủy`, `huỷ` or `bãi bỏ` outside annotated spans | `source_status` becomes `cancelled`. If the notice has no date, the event keeps its known dates. The calendar marks the event cancelled. |
-| The sentence says `hoãn`, `dừng`, `dời`, `lùi` or `thông báo sau` outside annotated spans and gives no date | `source_status` becomes `postponed` and the old dates are dropped. A later dated notice sets it back to `scheduled` with the alert `resumed`. |
-| The new date follows a postponement word, as in `Dời đến 30/12/2026` | The event stays `scheduled`. The date moves the only date field the event had, or `event_date` otherwise. |
+| The sentence says `hoãn`, `dừng`, `dời`, `lùi`, `gia hạn` or `thông báo sau` outside annotated spans and gives no date | `source_status` becomes `postponed` and the old dates are dropped. A later dated notice sets it back to `scheduled` with the alert `resumed`. |
+| The new date follows a postponement word, as in `Dời đến 30/12/2026` | The event stays `scheduled`. The date moves the only date field the event had, or `event_date` otherwise. `Gia hạn` always moves the deadline. |
 | A date disappears without a status word | The field becomes empty, with the alert `removed`. |
 | The notice has no audience, channel, condition or document spans | The task keeps those values from the previous notice. `basis` holds that notice's text and spans as evidence. |
 | The reference date is older than the current version's | The tracker records an `ignored` change with the older values and leaves the task unchanged. Web text without a publication date applies in arrival order. |
 | The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
 | Another line on the page changes | The task keeps its version. Omission never cancels a task. |
 
-Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. The keyword rules read only the demo-format or extractor-provided evidence sentences; a wording outside these lists leaves the event `scheduled`. Check the highlighted evidence before acting on a status change.
+Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. The keyword rules read only the demo-format or extractor-provided evidence sentences; a wording outside these lists leaves the event `scheduled`. Two known limits: `Diễn ra 20/12/2026 | Tạm hoãn` stays `scheduled` because the notice still states a date, and `Hoãn buổi ngày 20/12/2026` reads that date as the old one. Check the highlighted evidence before acting on a status change.
 
 The history holds summaries, evidence sentences and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
 
@@ -122,7 +122,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
 | 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor or session pool is full. |
-| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, the store is full or the database cannot be written. An open session keeps its data in memory and saves it with the next change. |
+| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
 
