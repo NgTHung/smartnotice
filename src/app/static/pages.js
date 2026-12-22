@@ -122,10 +122,12 @@ function localWatcher() {
  </details>`;
 }
 
-export function feeds(board) {
+export function feeds(board, automatic, lastCheck) {
   return `<div class="wide sources"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div>
  <section class="card panelBox">
  <div class="spread">
+ <div><label class="row"><input id="automatic" class="check" type="checkbox" ${automatic ? 'checked' : ''}>Tự cập nhật lịch</label>
+ <small id="lastCheck">${esc(lastCheck)}</small></div>
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}

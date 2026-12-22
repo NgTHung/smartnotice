@@ -2,18 +2,24 @@
 let token;
 const KEY = 'smartnotice.workspace';
 
-export async function request(path, method = 'GET', body) {
+export async function request(path, method = 'GET', body, signal) {
+  const session = token;
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/v1/' + path, { method, headers, body: JSON.stringify(body) });
+  const response = await fetch('/v1/' + path, {
+    method,
+    headers,
+    signal,
+    body: JSON.stringify(body),
+  });
   if (response.status === 204) {
     if (path === 'session') token = null;
     return;
   }
   const result = await response.json();
   if (!response.ok) {
-    if (response.status === 401) token = null;
+    if (response.status === 401 && token === session) token = null;
     throw Object.assign(new Error(result.detail || 'Request failed'), {
       status: response.status,
       code: result.code,

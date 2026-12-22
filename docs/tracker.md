@@ -32,7 +32,9 @@ Open `Hộp tin` to review uncertain email tasks. Expand `Xem nội dung thông 
 
 Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
 
-Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering and email review grouping. The app itself runs directly from FastAPI.
+`Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 30 seconds and loads the timeline only when it finds changes. Checks pause during edits, on the account page, in hidden tabs and after five minutes without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
+
+Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, email review grouping and refresh behavior. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 
@@ -152,7 +154,7 @@ For `UNCLEAR`, the first question policy recognizes an explicit list such as `K2
 
 ## Poll local sources
 
-On the local service at port 8000, open `Nguồn tin` → `Theo dõi nguồn trên máy này` to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select `Làm mới lịch` under `Nguồn tin` to see the results.
+On the local service at port 8000, open `Nguồn tin` → `Theo dõi nguồn trên máy này` to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. The dashboard checks for [timeline updates](#check-for-timeline-updates) from that session.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once

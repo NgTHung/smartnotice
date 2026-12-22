@@ -1,3 +1,4 @@
+import { monitorChanges } from './sync.js';
 import { workspace } from './workspace.js';
 import {
   request,
@@ -12,7 +13,18 @@ import { calendar, filter, item, reset, visible } from './schedule.js';
 import { detail, reviewMail, removeEvent } from './details.js';
 import { inbox, feeds, importDialog, sourceEvents } from './pages.js';
 import { createEvent } from './personal.js';
-import { anchor, dateKeys, schoolEvent, esc, plus, iso, fmt, todayInVietnam } from './model.js';
+import {
+  alerts,
+  anchor,
+  dateKeys,
+  schoolEvent,
+  esc,
+  plus,
+  iso,
+  fmt,
+  todayInVietnam,
+  timestamp,
+} from './model.js';
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus } from './ui.js';
 
 let board,
@@ -26,6 +38,10 @@ let now = todayInVietnam(),
   cursor = new Date(now),
   page = 0,
   view = 0;
+const idleLimit = 5 * 60 * 1000;
+let automatic = true,
+  lastActivity = Date.now(),
+  lastCheck = '';
 const overrides = new Map();
 const find = (id) => events.find((e) => e.id === id);
 const revisions = () =>
@@ -136,7 +152,7 @@ function render() {
  ${page === 3 ? '' : btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện')}
  ${btn('account', '<span class="avatar">SV</span>', page === 3 ? 'user selected' : 'user', 'Tài khoản sinh viên')}
  </div></header>
- <main>${[() => calendar(events, cursor, view, now), () => inbox(events, revisions()), () => feeds(board), account][page]()}<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer></main>${nav(true)}`;
+ <main>${[() => calendar(events, cursor, view, now), () => inbox(events, revisions()), () => feeds(board, automatic, lastCheck), account][page]()}<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer></main>${nav(true)}`;
   for (const button of document.querySelectorAll('.grid .date')) {
     button.tabIndex = button.closest('.pick') ? 0 : -1;
     if (button.classList.contains('today')) button.setAttribute('aria-current', 'date');
@@ -146,6 +162,9 @@ function render() {
 }
 function clearSession(message) {
   board = null;
+  automatic = true;
+  lastCheck = '';
+  lastActivity = Date.now();
   personal = [];
   events = [];
   preferences = [];
@@ -255,6 +274,7 @@ function openSession(demo, key) {
       return next;
     },
     (next) => {
+      checked();
       now = todayInVietnam();
       const first = next.events.map(anchor).find(Boolean);
       cursor =
@@ -426,6 +446,7 @@ document.addEventListener('click', (ev) => {
     return run(
       () => request('timeline'),
       () => {
+        checked();
         render();
         notify('Đã làm mới lịch');
       }
@@ -623,7 +644,82 @@ async function checkService(button) {
   button.disabled = false;
 }
 
+function checked(error = false) {
+  lastCheck = !automatic
+    ? 'Đã tắt trong phiên này'
+    : error
+      ? 'Chưa thể cập nhật lịch. Sẽ tự thử lại.'
+      : 'Kiểm tra mỗi 30 giây khi đang dùng · Lần cuối ' + timestamp(Date.now());
+  const label = el('#lastCheck');
+  if (label) label.textContent = lastCheck;
+}
+
+const checkChanges = monitorChanges({
+  current: () =>
+    automatic &&
+    !document.hidden &&
+    !busy &&
+    !dialog.open &&
+    page !== 3 &&
+    Date.now() - lastActivity < idleLimit
+      ? board
+      : null,
+  read: (path) => request(path, 'GET', undefined, AbortSignal.timeout(10000)),
+  update(next, after) {
+    checked();
+    if (!next) return;
+    const focused = document.activeElement;
+    const action = focused.dataset.act;
+    const expanded = [...document.querySelectorAll('main details[open]')].map((node) => node.id);
+    board = next;
+    render();
+    for (const id of expanded) {
+      const node = document.getElementById(id);
+      if (node) node.open = true;
+    }
+    const target = action
+      ? el('[data-act="' + CSS.escape(action) + '"]')
+      : focused.id
+        ? document.getElementById(focused.id)
+        : null;
+    target?.focus({ preventScroll: true });
+    const changes = next.changes.filter((change) => change.seq > after);
+    const alert = changes.findLast((change) => change.alerts.length);
+    notify(
+      changes.length +
+        ' thay đổi trên lịch' +
+        (alert ? ' · ' + alerts({ attention: alert.alerts }) + ' · Xem Hộp tin' : '')
+    );
+  },
+  failed(error) {
+    if (error.status === 401) return clearSession('Phiên đã hết hạn.');
+    checked(true);
+  },
+});
+
+document.addEventListener('change', (event) => {
+  if (event.target.id !== 'automatic') return;
+  automatic = event.target.checked;
+  if (!automatic) return checked();
+  el('#lastCheck').textContent = 'Đang kiểm tra lịch…';
+  checkChanges();
+});
+
+function activity() {
+  const idle = Date.now() - lastActivity >= idleLimit;
+  lastActivity = Date.now();
+  if (idle) checkChanges();
+}
+document.addEventListener('pointerdown', activity);
+document.addEventListener('keydown', activity);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    lastActivity = Date.now();
+    checkChanges();
+  }
+});
 setInterval(() => {
+  checkChanges();
   const today = todayInVietnam();
   if (+today !== +now) {
     if (+cursor === +now) cursor = new Date(today);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { monitorChanges } from '../src/app/static/sync.js';
 import {
   sourceSummary,
   timestamp,
@@ -82,6 +83,73 @@ test('sources distinguish samples and use receipt times, not user edits or ignor
   assert.deepEqual(sourceSummary(board, 'web'), { sample: 1, imported: 1, last: 1, pending: 1 });
   assert.equal(sourceSummary(board, 'email').last, undefined);
   assert.match(timestamp('2026-12-31T17:04:00Z'), /00:04.*01\/01\/2027/);
+});
+
+test('check the cursor first and only replace the board when changes arrive', async () => {
+  let board = { changes: [] };
+  const paths = [];
+  const next = { changes: [{ seq: 1 }, { seq: 2 }], events: [task] };
+  const check = monitorChanges({
+    current: () => board,
+    read: async (path) => {
+      paths.push(path);
+      if (path === 'timeline') return next;
+      return path.endsWith('0') ? next.changes : [];
+    },
+    update: (data) => {
+      if (data) board = data;
+    },
+    failed: assert.fail,
+  });
+  await check();
+  await check();
+  assert.equal(board, next);
+  assert.deepEqual(paths, ['changes?after=0', 'timeline', 'changes?after=2']);
+});
+
+test('ignore overlapping reads and stale results after user edits or session switches', async () => {
+  let board = { changes: [{ seq: 4 }] };
+  const paths = [];
+  const deferred = Promise.withResolvers();
+  const check = monitorChanges({
+    current: () => board,
+    read: (path) => {
+      paths.push(path);
+      return deferred.promise;
+    },
+    update: assert.fail,
+    failed: assert.fail,
+  });
+  const first = check();
+  await check();
+  board = { changes: [] };
+  deferred.resolve([{ seq: 5 }]);
+  await first;
+  board = null;
+  await check();
+  assert.deepEqual(paths, ['changes?after=4']);
+});
+
+test('retry a failed timeline read from the same cursor and protect an open editor', async () => {
+  let board = { changes: [{ seq: 2 }] };
+  const paths = [];
+  const errors = [];
+  const check = monitorChanges({
+    current: () => board,
+    read: async (path) => {
+      paths.push(path);
+      if (path !== 'timeline') return [{ seq: 3 }];
+      if (!errors.length) throw new Error('offline');
+      board = null;
+      return { changes: [{ seq: 3 }] };
+    },
+    update: assert.fail,
+    failed: (error) => errors.push(error.message),
+  });
+  await check();
+  await check();
+  assert.deepEqual(errors, ['offline']);
+  assert.deepEqual(paths, ['changes?after=2', 'timeline', 'changes?after=2', 'timeline']);
 });
 
 test('school dates follow the tracker priority and discard stale local dates', () => {
