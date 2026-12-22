@@ -33,7 +33,7 @@ class InvalidCredentials(TrackerError):
 
 
 class TooManyAttempts(TrackerError):
-    """Pause logins for one username after repeated failures."""
+    """Pause logins for one username or client address after too many attempts."""
 
     status, code = 429, "too_many_attempts"
 

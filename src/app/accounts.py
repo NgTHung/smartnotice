@@ -189,13 +189,22 @@ class Accounts:
             )
             return token if cursor.rowcount == 1 else None
 
-    def active(self, login: str) -> bool:
-        """Report whether a token hash belongs to a login that has not ended."""
+    def owner(self, login: str) -> str | None:
+        """Return the username behind a token hash, or None if that login has ended."""
         if not self.path.exists():
-            return False
+            return None
         with self._db() as db:
-            query = "SELECT 1 FROM logins WHERE token_hash = ? AND expires > ?"
-            return db.execute(query, (login, self.clock())).fetchone() is not None
+            query = "SELECT username FROM logins WHERE token_hash = ? AND expires > ?"
+            row = db.execute(query, (login, self.clock())).fetchone()
+        return row[0] if row else None
+
+    def ended(self, logins: set[str]) -> set[str]:
+        """Return the token hashes among `logins` whose login has ended."""
+        if not logins or not self.path.exists():
+            return set(logins)
+        with self._db() as db:
+            rows = db.execute("SELECT token_hash FROM logins WHERE expires > ?", (self.clock(),))
+            return logins - {row[0] for row in rows}
 
     def logout(self, login: str) -> None:
         """End the login with this token hash."""
@@ -205,10 +214,11 @@ class Accounts:
 
 
 class LoginThrottle:
-    """Limit password checks per username within a fixed window, in memory.
+    """Limit password checks per key within a fixed window, in memory.
 
-    Unknown usernames count as well, so a pause does not reveal an account. When
-    more than `capacity` usernames are tracked, the oldest window is dropped.
+    A key is a username or a client address. Unknown usernames count as well, so a
+    pause does not reveal an account. When more than `capacity` keys are tracked,
+    the oldest window is dropped.
     """
 
     def __init__(
@@ -229,22 +239,22 @@ class LoginThrottle:
     def __len__(self) -> int:
         return len(self._seen)
 
-    def wait(self, username: str) -> int:
+    def wait(self, key: str) -> int:
         """Count one attempt and return 0, or return the seconds until the next is allowed."""
         now = self.clock()
         with self._guard:
-            started, count = self._seen.get(username, (now, 0))
+            started, count = self._seen.get(key, (now, 0))
             if now - started >= self.window:
-                del self._seen[username]
+                del self._seen[key]
                 started, count = now, 0
             if count >= self.attempts:
                 return ceil(started + self.window - now)
-            self._seen[username] = (started, count + 1)
+            self._seen[key] = (started, count + 1)
             if len(self._seen) > self.capacity:
                 del self._seen[next(iter(self._seen))]
             return 0
 
-    def clear(self, username: str) -> None:
-        """Forget the attempts of a username after a successful login."""
+    def clear(self, key: str) -> None:
+        """Forget the attempts of a key after a successful login."""
         with self._guard:
-            self._seen.pop(username, None)
+            self._seen.pop(key, None)

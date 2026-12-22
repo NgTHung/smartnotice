@@ -3,13 +3,18 @@
 import io
 import json
 import re
+import sqlite3
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Semaphore
 
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import accounts as module
+from smartnotice.app import api as service
 from smartnotice.app.accounts import LOGIN_SECONDS, Accounts, LoginThrottle, login_required_from_env
 from smartnotice.app.api import create_app
+from smartnotice.app.clients import client_key
 from smartnotice.app.store import Store
 from smartnotice.cli import main
 
@@ -126,7 +131,7 @@ def test_add_keeps_an_existing_account(accounts):
 def test_reading_a_missing_file_does_not_create_it(tmp_path):
     empty = Accounts(tmp_path / "accounts.sqlite3")
     assert empty.login(USER, PASSWORD) is None
-    assert not empty.active("0" * 64)
+    assert empty.owner("0" * 64) is None and empty.ended({"0" * 64}) == {"0" * 64}
     assert empty.list() == []
     assert not empty.path.exists()
 
@@ -230,6 +235,128 @@ def test_repeated_failures_pause_one_username(client, accounts):
     _refused(paused, 429, "too_many_attempts")
     assert int(paused.headers["Retry-After"]) > 0
     assert _login(client, username="student-02").status_code == 200
+
+
+def test_random_usernames_pause_their_address_but_no_other(accounts, monkeypatch):
+    monkeypatch.setattr(service, "ADDRESS_ATTEMPTS", 3)
+    app = create_app(accounts=accounts, require_login=True)
+    attacker = TestClient(app, client=("203.0.113.7", 5000))
+    for number in range(3):
+        _refused(_login(attacker, username=f"nobody-{number}"), 401, "invalid_credentials")
+    paused = _login(attacker, username="nobody-3")
+    _refused(paused, 429, "too_many_attempts")
+    assert int(paused.headers["Retry-After"]) > 0
+    assert _login(TestClient(app, client=("198.51.100.9", 5000))).status_code == 200
+
+
+def test_a_paused_address_cannot_pause_more_usernames(accounts, monkeypatch):
+    monkeypatch.setattr(service, "ADDRESS_ATTEMPTS", 1)
+    app = create_app(accounts=accounts)
+    attacker = TestClient(app, client=("203.0.113.7", 5000))
+    for _ in range(12):
+        _login(attacker, password=OTHER)
+    assert _login(TestClient(app, client=("198.51.100.9", 5000))).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("host", "key"),
+    [
+        ("203.0.113.7", "203.0.113.7"),
+        ("::ffff:203.0.113.7", "203.0.113.7"),
+        ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ("testclient", "testclient"),
+        (None, "unknown"),
+    ],
+)
+def test_addresses_of_one_subscriber_share_a_key(host, key):
+    assert client_key(host) == key
+
+
+@pytest.fixture
+def held_checks(monkeypatch):
+    """Hold every password check until `release` is set; `started` counts the held ones."""
+    started, release = Semaphore(0), Event()
+    verify = module._matches
+
+    def held(password, stored):
+        started.release()
+        assert release.wait(10)
+        return verify(password, stored)
+
+    monkeypatch.setattr(module, "_matches", held)
+    yield started, release
+    release.set()
+
+
+def test_a_login_waits_for_a_free_password_check(client, held_checks):
+    started, release = held_checks
+    with ThreadPoolExecutor(service.MAX_PASSWORD_CHECKS + 1) as pool:
+        for number in range(service.MAX_PASSWORD_CHECKS):
+            pool.submit(_login, client, username=f"nobody-{number}")
+        for _ in range(service.MAX_PASSWORD_CHECKS):
+            assert started.acquire(timeout=10)
+        waiting = pool.submit(_login, client)
+        assert not started.acquire(timeout=0.2)  # The extra check must not start yet.
+        assert not waiting.done()
+        release.set()
+        assert waiting.result(10).status_code == 200
+
+
+def test_a_login_gives_up_when_no_password_check_ends(client, held_checks, monkeypatch):
+    monkeypatch.setattr(service, "LOGIN_WAIT_SECONDS", 0.05)
+    started, release = held_checks
+    with ThreadPoolExecutor(service.MAX_PASSWORD_CHECKS) as pool:
+        for number in range(service.MAX_PASSWORD_CHECKS):
+            pool.submit(_login, client, username=f"nobody-{number}")
+        for _ in range(service.MAX_PASSWORD_CHECKS):
+            assert started.acquire(timeout=10)
+        _refused(_login(client), 503, "busy")
+        release.set()
+    assert _login(client).status_code == 200
+
+
+def test_ended_logins_free_their_sessions(client, accounts, monkeypatch):
+    monkeypatch.setattr(service, "MAX_SESSIONS", 2)
+    accounts.add("student-02", PASSWORD)
+    first, second = _bearer(_login(client)), _bearer(_login(client, username="student-02"))
+    ended = [_start(client, first) for _ in range(2)]
+    _refused(client.post("/v1/sessions", json={}, headers=second), 503, "busy")
+    accounts.set_disabled(USER, True)
+    kept = _start(client, second)
+    _refused(client.get("/v1/timeline", headers=ended[0]), 401, "session_required")
+    _start(client, second)
+    assert client.get("/v1/timeline", headers=kept).status_code == 200
+
+
+def test_one_account_cannot_take_every_session(client, accounts, monkeypatch):
+    monkeypatch.setattr(service, "MAX_ACCOUNT_SESSIONS", 2)
+    accounts.add("student-02", PASSWORD)
+    logins = [_bearer(_login(client)) for _ in range(2)]
+    session = _start(client, logins[0])
+    _start(client, logins[1])
+    for login in logins:
+        _refused(client.post("/v1/sessions", json={}, headers=login), 503, "busy")
+    _start(client, _bearer(_login(client, username="student-02")))
+    assert client.delete("/v1/session", headers=session).status_code == 204
+    _start(client, logins[1])
+
+
+def test_open_sessions_without_login_have_no_account_limit(accounts, monkeypatch):
+    monkeypatch.setattr(service, "MAX_ACCOUNT_SESSIONS", 1)
+    with TestClient(create_app(accounts=accounts)) as api:
+        for _ in range(3):
+            assert api.post("/v1/sessions", json={}).status_code == 201
+
+
+def test_an_unreadable_account_file_does_not_stop_the_cleanup(client, accounts, monkeypatch):
+    session = _start(client, _bearer(_login(client)))
+
+    def fail(logins):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(accounts, "ended", fail)
+    _start(client, _bearer(_login(client)))
+    assert client.get("/v1/timeline", headers=session).status_code == 200
 
 
 def test_throttle_reopens_after_its_window_and_stays_bounded():

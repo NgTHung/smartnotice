@@ -94,9 +94,13 @@ Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login
 2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
 3. Send `POST /v1/auth/logout` with the login token.
 
-A login lasts 12 hours and does not extend with use. Logout ends that login and its sessions. A password reset, `disable`, `enable` or `delete` ends every login of the account, and its sessions fail on their next request. Saved workspaces do not belong to an account: they stay reachable by their key, and calendar URLs never need a login. The [school notice](#show-school-notices) routes stay public too.
+A login lasts 12 hours and does not extend with use. Logout ends that login and its sessions. A password reset, `disable`, `enable` or `delete` ends every login of the account. Its sessions fail on their next request and give up their places in the session pool within 30 seconds. One account can hold eight open sessions; a further one returns `busy` until the user closes one. Saved workspaces do not belong to an account: they stay reachable by their key, and calendar URLs never need a login. The [school notice](#show-school-notices) routes stay public too.
 
-After ten failed attempts for one username, the service rejects its logins until 15 minutes after the first of them, even with the right password. Restarting the service clears the count. Anyone who knows a username can cause this pause, so a public deployment also needs request limits at its proxy.
+After ten failed attempts for one username, the service rejects its logins until 15 minutes after the first of them, even with the right password. Anyone who knows a username can cause this pause.
+
+Each client address can send 100 logins in 15 minutes, right or wrong, before it gets the same `too_many_attempts` answer. This keeps one client from occupying every password check with random usernames. IPv6 addresses count per /64 network, and people behind one router share an address. A login waits up to three seconds for a free check and then returns `busy`. Restarting the service clears both counts.
+
+Behind a proxy, set `FORWARDED_ALLOW_IPS` to the address or network of the proxy. Otherwise all visitors share the limit of the proxy's address, and one of them can block every login. Do not use `*`, because clients could then forge their address. These limits do not stop an attacker with many addresses, so a public deployment also needs request limits at its proxy.
 
 Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted scrypt password hashes and SHA-256 hashes of login tokens. The scrypt parameters N=2^14, r=8 and p=5 follow the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Each check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row.
 
@@ -166,7 +170,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 
 | HTTP | `code` | Client action |
 |---|---|---|
-| 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
+| 401 | `session_required` | Start a new session. The previous one closed, expired, lost its login or was lost in a restart. |
 | 401 | `login_required` | Log in again, then start a new session. The login is missing, expired or ended. |
 | 401 | `invalid_credentials` | Ask for the username and password again. A disabled account gives the same answer. |
 | 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A saved workspace or calendar may have expired or been deleted. |
@@ -176,11 +180,11 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. |
+| 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. The username or the client address made too many attempts. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor, session pool or login check is full. |
+| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, or the extractor, session pool or login check is full. |
 | 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
