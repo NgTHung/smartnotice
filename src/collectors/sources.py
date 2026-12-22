@@ -1,6 +1,5 @@
 """Configure public university listings and find article links on them."""
 
-import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
@@ -8,10 +7,8 @@ from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
 from bs4 import BeautifulSoup, Tag
 
-from .articles import displayed_date, title_reason
+from .articles import FILE_PATH, displayed_date, title_reason
 from .web import CollectionPolicyError, WebCollector
-
-_FILES = re.compile(r"\.(?:pdf|jpe?g|png|gif|webp|zip|rar|docx?|xlsx?|pptx?)$", re.I)
 
 
 @dataclass(frozen=True)
@@ -116,7 +113,7 @@ def discover_links(raw: bytes, url: str, source: Source) -> list[ArticleLink]:
         title = unicodedata.normalize("NFC", anchor.get_text(" ", strip=True))
         if (
             not title
-            or _FILES.search(target.path)
+            or FILE_PATH.search(target.path)
             or link in found
             or link in {url, source.listing_url}
         ):

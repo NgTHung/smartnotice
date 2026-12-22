@@ -115,6 +115,17 @@ def test_each_source_is_read_from_listing_to_article(monkeypatch, name):
         ("Danh sách sinh viên nhận học bổng", "excluded_title"),
         ("DSSV hoàn tất chương trình", "excluded_title"),
         ("Kết quả học bổng", "excluded_title"),
+        ("Thông báo về việc công bố kết quả xét tốt nghiệp", "excluded_title"),
+        ("Thông báo V/v kết quả học bổng", "excluded_title"),
+        ("[HK1] Kết quả rèn luyện", "excluded_title"),
+        ("TB Kết quả đăng ký sinh hoạt công dân", "excluded_title"),
+        ("Hệ LTCQ, VLVH_Kết quả xét học bổng", "excluded_title"),
+        ("Tra cứu kết quả điểm rèn luyện", "excluded_title"),
+        ("Khen thưởng sinh viên đạt kết quả tốt nghiệp loại Giỏi", "eligible"),
+        ("Thông báo đăng ký phúc khảo kết quả thi", "eligible"),
+        ("Thông báo đánh giá kết quả rèn luyện học kỳ 1", "eligible"),
+        ("Thông báo thời khoá biểu học kỳ 2", "eligible"),
+        ("THÔNG BÁO THỜI KHOÁ BIỂU HỌC KỲ 2", "eligible"),
         ("Thư mời hội thảo học bổng", "excluded_title"),
         ("LỄ TRAO HỌC BỔNG NĂM 2026", "excluded_title"),
         ("Thông báo lễ trao học bổng", "excluded_title"),
@@ -311,6 +322,24 @@ def test_dated_instruction_beside_an_attachment_is_kept_for_review():
         ("Mã SV|Số tiền", ["31231020001|5.000.000", "31231020002|5.000.000"]),
         ("Họ tên|Ngày sinh", ["Người Một|01/02/2005", "Người Hai|03/04/2005"]),
         ("STT|MSSV", ["1|2312xxxx", "2|2412xxxx"]),
+        ("Họ và tên|Ngày sinh", ["Người Một|1/2/2005", "Người Hai|3/4/2005"]),
+        ("Họ và tên|Ngày sinh", ["Người Một|01-02-2005", "Người Hai|03-04-2005"]),
+        ("Họ và tên|Ngày sinh", ["Người Một|01.02.05", "Người Hai|03.04.05"]),
+        ("Họ và tên|Ngày, tháng, năm sinh", ["Người Một|2005-02-01"]),
+        ("Sinh viên|Ngày sinh", ["Người Một|1/2/2005", "Người Hai|3/4/2005"]),
+        ("Họ và tên|MSV", ["Người Một|23120001", "Người Hai|23120002"]),
+        ("Họ|Tên|Ngày sinh", ["Người|Một|1/2/2005", "Người|Hai|3/4/2005"]),
+        ("Họ đệm|Tên|MSSV", ["Người|Một|23120001"]),
+        ("Họ và tên|MSSV", ["Người Một|23120001"]),
+        ("Họ và tên|Người Một", ["MSSV|23120001"]),
+        ("MSSV - Họ tên|Lớp", ["23120001 - Người Một|K23"]),
+        # A contact column does not hide the student column beside it.
+        ("Họ tên|Điện thoại|MSSV", ["Người Một|0901234567|23120001"]),
+        # Rows of another length are not matched to a contact column.
+        ("Họ tên|Điện thoại|Lớp", ["Người Một|0901234567|K23", "MSSV|23120001"]),
+        # A contact row above the list does not label the student column.
+        ("Hỗ trợ|Gọi 02838350001", ["Họ tên|MSSV", "Người Một|23120001"]),
+        ("Hỗ trợ|Gọi hotline", ["Họ tên|MSSV", "Người Một|23120001"]),
     ],
 )
 def test_personal_rosters_are_rejected_before_any_text_is_returned(header, rows):
@@ -329,11 +358,71 @@ def test_instructions_that_mention_personal_fields_are_not_a_roster():
     body = (
         "<table><tr><td>Thời gian</td><td>Hướng dẫn</td></tr><tr><td>Từ 01/12/2026 đến"
         " 05/12/2026</td><td>Sinh viên đăng ký, kiểm tra họ tên, ngày sinh, MSSV và gọi 02838350001"
-        " hoặc 02838350002 khi cần.</td></tr><tr><td>06/12/2026</td><td>Nộp phí vào tài khoản của"
-        " trường, số 0071001234, ghi rõ mã sinh viên trong nội dung.</td></tr>"
+        " hoặc 02838350002 khi cần.</td></tr><tr><td>06/12/2026</td><td>Ghi rõ mã sinh viên"
+        " và mã lệ phí 0071001234 trong nội dung chuyển khoản theo mẫu.</td></tr>"
         "<tr><td>07/12/2026</td><td>Hoàn thành</td></tr></table>"
     )
     assert parse_article(page(body=body), SOURCES["hcmus-student"]).date_status == "unverified"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        ["Cú pháp|MSSV - Họ tên", "Số tài khoản|0071001234", "Điện thoại|02838350001"],
+        ["Bộ phận|Số điện thoại", "Hỗ trợ MSSV, họ tên|02838350001", "Học phí|02838350002"],
+        ["Nội dung|MSSV - Họ tên", "Ví dụ|23120001 - Nguyễn Văn A", "Số tiền|5000000"],
+        ["Nội dung|Ghi chú", "Sửa họ tên, MSSV|Gọi 02838350001"],
+        ["Mã lớp|Ghi chú", "1234567|Ghi rõ MSSV"],
+        ["Thông tin|Họ tên, ngày sinh, MSSV", "Hạn nộp|30/12/2026", "Trả kết quả|5/1/2027"],
+    ],
+)
+def test_contact_and_payment_tables_are_not_rosters(rows):
+    table = "".join(f"<tr><td>{row.replace('|', '</td><td>')}</td></tr>" for row in rows)
+    article = parse_article(page(body=f"{BODY}<table>{table}</table>"), SOURCES["hcmus-student"])
+    assert rows[1].split("|")[1] in article.text
+
+
+def test_bookmark_anchors_keep_their_text():
+    sentence = "Sinh viên đăng ký học phần trước ngày 30/12/2026."
+    for body in (f'<p><a name="_Hlk1">{sentence}</a></p>', f'<a name="top"><p>{sentence}</p>'):
+        assert parse_article(page(body=body), SOURCES["hcmus-student"]).text == sentence
+
+
+@pytest.mark.parametrize(
+    ("link", "warnings"),
+    [
+        ('<a href="https://hcmus.edu.vn/a">File đính kèm</a>', ("attachment_context_review",)),
+        ('<a href="/uploads/Mau%20don.PDF?v=1">Mẫu đơn</a>', ("attachment_context_review",)),
+        ('<a href="https://hcmus.edu.vn/huong-dan">Hướng dẫn</a>', ()),
+        ('<a href="http://[bad/a.pdf">Hỏng</a>', ()),
+    ],
+)
+def test_linked_attachments_add_a_warning(link, warnings):
+    article = parse_article(page(body=BODY + link), SOURCES["hcmus-student"])
+    assert article.warnings == warnings
+
+
+@pytest.mark.parametrize(
+    ("metadata", "status"),
+    [
+        ("2020-01-01T08:00:00+07:00", "conflict"),
+        ("2026-12-17T18:00:00+00:00", "unverified"),
+        ("hôm qua", "invalid"),
+    ],
+)
+def test_listed_dates_are_compared_with_the_page_metadata(metadata, status):
+    raw = page("ueh-training", metadata=metadata)
+    listed = date(2026, 12, 18)
+    article = parse_article(raw, SOURCES["ueh-training"], listed_date=listed)
+    assert (article.date_candidate, article.date_status) == (listed, status)
+    assert parse_article(raw, SOURCES["ueh-training"]).date_status == "missing"
+
+
+@pytest.mark.parametrize("office", ["P. Đào tạo", "TP. Hồ Chí Minh", "phòng ThS. Lan"])
+def test_abbreviations_do_not_separate_an_action_from_its_date(office):
+    body = f"Sinh viên xem file đính kèm và nộp hồ sơ tại {office} trước ngày 30/12."
+    article = parse_article(page(body=body), SOURCES["hcmus-student"])
+    assert article.warnings == ("attachment_context_review",)
 
 
 def test_oversized_pages_are_rejected_without_processing():

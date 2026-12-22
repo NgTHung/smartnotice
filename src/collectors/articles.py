@@ -7,6 +7,7 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup, Tag
 from smartnotice.parsers.html import parse_html
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 
 # Text extraction time grows with the number of tags. Embedded images do not count.
 MAX_TAGS = 5000
+FILE_PATH = re.compile(r"\.(?:pdf|jpe?g|png|gif|webp|zip|rar|docx?|xlsx?|pptx?)$", re.I)
 
 _TOPICS = (
     "học phần",
@@ -52,7 +54,8 @@ _TOPICS = (
 )
 # "Được công bố danh sách" describes the audience of a notice, not a published list.
 _EXCLUDED = re.compile(
-    r"kết quả|chúc mừng|thư mời|dssv|(?<!được công bố )danh sách"
+    r"(?:^|\b(?:thông báo|tb|công bố|tra cứu|về|việc|v/v)|[\]):_–-]) ?kết quả"
+    r"|chúc mừng|thư mời|dssv|(?<!được công bố )danh sách"
     r"|^(?:thông báo )?lễ trao"
     r"|^(?:ban hành )?(?:quy chế|quy định)|^quyết định|^cảnh báo|^thông tin giải đáp"
 )
@@ -82,12 +85,30 @@ _ACTION = re.compile(r"(?<!\w)(?:" + "|".join(_ACTIONS) + r")(?!\w)")
 _HANDOFF = re.compile(
     r"(?:file|tệp|tập tin|tài liệu) đính kèm|(?:file|link) sau|xem chi tiết tài liệu|trong 2 file"
 )
+# A period after these abbreviations does not end a sentence.
+_SEGMENT_END = re.compile(
+    r"\n+|(?<=[.!?;])(?<!\bp\.)(?<!\btp\.)(?<!\bq\.)(?<!\bts\.)(?<!\bgs\.)(?<!\bths\.)(?<!\bpgs\.)\s+"
+)
 _DATED = re.compile(
     r"(?:trước|chậm nhất|hạn(?: cuối| chót)?|từ|đến)[^.!?\n]{0,30}\b\d{1,2}[/.-]\d{1,2}"
 )
 _DISPLAYED = re.compile(r"(?:\w+, )?(\d{2}/\d{2}/\d{4})(?: - \d{2}:\d{2})?")
-_STUDENT_ID_HEADER = re.compile(r"\b(?:mssv|mshv|mã\s*(?:số\s*)?(?:sv|hv|sinh viên|học viên))\b")
-_NAME_HEADER = re.compile(r"\bhọ(?: và)? tên\b")
+# These labels never match inside a class or department name, which would hide a roster.
+_OTHER_NUMBER = re.compile(
+    r"\b(?:tài khoản|stk|điện thoại|sđt|hotline|liên hệ|gọi|zalo|zoom|số tiền|học phí|ví dụ)\b"
+)
+_STUDENT_ID_HEADER = re.compile(
+    r"\b(?:mssv|msv|mshv|mã\s*(?:số\s*)?(?:sv|hv|sinh viên|học viên))\b"
+)
+_NAME_HEADER = re.compile(r"\bhọ(?: và)? tên\b|\btên (?:sv|sinh viên|học viên)\b")
+_FAMILY_NAME = re.compile(r"họ(?: (?:và )?(?:chữ |tên )?(?:đệm|lót))?")
+_BIRTH_HEADER = re.compile(r"\b(?:ngày|năm) sinh\b")
+# Years outside 1940-2019 belong to deadlines rather than students.
+_BIRTHDATE = re.compile(
+    r"(?<!\d)\d{1,2}([/.-])\d{1,2}\1(?:19\d\d|20[01]\d|[4-9]\d|[01]\d)(?!\d)"
+    r"|(?<!\d)(?:19\d\d|20[01]\d)-\d{1,2}-\d{1,2}(?!\d)"
+)
+_LATE_TONE = re.compile(r"(o(?=[àáảãạèéẻẽẹ])|(?<!q)u(?=[ỳýỷỹỵ]))(\w)(?!\w)")
 _IDENTIFIER = re.compile(r"(?<!\w)(?:\d{6,12}|\d{3,10}x{2,6})(?!\w)")
 
 
@@ -114,8 +135,15 @@ class Article:
     warnings: tuple[str, ...]
 
 
+def _move_tone(match: re.Match[str]) -> str:
+    vowel, tone = unicodedata.normalize("NFD", match[2])
+    return unicodedata.normalize("NFC", match[1] + tone + vowel)
+
+
 def _fold(text: str) -> str:
-    return " ".join(unicodedata.normalize("NFC", text).casefold().split())
+    """Normalize case, spaces and tone placement, so that khoá matches khóa."""
+    text = " ".join(unicodedata.normalize("NFC", text).casefold().split())
+    return _LATE_TONE.sub(_move_tone, text)
 
 
 def title_reason(title: str) -> str:
@@ -149,11 +177,9 @@ def _publication_date(
     if len(nodes) > 1 or len(metadata) > 1:
         return None, "conflict"
     shown = nodes[0].get_text(" ", strip=True) if nodes else ""
-    if not shown:
-        return listed, "unverified" if listed else "missing"
-    candidate = displayed_date(shown)
+    candidate = displayed_date(shown) if shown else listed
     if candidate is None:
-        return None, "invalid"
+        return None, "invalid" if shown else "missing"
     if metadata:
         try:
             published = datetime.fromisoformat(metadata[0].get("content", ""))
@@ -167,13 +193,42 @@ def _publication_date(
 
 
 def _is_roster(table: Tag) -> bool:
-    # Long cells are instructions, which may mention the same field names and numbers.
-    cells = [_fold(cell.get_text(" ", strip=True)) for cell in table.select("th, td")]
-    cells = [cell for cell in cells if len(cell) <= 60]
-    if any(_STUDENT_ID_HEADER.search(cell) for cell in cells):
-        return sum(bool(_IDENTIFIER.search(cell)) for cell in cells) >= 2
-    if any(_NAME_HEADER.search(cell) for cell in cells) and any("ngày sinh" in c for c in cells):
-        return sum(displayed_date(cell) is not None for cell in cells) >= 2
+    """Report student IDs or birthdates in short cells, unless a label names other numbers."""
+    rows: dict[int, list[str]] = {}
+    for cell in table.select("th, td"):
+        text = _fold(cell.get_text(" ", strip=True))
+        # Long cells are instructions, which may mention the same field names and numbers.
+        rows.setdefault(id(cell.parent), []).append(text if len(text) <= 60 else "")
+    cells = [cell for row in rows.values() for cell in row]
+    split_name = "tên" in cells and any(_FAMILY_NAME.fullmatch(cell) for cell in cells)
+    named = split_name or any(_NAME_HEADER.search(cell) for cell in cells)
+    needed = 1 if named else 2
+    if any(_BIRTH_HEADER.search(cell) for cell in cells):
+        if sum(bool(_BIRTHDATE.search(cell)) for cell in cells) >= needed:
+            return True
+    if not any(_STUDENT_ID_HEADER.search(cell) for cell in cells):
+        return False
+    found, headers = 0, {}
+    for row in rows.values():
+        # The last row without numbers heads the rows below it. Merged cells shift
+        # columns, so a header applies only to rows of the same length.
+        if not any(map(_IDENTIFIER.search, row)):
+            headers[len(row)] = row
+        header = headers.get(len(row), [""] * len(row))
+        for index, cell in enumerate(row):
+            labels = (cell, row[index - 1] if index else "", header[index])
+            if _IDENTIFIER.search(cell) and not any(map(_OTHER_NUMBER.search, labels)):
+                found += 1
+    return found >= needed
+
+
+def _links_file(body: Tag) -> bool:
+    for anchor in body.select("a[href]"):
+        try:
+            if FILE_PATH.search(urlsplit(anchor["href"].strip()).path):
+                return True
+        except ValueError:  # A malformed address identifies no file.
+            continue
     return False
 
 
@@ -181,7 +236,7 @@ def _own_prose(body: Tag) -> str:
     """Return folded body text without links, media or hidden content."""
     # Browsers show any whitespace run as one space; only block tags break lines.
     copy = BeautifulSoup(re.sub(r"\s+", " ", str(body)), "html.parser")
-    for tag in copy.select("a, img, iframe, object, embed"):
+    for tag in copy.select("a[href], img, iframe, object, embed"):
         tag.decompose()
     return unicodedata.normalize("NFC", parse_html(str(copy))).casefold()
 
@@ -214,7 +269,7 @@ def parse_article(raw: bytes, source: Source, *, listed_date: date | None = None
     prose = _own_prose(bodies[0])
     if "nhiệm vụ của các đơn vị" in prose:
         raise NoticeRejected("staff_administration")
-    segments = re.split(r"\n+|(?<=[.!?;])\s+", prose)
+    segments = _SEGMENT_END.split(prose)
     if not any(
         _ACTION.search(segment) and (not _HANDOFF.search(segment) or _DATED.search(segment))
         for segment in segments
@@ -224,7 +279,7 @@ def parse_article(raw: bytes, source: Source, *, listed_date: date | None = None
     text = parse_html(raw, source.body_selector)
     candidate, status = _publication_date(soup, source.date_selector, listed_date)
     warnings = {
-        "attachment_context_review": _HANDOFF.search(prose),
+        "attachment_context_review": _HANDOFF.search(_fold(text)) or _links_file(bodies[0]),
         "replacement_character": "\ufffd" in text,
         "merged_table_cells": bodies[0].select_one(
             "td[rowspan], td[colspan], th[rowspan], th[colspan]"

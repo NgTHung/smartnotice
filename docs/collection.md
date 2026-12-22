@@ -27,12 +27,14 @@ A keyword rule on the title limits requests to likely student tasks. It misses r
 |---|---|
 | `body_selector_mismatch`, `title_selector_mismatch` | The page does not have exactly one body or title. Check the site layout. |
 | `excluded_title`, `outside_academic_scope` | The article title fails the keyword rule. |
-| `personal_roster` | A table pairs student IDs, or names and birthdates. |
+| `personal_roster` | A table lists student IDs or birthdates. |
 | `staff_administration` | The text assigns work to university units. |
 | `no_action_prose` | No instruction remains outside links and attachments. |
 | `oversized_body` | The body has more than 5,000 HTML tags. |
 
-The roster check covers tables only. Lists of students in plain paragraphs or images can pass, so privacy review still applies. Dates from these pages are unverified candidates. Do not copy one into `reference_date` before checking it on the source page.
+The roster check reads table cells of up to 60 characters. One student ID or birthdate is enough when the table also has a name header, and two are enough otherwise. Numbers labeled as an account, phone, meeting, amount or example do not count. Lists of students in paragraphs, long cells or images can pass, and an unlabeled phone or account number beside a student ID field can cause a rejection. Privacy review still applies.
+
+An accepted article can carry warnings. `attachment_context_review` means that the text mentions an attachment or links to a document file, `merged_table_cells` that a table may read in the wrong order, and `replacement_character` that some characters were lost. Dates from these pages are unverified candidates. Do not copy one into `reference_date` before checking it on the source page.
 
 ## Review the manifest
 
