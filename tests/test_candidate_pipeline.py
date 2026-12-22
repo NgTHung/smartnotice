@@ -270,6 +270,24 @@ def test_train_evaluate_and_predict_combined_models(
         main(["predict", *models, "--notices", str(real_notices), "--output", str(rejected)])
     assert not rejected.exists()
     assert not rejected.with_name(rejected.name + ".report.json").exists()
+    partial = pickle.loads((train_dir / "models.pkl").read_bytes())
+    del partial["models"]["lightgbm_combined"]
+    partial_models = tmp_path / "partial.pkl"
+    partial_models.write_bytes(pickle.dumps(partial))
+    partial_output = tmp_path / "partial.jsonl"
+    with pytest.raises(SystemExit, match="^1$"):
+        main(
+            [
+                "predict",
+                "--models",
+                str(partial_models),
+                "--notices",
+                str(notice_file),
+                "--output",
+                str(partial_output),
+            ]
+        )
+    assert not partial_output.exists()
 
 
 def test_development_folds_tune_on_train_and_validation_only(tmp_path, candidate_snapshot):

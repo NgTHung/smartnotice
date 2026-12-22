@@ -118,7 +118,7 @@ def _check_artifact_fields(artifact: dict) -> None:
         type(limit) is not int or limit < 1 for limit in limits.values()
     ):
         raise ValueError("Invalid checkpoint phrase limits")
-    combined = {"logistic_combined", "forest_combined"}
+    combined = {"logistic_combined", "forest_combined", "lightgbm_combined"}
     if (
         not all(isinstance(value, dict) for value in (encoders, models))
         or "combined" not in encoders
@@ -247,7 +247,11 @@ def main(argv: list[str] | None = None) -> None:
     """Run a candidate experiment command or exit with a safe input error."""
     parser = argparse.ArgumentParser(prog="smartnotice-candidates", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    train = sub.add_parser("train", help="Tune both filters with grouped train cross-validation")
+    train = sub.add_parser(
+        "train",
+        help="Tune the span filters with grouped cross-validation on train, "
+        "or on train plus validation with --development-folds",
+    )
     train.add_argument("--seed", type=int, default=DEFAULT_SEED)
     train.add_argument("--synthetic", action="store_true", help="Require synthetic fixtures")
     thresholds = train.add_mutually_exclusive_group()
@@ -264,7 +268,9 @@ def main(argv: list[str] | None = None) -> None:
     )
     evaluate = sub.add_parser("evaluate", help="Evaluate a frozen model on a named held-out split")
     evaluate.add_argument("--split", choices=HOLDOUTS, required=True)
-    predict = sub.add_parser("predict", help="Score prepared notices with both filters")
+    predict = sub.add_parser(
+        "predict", help="Score prepared notices with every combined-feature filter"
+    )
     predict.add_argument("--notices", type=Path, required=True)
     for command in (train, evaluate):
         command.add_argument("--snapshot", type=Path, required=True)

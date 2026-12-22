@@ -116,6 +116,8 @@ def _model(family, params, seed):
             colsample_bytree=0.8,
             random_state=seed,
             n_jobs=1,
+            deterministic=True,
+            force_col_wise=True,
             verbose=-1,
             **params,
         )
@@ -242,8 +244,10 @@ def train_development_filters(
     thresholds maximize pooled out-of-fold exact typed-span F1. The returned
     metrics and predictions are out-of-fold scores on the development set, so
     they include selection on those same predictions. Test documents are not
-    read. Raises ``ValueError`` if the groups overlap, if fewer than two groups
-    exist, or if any fold lacks either target class.
+    read. Raises ``ValueError`` if ``folds`` is below two, if the groups
+    overlap, if fewer than two groups exist, if any fold's fitting documents
+    lack either target class, or if no held-out candidate across all folds is
+    positive. A single held-out fold may contain only negative candidates.
     """
     if folds < 2:
         raise ValueError("Development cross-validation requires at least two folds")
