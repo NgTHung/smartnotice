@@ -6,7 +6,7 @@ The collection manifest preserves how each notice entered the corpus so the team
 
 Use public faculty and academic-office notice pages with Vietnamese academic content. Record the actual page URL, institution, notice-body CSS selector, verified publication date, and any template/update group. Use only voluntarily supplied .eml files and keep consent records outside the repository. The corpus targets belong in the [course requirements](assignment.md).
 
-The [root README](../README.md) owns collection and preparation commands. Run `uv run smartnotice collect-web --help` for options. The collector requests robots.txt before a page, checks redirected destinations, and separates requests by the configured interval or the site's larger Crawl-delay/Request-rate. It stops on HTTP errors, unavailable robots rules except 404, responses other than `text/html` or `application/xhtml+xml`, encodings other than gzip and deflate, damaged compressed bodies, and bodies above 5 MiB before or after decompression. Stored source bytes and their hashes cover the decompressed HTML. It does not bypass authentication or retry denied requests.
+The [root README](../README.md) owns collection and preparation commands. Run `uv run smartnotice collect-web --help` for options. The collector requests robots.txt before a page, checks redirected destinations, and separates requests by the configured interval or the site's larger Crawl-delay/Request-rate. It reads robots.txt again after a day. It stops on HTTP errors, unavailable robots rules except 404, responses other than `text/html` or `application/xhtml+xml`, encodings other than gzip and deflate, damaged compressed bodies, bodies above 5 MiB before or after decompression, and bodies that take over a minute to arrive. Stored source bytes and their hashes cover the decompressed HTML. It does not bypass authentication or retry denied requests.
 
 Use `--domain-holdout` for reserved web notices and `--group-id` for known templates or update families. Do not select reserved test data after looking at model errors. Review duplicate grouping before freezing split assignments.
 
@@ -35,6 +35,36 @@ A keyword rule on the title limits requests to likely student tasks. It misses r
 The roster check reads table cells of up to 60 characters. One student ID or birthdate is enough when the table also has a name header, and two are enough otherwise. Numbers labeled as an account, phone, meeting, amount or example do not count. Lists of students in paragraphs, long cells or images can pass, and an unlabeled phone or account number beside a student ID field can cause a rejection. Privacy review still applies.
 
 An accepted article can carry warnings. `attachment_context_review` means that the text mentions an attachment or links to a document file, `merged_table_cells` that a table may read in the wrong order, and `replacement_character` that some characters were lost. Dates from these pages are unverified candidates. Do not copy one into `reference_date` before checking it on the source page.
+
+## Follow listings in the background
+
+[`WebFeed`](../src/app/web_feed.py) polls the listings from one thread per source and shares the results in memory. The tracker service does not start it. A caller owns the HTTP client and the lifetime of the feed:
+
+```python
+with httpx.Client(timeout=20) as client:
+    feed = WebFeed(client, {"uit-student": SOURCES["uit-student"]})
+    feed.start()
+    ...  # Read feed.status("uit-student") and feed.notices("uit-student").
+    feed.stop()
+```
+
+A cycle runs every 30 minutes by default and at least ten minutes apart. It reads up to three listing pages, follows the 15 newest eligible links and requests at most 15 articles, unread ones first. A source holds up to 30 pages, so a notice stays available after it leaves the listing.
+
+Comparison uses the prepared text. `revision` rises when that text changes. A new page counter, script or redacted phone number leaves it unchanged. A page that reports 404 or 410 twice in a row is marked `removed` and stays readable, because a missing page does not cancel a task.
+
+| State | Meaning |
+|---|---|
+| `starting` | The first cycle is running. Notices appear as each article is read. |
+| `ok` | The last cycle finished. `skipped` counts the unusable pages by reason. |
+| `stale` | The last cycle failed. Earlier notices remain available. |
+| `error` | The last cycle failed and no notice is available. |
+| `blocked` | Robots rules exclude the source. The next check follows a day later. |
+
+One unusable article keeps its last accepted text and does not affect other articles. The cycle fails when the listing fails, an article answers 429 or sends `Retry-After`, three article requests in a row fail, every article request fails, or at least three articles are read and none matches its configured layout. `code` then holds `http_` and the status, or one of `network_error`, `layout_changed`, `redirect_refused`, `unsupported_content`, `invalid_response`, `robots_denied` and `internal`. Repeated failures double the delay up to six hours. A 403 listing waits six hours at once. `Retry-After` can extend a delay up to one day.
+
+`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost and `too_long` for text above 16,000 characters.
+
+The feed does not extract events. Automatic redaction precedes every comparison, but no person reviews these notices. Decide on that review before sending them to a model or publishing them.
 
 ## Review the manifest
 

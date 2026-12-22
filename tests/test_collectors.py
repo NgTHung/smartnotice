@@ -6,7 +6,7 @@ import httpx
 import pytest
 from smartnotice.collectors import web
 from smartnotice.collectors.local import collect_email
-from smartnotice.collectors.web import WebCollector
+from smartnotice.collectors.web import RobotsDenied, WebCollector
 from smartnotice.io import read_jsonl
 
 
@@ -360,3 +360,44 @@ def test_forbidden_redirect_targets_are_policy_errors(fake_clock, target):
                 "https://example.invalid/notice", allowed_origin="https://example.invalid"
             )
     assert "secret" not in str(error.value)
+
+
+def test_robots_rules_are_read_again_after_a_day(fake_clock):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        if request.url.path == "/robots.txt":
+            rule = "Allow" if calls.count("/robots.txt") == 1 else "Disallow"
+            return httpx.Response(200, text=f"User-agent: *\n{rule}: /")
+        return httpx.Response(200, html="ok")
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        collector = WebCollector(client)
+        collector.fetch("https://example.invalid/a")
+        fake_clock[0] += 86_000
+        collector.fetch("https://example.invalid/a")
+        assert calls.count("/robots.txt") == 1
+        fake_clock[0] += 401
+        with pytest.raises(RobotsDenied):
+            collector.fetch("https://example.invalid/a")
+    assert calls.count("/robots.txt") == 2
+
+
+def test_a_response_that_trickles_in_is_abandoned(fake_clock):
+    class Trickle(httpx.SyncByteStream):
+        def __iter__(self):
+            while True:
+                fake_clock[0] += 15
+                yield b"x"
+
+    def respond(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, headers={"content-type": "text/html"}, stream=Trickle())
+
+    started = fake_clock[0]
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(httpx.ReadTimeout):
+            WebCollector(client).fetch("https://example.invalid/a")
+    assert fake_clock[0] - started <= 90
