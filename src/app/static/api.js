@@ -22,6 +22,11 @@ export async function request(path, method = 'GET', body) {
   return result;
 }
 
+export async function serviceAvailable() {
+  const response = await fetch('/health', { signal: AbortSignal.timeout(8000) });
+  return response.ok && (await response.json()).status === 'ok';
+}
+
 export async function download(path) {
   const response = await fetch('/v1/' + path, { headers: { Authorization: 'Bearer ' + token } });
   if (!response.ok) {

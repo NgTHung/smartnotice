@@ -1878,6 +1878,38 @@ button:disabled {
 .syncActions a { align-self:center; }
 .history small, .noticeText { overflow-wrap:anywhere; }
 
+.sources > .spread {
+  margin-bottom: 18px;
+}
+.sources summary,
+.sources label {
+  font-weight: 600;
+  cursor: pointer;
+}
+.sources .row {
+  flex-wrap: wrap;
+}
+.sourceCard {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.sourceCard h3 .i {
+  color: var(--blue);
+}
+.sourceCard .soft,
+#watcher .box,
+#watcher small {
+  margin-top: 12px;
+}
+#watcher > code {
+  display: block;
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--page);
+  border-radius: 8px;
+  user-select: all;
+}
 .sourceFacts {
   display: grid;
   grid-template-columns: minmax(80px, 30%) minmax(0, 1fr);

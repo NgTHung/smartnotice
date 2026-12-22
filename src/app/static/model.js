@@ -32,6 +32,21 @@ export function timestamp(value) {
   return vietnamTime.format(new Date(value));
 }
 
+export function sourceSummary(board, source) {
+  const tasks = board.events.filter((task) => task.source === source);
+  const sample = tasks.filter((task) => task.synthetic).length;
+  const last = board.changes.findLast(
+    (change) =>
+      change.after.source === source && ['created', 'revised', 'merged'].includes(change.kind)
+  );
+  return {
+    sample,
+    imported: tasks.length - sample,
+    last: last?.at,
+    pending: board.pending_feeds.filter((kind) => kind === source).length,
+  };
+}
+
 export const verdicts = ['APPLIES', 'UNCLEAR', 'NOT_APPLIES'];
 export const result = (e) => (e.task ? verdicts.indexOf(e.task.decision.label) : -1);
 export const statusText = { open: 'Chưa xong', done: 'Đã xong', cancelled: 'Đã hủy' };

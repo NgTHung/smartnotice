@@ -28,6 +28,10 @@ Use `Thêm` for manual or weekly activities and previews from pasted text or pla
 
 Open `Hộp tin` to review uncertain email tasks. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
+## Check for timeline updates
+
+Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
+
 Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering and email review grouping. The app itself runs directly from FastAPI.
 
 ## Divide integration work
@@ -148,7 +152,7 @@ For `UNCLEAR`, the first question policy recognizes an explicit list such as `K2
 
 ## Poll local sources
 
-Use the session menu on localhost to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select `Làm mới lịch` under `Nguồn tin` to see the results.
+On the local service at port 8000, open `Nguồn tin` → `Theo dõi nguồn trên máy này` to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select `Làm mới lịch` under `Nguồn tin` to see the results.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once

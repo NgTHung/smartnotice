@@ -7,6 +7,7 @@ import {
   fmt,
   localDate,
   reviewQueue,
+  sourceSummary,
   timestamp,
 } from './model.js';
 import { item } from './schedule.js';
@@ -86,17 +87,52 @@ export function inbox(events, changes) {
      .join('') || '<p class="empty">Chưa có thông báo</p>'
  }</div></div>`;
 }
+function sourceCard(board, source, index) {
+  const { imported, sample, last, pending } = sourceSummary(board, source);
+  const count = imported + sample;
+  return `<section class="sourceCard">
+ <div class="spread"><h3 class="row">${icon(source === 'web' ? 'web' : 'mail')}${sources[index]}</h3>
+ ${count ? btn('source:' + index, 'Xem ' + count + ' hoạt động' + icon('right'), 'link', 'Xem ' + count + ' hoạt động từ ' + sources[index]) : ''}</div>
+ <p class="sub">${imported} hoạt động đã nhập${sample ? ' · ' + sample + ' hoạt động mẫu' : ''}</p>
+ ${last ? '<small>Cập nhật gần nhất lúc ' + timestamp(last) + '</small>' : ''}
+ ${pending ? btn('receive:' + source, 'Mô phỏng nhận tin (' + pending + ')', 'soft') : ''}
+ </section>`;
+}
+
+export function sourceEvents(events, index) {
+  show(
+    sources[index],
+    events
+      .filter((e) => e.src === index)
+      .map((e) => item(e))
+      .join('')
+  );
+}
+
+function localWatcher() {
+  if (!['localhost', '127.0.0.1'].includes(location.hostname)) return '';
+  const ready = location.protocol === 'http:' && location.port === '8000';
+  return `<details id="watcher" class="card panelBox"><summary>Theo dõi nguồn trên máy này</summary>
+ <p class="hint">Công cụ chạy trong terminal và gửi thông báo có cấu trúc vào lịch. Chỉ dùng trang được phép thu thập hoặc thư mục .eml có sự đồng ý cho tất cả email.</p>
+ <p>Trong thư mục dự án, thay các giá trị mẫu rồi chạy một trong hai lệnh sau.</p>
+ <code>uv run python tools/watch.py --url https://example.invalid/notice --selector article</code>
+ <code>uv run python tools/watch.py --mail "path/to/approved-eml" --consent-ref consent-001</code>
+ ${ready ? '<p>Dán token khi công cụ hỏi. Token cho phép truy cập toàn bộ phiên. Không chia sẻ với người khác.</p>' + btn('copy', 'Sao chép token phiên', 'box') : '<p>Công cụ chỉ gửi tới http://127.0.0.1:8000. Mở lịch tại địa chỉ đó để lấy token của phiên tương ứng.</p>'}
+ <small>Công cụ kiểm tra mỗi 60 giây. Thêm <code>--once</code> để chạy một lần hoặc nhấn Ctrl+C để dừng.</small>
+ </details>`;
+}
+
 export function feeds(board) {
-  return `<div class="wide"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', 'Làm mới lịch', 'box')}</div>
- ${['web', 'email']
-   .map(
-     (source, i) => `<section class="card panelBox"><div class="spread"><h3>${sources[i]}</h3>
- ${board.pending_feeds.includes(source) ? btn('receive:' + source, 'Mô phỏng nhận tin (' + board.pending_feeds.filter((v) => v === source).length + ')', 'soft') : ''}</div>
- <p class="sub">${board.events.filter((t) => t.source === source).length} việc trong phiên · Chưa kết nối tự động</p></section>`
-   )
-   .join('')}
- <details class="card panelBox"><summary>Nhập thông báo có cấu trúc</summary><p class="hint">Chỉ dùng nội dung được phép. Dữ liệu được gửi tới máy chủ của phiên để xử lý.</p>
- ${btn('web', 'Văn bản web', 'box')} ${btn('emailImport', 'Email .eml', 'box')}</details></div>`;
+  return `<div class="wide sources"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div>
+ <section class="card panelBox">
+ <div class="spread">
+ <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
+ </div>
+ ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
+ </section>
+ <details id="structured" class="card panelBox"><summary>Nhập thông báo có cấu trúc</summary><p class="hint">Chỉ dùng nội dung được phép. Dữ liệu được gửi tới máy chủ của phiên để xử lý.</p>
+ ${btn('web', 'Văn bản web', 'box')} ${btn('emailImport', 'Email .eml', 'box')}</details>
+ ${localWatcher()}</div>`;
 }
 export function importDialog(mail, ingest) {
   show(

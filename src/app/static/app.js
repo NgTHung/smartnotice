@@ -1,9 +1,16 @@
 import { workspace } from './workspace.js';
-import { request, startSession, connectWatcher, savedKey, rememberKey } from './api.js';
+import {
+  request,
+  startSession,
+  connectWatcher,
+  serviceAvailable,
+  savedKey,
+  rememberKey,
+} from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
 import { detail, reviewMail, removeEvent } from './details.js';
-import { inbox, feeds, importDialog } from './pages.js';
+import { inbox, feeds, importDialog, sourceEvents } from './pages.js';
 import { createEvent } from './personal.js';
 import { anchor, dateKeys, schoolEvent, esc, plus, iso, fmt, todayInVietnam } from './model.js';
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus } from './ui.js';
@@ -182,12 +189,21 @@ async function run(action, success) {
     }
     let msg =
       {
+        session_full: 'Phiên đã đầy. Hãy lưu lịch trước khi mở phiên mới.',
+        no_events: 'Đọc được thông báo nhưng không tìm thấy hoạt động. Kiểm tra lại nội dung.',
+        model_invalid_output: 'Kết quả phân tích không hợp lệ. Hãy báo cho quản trị viên.',
+        model_unavailable: 'Chưa thể phân tích thông báo. Vui lòng thử lại sau.',
+        storage_unavailable: 'Chưa lưu được lịch trên máy chủ. Hãy thử lại sau.',
+        busy: 'Máy chủ đang xử lý yêu cầu khác. Hãy thử lại sau ít giây.',
+      }[error.code] ||
+      {
         404: 'Không tìm thấy lịch hoặc sự kiện. Kiểm tra lại khóa.',
         503: 'Dịch vụ đang bận hoặc chưa bật lưu lịch.',
         413: 'Tệp quá lớn.',
         422: 'Kiểm tra định dạng và các trường đã nhập.',
         409: 'Có xung đột. Kiểm tra mã luồng hoặc phiên bản thông báo.',
-      }[error.status] || 'Chưa thể kết nối. Hãy thử lại.';
+      }[error.status] ||
+      'Chưa thể kết nối. Hãy thử lại.';
     if (error.status === 409 && error.code === 'conflict' && !el('#import') && !el('#reopen')) {
       try {
         board = await request('timeline');
@@ -404,6 +420,8 @@ document.addEventListener('click', (ev) => {
     const id = board.changes.find((c) => c.seq === i).event_id;
     return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
   }
+  if (cmd === 'source') return sourceEvents(events, i);
+  if (cmd === 'health') return checkService(b);
   if (cmd === 'refresh')
     return run(
       () => request('timeline'),
@@ -595,6 +613,16 @@ window.addEventListener('pageshow', (ev) => {
 dialog.oncancel = (ev) => {
   if (busy) ev.preventDefault();
 };
+async function checkService(button) {
+  const output = el('#health');
+  button.disabled = true;
+  output.textContent = 'Đang kiểm tra…';
+  const ok = await serviceAvailable().catch(() => false);
+  output.className = 'tag ' + (ok ? 'yes' : 'maybe');
+  output.textContent = ok ? 'Đang hoạt động' : 'Không thể kết nối';
+  button.disabled = false;
+}
+
 setInterval(() => {
   const today = todayInVietnam();
   if (+today !== +now) {

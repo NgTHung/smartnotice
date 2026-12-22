@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  sourceSummary,
+  timestamp,
   iso,
   localDate,
   plus,
@@ -61,6 +63,25 @@ test('a review is scoped to the task and its source document', () => {
     ]),
     []
   );
+});
+
+test('sources distinguish samples and use receipt times, not user edits or ignored notices', () => {
+  const board = {
+    events: [
+      { source: 'web', synthetic: true },
+      { source: 'web', synthetic: false },
+      { source: 'email' },
+    ],
+    pending_feeds: ['web', 'email', 'email'],
+    changes: ['created', 'revised', 'edited', 'ignored'].map((kind, i) => ({
+      kind,
+      after: { source: 'web' },
+      at: i,
+    })),
+  };
+  assert.deepEqual(sourceSummary(board, 'web'), { sample: 1, imported: 1, last: 1, pending: 1 });
+  assert.equal(sourceSummary(board, 'email').last, undefined);
+  assert.match(timestamp('2026-12-31T17:04:00Z'), /00:04.*01\/01\/2027/);
 });
 
 test('school dates follow the tracker priority and discard stale local dates', () => {
