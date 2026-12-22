@@ -24,7 +24,7 @@ Each document has one job. Keep plans, procedures, and observations in their res
 | [Data contract](interface.md) | What can producers and consumers rely on? | Present-tense input/output rules, offsets, provenance, validation, and reasons |
 | [Collection](collection.md), [annotation](annotation.md), or [evaluation](evaluation.md) protocol | How do I produce repeatable evidence? | Steps, tools, recorded fields, versions, review requirements, and measurement boundaries |
 | [Collaboration protocol](collaboration.md) | How does work reach the shared branch? | Project fields, issue workflow, branch rules, and local verification policy |
-| [Dated plan](project-plan-2026-10-20.md) or [validation record](../reports/validation-2026-10-20.md) | What did we intend or observe on a given date? | Date, scope, environment, commands, observations, limitations, and real issue links |
+| [Dated plan](project-plan-2026-10-20.md), [application design](system-design-2026-12-22.md) or [validation record](../reports/validation-2026-10-20.md) | What did we intend or observe on a given date? | Date, scope, environment, commands, observations, limitations, and real issue links |
 | [Analysis notebooks](../notebooks/) | What does this corpus show? | Dataset identity, reproducible analysis, tables/figures, interpretations, and limitations |
 | Scientific report, using the [report outline](../reports/report-outline.md) | How does the evidence answer the research questions? | Methods, measured results, error analysis, citations, and submission material |
 | Public Python docstring | How do I call this, and what does it guarantee? | Inputs, returns, units, edge cases, and relevant exceptions |
@@ -64,6 +64,8 @@ Before adding a paragraph, search for the fact and link to its owner if it exist
 |---|---|
 | Course deliverables and proposal targets | [docs/assignment.md](assignment.md) and its linked original PDFs |
 | Persisted fields and validation rules | [docs/interface.md](interface.md) and [src/schemas.py](../src/schemas.py) |
+| Planned application components, build order and open decisions | [docs/system-design-2026-12-22.md](system-design-2026-12-22.md) |
+| Implemented application behavior and API | [docs/tracker.md](tracker.md) and [docs/openapi.json](openapi.json) |
 | Collection and annotation procedures | [docs/collection.md](collection.md) and [docs/annotation.md](annotation.md) |
 | Evaluation methods and experiment provenance | [docs/evaluation.md](evaluation.md) |
 | Install, run, and user workflow entry points | [README.md](../README.md), with detailed annotation steps in their protocol |

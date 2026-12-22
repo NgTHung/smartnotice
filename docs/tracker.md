@@ -2,6 +2,8 @@
 
 The tracker shows how a new notice changes a student's tasks. It keeps one timeline entry per event and follows reschedules, postponements and cancellations as the school revises a notice. The default app uses invented Vietnamese notices, a structured text parser and deterministic rules. You can test the integration without training models, accessing a mailbox or sharing research data.
 
+This guide describes the code in this repository. The [application design](system-design-2026-12-22.md) plans account-owned timelines, a notice queue, school subscriptions and a mail agent. It replaces sessions, workspace keys and the watcher CLI in steps, and each step updates this guide.
+
 ## Demonstrate a revision
 
 Start the app using the [root instructions](../README.md#run-the-student-tracker). Each tab opens a new synthetic session.
@@ -30,7 +32,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) lists the open decisions. |
 
 ## Use the API without the dashboard
 

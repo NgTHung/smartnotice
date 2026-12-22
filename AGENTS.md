@@ -1,12 +1,12 @@
 # SmartNotice
 
-SmartNotice prepares Vietnamese academic notices for extracting tasks, dates, and the students they apply to. Its data workflow turns email and public web pages into redacted documents, event annotations, and applicability examples so the team can produce traceable training and evaluation data.
+SmartNotice prepares Vietnamese academic notices for extracting tasks, dates, and the students they apply to. Its data workflow turns email and public web pages into redacted documents, event annotations, and applicability examples so the team can produce traceable training and evaluation data. Its student tracker serves tasks through a FastAPI application and a dashboard.
 
 ## Read before changing scope
 
 Read [README.md](README.md) for setup and layout, [docs/assignment.md](docs/assignment.md) for course deliverables, and [docs/interface.md](docs/interface.md) before changing a persisted format or public function. The original proposal and course brief are under `docs/reference/`.
 
-The [dated implementation plan](docs/project-plan-2026-10-20.md) separates the data foundation from training and application work. Check the code before claiming a proposed model, API, interface, or deployment exists. Follow the user's requested scope; do not add an application stack to a data-preparation task.
+The [dated implementation plan](docs/project-plan-2026-10-20.md) separates the data foundation from training and application work. The [application design](docs/system-design-2026-12-22.md) plans accounts, the notice queue, school subscriptions and the mail agent, and lists decisions that block parts of it. The [tracker guide](docs/tracker.md) describes the application as implemented. Check the code before claiming a proposed model, API, interface, or deployment exists. Follow the user's requested scope; do not add an application stack to a data-preparation task.
 
 ## Priorities
 
@@ -59,6 +59,7 @@ The installed package is `smartnotice`, mapped directly to `src/` by setuptools.
 | `src/parsers/` | MIME and HTML body extraction |
 | `src/preprocessing/` | Normalization, privacy filtering, dates, segmentation, and grouping |
 | `src/labeling/` | Annotation validation, Label Studio exchange, audience rules, and agreement helpers |
+| `src/app/` | Tracker API and contracts, accounts, saved workspaces, timeline, calendar, source polling, and dashboard |
 | `notebooks/` | Analysis and presentation using package functions |
 | `tools/` | Repeatable fixture and notebook utilities |
 
@@ -76,6 +77,7 @@ The installed package is `smartnotice`, mapped directly to `src/` by setuptools.
 The [collection protocol](docs/collection.md) and [annotation protocol](docs/annotation.md) own the procedures. Preserve these invariants when changing their implementation:
 
 - Collect participant email only with a consent reference. Honor robots rules, redirect checks, request spacing, and response limits for public web pages. Use mocked HTTP for automated collector tests.
+- Keep application notices out of the research corpus. An account or a saved workspace is not consent for collection, annotation, or training.
 - Keep raw bytes immutable. `.gitattributes` preserves example MIME/HTML bytes because their hashes determine document IDs and annotation references. A line-ending conversion can invalidate an entire fixture family.
 - Preserve Vietnamese diacritics. Normalize and redact before assigning offsets; `text[start:end]` must equal stored span text. Prepared-text edits require affected annotations to be regenerated or migrated and validated.
 - Reference dates come from the email header or verified web publication date. Preserve missing-date and inference flags rather than substituting collection time or inventing a resolved date.

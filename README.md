@@ -1,6 +1,6 @@
 # SmartNotice
 
-SmartNotice prepares Vietnamese academic notices for extracting tasks, dates, and the students they apply to. The data workflow turns voluntarily supplied email and public web notices into redacted text, evidence spans, and event/profile examples for annotation and analysis.
+SmartNotice extracts tasks, dates, and the students they apply to from Vietnamese academic notices. The student tracker shows tasks in a timeline and follows later changes. The data workflow turns voluntarily supplied email and public web notices into redacted text, evidence spans, and event/profile examples for annotation and analysis.
 
 ## Install and run
 
@@ -25,6 +25,8 @@ uv run uvicorn smartnotice.app.api:app --no-access-log
 ```
 
 Open [the timeline](http://127.0.0.1:8000/) and enter `2025` for the admission year. Select `Web +2` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, event changes, calendar subscriptions, local watchers, accounts and login, model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
+
+A timeline belongs to a temporary session unless you save it under a workspace key. The [application design](docs/system-design-2026-12-22.md) plans account-owned timelines, school subscriptions and a mail agent that redacts mail on the student's computer.
 
 Open the three notebooks with:
 
@@ -110,6 +112,7 @@ Add `--tune-thresholds-on-validation` to `train` to select the thresholds that m
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |
 | `src/labeling/` | Annotation validation, Label Studio exchange, and audience rules |
+| `src/app/` | Tracker API, dashboard, timeline, accounts, and source polling |
 | `notebooks/01_data_quality.ipynb` | Missing dates, privacy review, duplicates, and split checks |
 | `notebooks/02_eda.ipynb` | Email/web lengths, sentence counts, and date expressions |
 | `notebooks/03_label_analysis.ipynb` | Span/role balance, argument distance, and applicability labels |
@@ -124,6 +127,7 @@ The installed Python package is `smartnotice`. The package mapping in `pyproject
 - [Data and annotation contract](docs/interface.md)
 - [Course requirements](docs/assignment.md) and [original source documents](docs/reference/)
 - [Evaluation protocol](docs/evaluation.md)
+- [Tracker guide](docs/tracker.md) and [application design](docs/system-design-2026-12-22.md)
 - [Dated implementation plan](docs/project-plan-2026-10-20.md)
 - [Validation record](reports/validation-2026-10-20.md) and [preparation handoff check](reports/validation-2026-11-04.md)
 - [Writing guide](docs/WRITING_GUIDE.md)
