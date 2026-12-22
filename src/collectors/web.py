@@ -11,11 +11,17 @@ import httpx
 
 USER_AGENT = "SmartNoticeCoursework/0.1"
 MAX_BYTES = 5 * 1024 * 1024
+MAX_SECONDS = 60
+ROBOTS_SECONDS = 24 * 3600
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
 
 
 class CollectionPolicyError(ValueError):
     """Stop collection when robots or redirect scope forbids a request."""
+
+
+class RobotsDenied(CollectionPolicyError):
+    """Report a page that the site's robots rules exclude."""
 
 
 class UnsupportedContentError(ValueError):
@@ -56,7 +62,7 @@ class WebCollector:
 
     Collection stops on unavailable robots rules except a 404 response. The
     largest of the configured interval, Crawl-delay and Request-rate spacing
-    separates all requests.
+    separates all requests. Robots rules are read again after ROBOTS_SECONDS.
     """
 
     def __init__(self, client: httpx.Client, interval: float = 2.0) -> None:
@@ -66,6 +72,7 @@ class WebCollector:
         self.client = client
         self.interval = interval
         self.rules: dict[str, RobotFileParser] = {}
+        self.rules_read: dict[str, float] = {}
         self.last_request: dict[str, float] = {}
         self.delays: dict[str, float] = {}
 
@@ -91,11 +98,15 @@ class WebCollector:
         )
         return f"{parsed.scheme}://{host}{suffix}"
 
+    def _pause(self, seconds: float) -> None:
+        """Wait between requests. Override to make the wait interruptible."""
+        time.sleep(seconds)
+
     def _get(self, url: str, *, html_only: bool = False) -> httpx.Response:
         """Request one URL and return its decoded body, which is empty unless successful."""
         origin = self.origin(url)
         elapsed = time.monotonic() - self.last_request.get(origin, float("-inf"))
-        time.sleep(max(0, self.delays.get(origin, self.interval) - elapsed))
+        self._pause(max(0, self.delays.get(origin, self.interval) - elapsed))
         self.last_request[origin] = time.monotonic()
         request_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate"}
         try:
@@ -126,9 +137,12 @@ class WebCollector:
         if not {"gzip", "x-gzip", "deflate"}.issuperset(encodings):
             raise UnsupportedContentError("Unsupported content encoding")
         # Read wire bytes because HTTPX expands each chunk before its size can be checked.
-        chunks, size = [], 0
+        chunks, size, started = [], 0, time.monotonic()
         for chunk in response.stream:
             size += len(chunk)
+            # Client timeouts apply to each read, so a slow sender never triggers them.
+            if time.monotonic() - started > MAX_SECONDS:
+                raise httpx.ReadTimeout("Response took too long", request=response.request)
             if size > MAX_BYTES:
                 raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {response.url}")
             chunks.append(chunk)
@@ -136,7 +150,8 @@ class WebCollector:
 
     def _allowed(self, url: str) -> None:
         origin = self.origin(url)
-        if origin not in self.rules:
+        age = time.monotonic() - self.rules_read.get(origin, float("-inf"))
+        if origin not in self.rules or age >= ROBOTS_SECONDS:
             robots_url = origin + "/robots.txt"
             response = self._get(robots_url)
             if response.status_code == 404:
@@ -147,12 +162,13 @@ class WebCollector:
             parser = RobotFileParser(robots_url)
             parser.parse(lines)
             self.rules[origin] = parser
+            self.rules_read[origin] = time.monotonic()
             crawl_delay = parser.crawl_delay(USER_AGENT) or parser.crawl_delay("*") or 0
             rate = parser.request_rate(USER_AGENT) or parser.request_rate("*")
             rate_delay = rate.seconds / rate.requests if rate and rate.requests else 0
             self.delays[origin] = max(self.interval, crawl_delay, rate_delay)
         if not self.rules[origin].can_fetch(USER_AGENT, url):
-            raise CollectionPolicyError(f"robots.txt disallows collection: {url}")
+            raise RobotsDenied(f"robots.txt disallows collection: {url}")
 
     def fetch(self, url: str, *, allowed_origin: str | None = None) -> tuple[bytes, str]:
         """Return decoded HTML bytes and the URL after at most five redirects.
@@ -160,7 +176,8 @@ class WebCollector:
         When supplied, allowed_origin is checked before any request, including
         destination robots requests. Policy failures raise CollectionPolicyError;
         non-HTML responses and unknown encodings raise UnsupportedContentError.
-        Oversized or damaged bodies raise ValueError. HTTP errors propagate.
+        Oversized or damaged bodies raise ValueError. HTTP errors propagate, and a
+        body that takes over MAX_SECONDS raises httpx.ReadTimeout.
         """
         for _ in range(6):
             if allowed_origin is not None and self.origin(url) != self.origin(allowed_origin):
