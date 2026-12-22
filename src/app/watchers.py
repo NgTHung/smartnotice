@@ -20,16 +20,10 @@ class WebWatcher(WebCollector):
         super().__init__(client)
         self.url = url
         self.selector = selector
-        self.allowed_origin = self.origin(url)
-
-    def _allowed(self, url: str) -> None:
-        if self.origin(url) != self.allowed_origin:
-            raise ValueError("Redirect left the selected origin")
-        super()._allowed(url)
 
     def snapshot(self) -> WebInput:
         """Fetch selected text without inferring publication time from polling time."""
-        raw, _ = self.fetch(self.url)
+        raw, _ = self.fetch(self.url, allowed_origin=self.url)
         stream = sha256((self.url + "|" + self.selector).encode()).hexdigest()[:20]
         return WebInput(kind="web", stream=stream, text=parse_html(raw, self.selector))
 
