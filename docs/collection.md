@@ -6,9 +6,35 @@ The collection manifest preserves how each notice entered the corpus so the team
 
 Use public faculty and academic-office notice pages with Vietnamese academic content. Record the actual page URL, institution, notice-body CSS selector, verified publication date, and any template/update group. Use only voluntarily supplied .eml files and keep consent records outside the repository. The corpus targets belong in the [course requirements](assignment.md).
 
-The [root README](../README.md) owns collection and preparation commands. Run `uv run smartnotice collect-web --help` for options. The collector requests robots.txt before a page, checks redirected destinations, and separates requests by the configured interval or the site's larger Crawl-delay/Request-rate. It stops on HTTP errors, unavailable robots rules except 404, responses other than `text/html` or `application/xhtml+xml`, encodings other than gzip and deflate, damaged compressed bodies, and bodies above 5 MiB before or after decompression. Stored source bytes and their hashes cover the decompressed HTML. It does not bypass authentication, retry denied requests, or discover links.
+The [root README](../README.md) owns collection and preparation commands. Run `uv run smartnotice collect-web --help` for options. The collector requests robots.txt before a page, checks redirected destinations, and separates requests by the configured interval or the site's larger Crawl-delay/Request-rate. It stops on HTTP errors, unavailable robots rules except 404, responses other than `text/html` or `application/xhtml+xml`, encodings other than gzip and deflate, damaged compressed bodies, and bodies above 5 MiB before or after decompression. Stored source bytes and their hashes cover the decompressed HTML. It does not bypass authentication or retry denied requests.
 
 Use `--domain-holdout` for reserved web notices and `--group-id` for known templates or update families. Do not select reserved test data after looking at model errors. Review duplicate grouping before freezing split assignments.
+
+## Read university listings
+
+[`sources.py`](../src/collectors/sources.py) configures four public listings, and [`articles.py`](../src/collectors/articles.py) turns one article page into text. Callers fetch every page through `WebCollector` with the listing as `allowed_origin`. No CLI command uses these adapters.
+
+| Source | Listing | Publication date |
+|---|---|---|
+| `hcmus-student` | [HCMUS student information](https://hcmus.edu.vn/thong-tin-danh-cho-nguoi-hoc/), one page | Article |
+| `uit-student` | [UIT student affairs](https://ctsv.uit.edu.vn/loai-bai-viet/thong-bao-0) | Article |
+| `ueh-training` | [UEH training](https://daotao.ueh.edu.vn/category/tin-tuc/) | Listing entry |
+| `ueh-student` | [UEH scholarships](https://dsa.ueh.edu.vn/hoc-bong/) | Article |
+
+A keyword rule on the title limits requests to likely student tasks. It misses relevant titles that use other words, so its output is not a representative sample of a site. `parse_article` rejects a page with one of these codes:
+
+| Code | Meaning |
+|---|---|
+| `body_selector_mismatch`, `title_selector_mismatch` | The page does not have exactly one body or title. Check the site layout. |
+| `excluded_title`, `outside_academic_scope` | The article title fails the keyword rule. |
+| `personal_roster` | A table lists student IDs or birthdates. |
+| `staff_administration` | The text assigns work to university units. |
+| `no_action_prose` | No instruction remains outside links and attachments. |
+| `oversized_body` | The body has more than 5,000 HTML tags. |
+
+The roster check reads table cells of up to 60 characters. One student ID or birthdate is enough when the table also has a name header, and two are enough otherwise. Numbers labeled as an account, phone, meeting, amount or example do not count. Lists of students in paragraphs, long cells or images can pass, and an unlabeled phone or account number beside a student ID field can cause a rejection. Privacy review still applies.
+
+An accepted article can carry warnings. `attachment_context_review` means that the text mentions an attachment or links to a document file, `merged_table_cells` that a table may read in the wrong order, and `replacement_character` that some characters were lost. Dates from these pages are unverified candidates. Do not copy one into `reference_date` before checking it on the source page.
 
 ## Review the manifest
 
