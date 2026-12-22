@@ -59,10 +59,9 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `GET /v1/sources` | List the followed school listings with the result of their last check. Needs no session. |
 | `GET /v1/sources/{source_id}/notices` | List the titles, links and dates of one source's notices. Needs no session. |
 
-The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8000/openapi.json). Regenerate it after editing routes or record types. The contract test checks for drift.
+The service generates [its schema](http://127.0.0.1:8000/openapi.json) from the routes and record types. Run these tests after editing either:
 
 ```powershell
-uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
@@ -134,7 +133,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 |---|---|---|
 | 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
 | 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A saved workspace or calendar may have expired or been deleted. |
-| 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
+| 405 | `method_not_allowed` | Use a method listed in Swagger UI. |
 | 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Split notices with ambiguous actions or deadlines. |
 | 409 | `session_full` | Start a new session. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
