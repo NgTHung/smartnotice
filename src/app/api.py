@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from smartnotice.schemas import Annotation, Notice
 from starlette.exceptions import HTTPException
 
+from .clients import MAX_SESSIONS, ClientLimit, client_key
 from .contracts import (
     Ack,
     Answer,
@@ -62,8 +63,17 @@ from .timeline import Timeline
 from .web_feed import WebFeed
 
 IDLE_SECONDS = 1800
-MAX_SESSIONS = 64
 HTTP_CODES: dict[int, ErrorCode] = {404: "not_found", 405: "method_not_allowed"}
+HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+CONTENT_POLICY = (
+    "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; "
+    "object-src 'none'"
+)
+API_REFERENCE = ("/docs", "/redoc")  # These pages load scripts from a CDN.
 logger = logging.getLogger(__name__)
 EventId = Annotated[str, PathParam(pattern="^[a-f0-9]{20}$")]
 FeedToken = Annotated[str, PathParam(pattern="^[A-Za-z0-9_-]{32}$")]
@@ -86,6 +96,7 @@ class _Workspace:
 @dataclass
 class _SessionState:
     workspace: _Workspace
+    client: str
     touched: float = field(default_factory=monotonic)
     closed: bool = False
 
@@ -134,6 +145,7 @@ def create_app(
     max_extractions: int = 2,
     store: Store | None = None,
     schools: WebFeed | None = None,
+    clients: ClientLimit | None = None,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
@@ -149,7 +161,10 @@ def create_app(
     With schools, the app starts and stops the polling threads and lists the public
     notices. A feed starts once, so the app then supports a single lifespan. These
     notices reach neither the extractor nor a workspace.
+
+    clients bounds the sessions of each network address, by default with ClientLimit().
     """
+    limit = clients or ClientLimit()
     sessions: dict[str, _SessionState] = {}
     saved: dict[str, _Workspace] = {}
     guard = Lock()
@@ -161,6 +176,10 @@ def create_app(
         if state:
             state.closed = True
 
+    def held(client: str) -> int:
+        # Callers hold guard.
+        return sum(state.client == client for state in sessions.values())
+
     def expire():
         with guard:
             for key, state in list(sessions.items()):
@@ -170,6 +189,7 @@ def create_app(
             for key_hash, space in list(saved.items()):
                 if id(space) not in live:
                     del saved[key_hash]
+            limit.purge()
         if store:
             try:
                 store.purge()
@@ -250,10 +270,12 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="1.2.0",
+        version="1.3.0",
         lifespan=lifespan,
         description="Academic task timeline. Default predictions use demo rules.",
-        responses={code: {"model": Error} for code in (401, 404, 409, 413, 422, 500, 502, 503)},
+        responses={
+            code: {"model": Error} for code in (401, 404, 409, 413, 422, 429, 500, 502, 503)
+        },
     )
 
     @app.middleware("http")
@@ -263,13 +285,16 @@ def create_app(
             or int(request.headers.get("content-length", "0")) > 750000
             or "transfer-encoding" in request.headers
         ):
-            return _failure(413, "too_large", "Send a bounded request under 750 KB")
-        try:
-            response = await call_next(request)
-        except Exception as exc:
-            logger.error("internal: %s", _origin(exc))
-            response = _failure(500, "internal", "Unexpected service error")
-        response.headers["Cache-Control"] = "no-store"
+            response = _failure(413, "too_large", "Send a bounded request under 750 KB")
+        else:
+            try:
+                response = await call_next(request)
+            except Exception as exc:
+                logger.error("internal: %s", _origin(exc))
+                response = _failure(500, "internal", "Unexpected service error")
+        response.headers.update(HEADERS)
+        if not request.url.path.startswith(API_REFERENCE):
+            response.headers["Content-Security-Policy"] = CONTENT_POLICY
         return response
 
     @app.exception_handler(RequestValidationError)
@@ -349,11 +374,14 @@ def create_app(
         ]
 
     @app.post("/v1/sessions", status_code=201, tags=["session"])
-    def start(options: SessionRequest) -> Session:
+    def start(options: SessionRequest, request: Request) -> Session:
         """Create an empty or demo session, or reopen a saved workspace by its key."""
         expire()
         if options.key and options.demo:
             raise InvalidInput("Choose a demo or a saved workspace")
+        client = client_key(request.client.host if request.client else None)
+        with guard:
+            limit.admit(client, held(client))
         if options.key:
             space = reopen(options.key)
         else:
@@ -364,11 +392,12 @@ def create_app(
                     space.tracker.pending.extend([source] * (len(feed) - 1))
         token = secrets.token_urlsafe(32)
         with guard:
+            limit.check(client, held(client))
             if len(sessions) >= MAX_SESSIONS:
                 raise Busy("Session capacity reached")
             if space.key_hash:
                 space = saved.setdefault(space.key_hash, space)
-            sessions[token] = _SessionState(space)
+            sessions[token] = _SessionState(space, client)
         return Session(token=token, idle_seconds=IDLE_SECONDS)
 
     @app.delete("/v1/session", status_code=204, tags=["session"])
@@ -532,4 +561,4 @@ def create_app(
     return app
 
 
-app = create_app(store=Store.from_env(), schools=WebFeed.from_env())
+app = create_app(store=Store.from_env(), schools=WebFeed.from_env(), clients=ClientLimit.from_env())

@@ -14,6 +14,7 @@ ErrorCode = Literal[
     "conflict",
     "session_full",
     "too_large",
+    "rate_limited",
     "invalid_input",
     "no_events",
     "model_invalid_output",

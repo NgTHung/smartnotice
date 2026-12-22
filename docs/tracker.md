@@ -36,7 +36,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 
 Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. Keep tokens out of logs, query strings and commits.
 
-The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. Any client that can reach the service can create a session without signing in.
+The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. Any client that can reach the service can create a session without signing in, within the [limits per address](#prepare-a-public-deployment).
 
 | Operation | Behavior |
 |---|---|
@@ -140,6 +140,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds before starting a session. This network holds or starts too many. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
@@ -180,6 +181,27 @@ Mail polling reads a flat directory of exported `.eml` files in modification ord
 docker compose up --build
 ```
 
-The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user. Compose binds localhost port 8000. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
+The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user and contains only the installed package. Its base images are pinned by digest. Compose binds localhost port 8000, keeps the filesystem read-only and limits memory, processes and log size. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
 
-The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace. Public deployment needs a TLS endpoint, request and resource limits, and a review of logging, privacy and access controls. Automatic redaction leaves human privacy review outstanding.
+The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace.
+
+## Prepare a public deployment
+
+The service has no accounts, so anyone who can reach it can create a session. Before deploying it, the team chooses a host, approves what the site may collect and settles [user authentication](project-plan-2026-10-20.md#scope-update-2026-12-22). [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8000` | Port inside the container. Compose does not pass it. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated addresses or networks of the proxies in front of the service |
+| `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
+| `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File for saved workspaces. The user of the container needs write access to its directory. |
+
+Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.0/8`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*`, because the service would accept any address that a client writes into `X-Forwarded-For`.
+
+Each client address can also start 120 sessions an hour. A refused start returns `rate_limited`. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all sessions or quickly filling the store of 1,000 saved workspaces. They do not stop an attacker with many addresses.
+
+Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
+
+Every response forbids caching, content type guessing and referrers. The content security policy lets pages load files from the service only and blocks embedding in other sites. The Swagger and ReDoc pages have no such policy, because they load scripts from a CDN.
+
+Some hosts have no persistent disk. Saved workspaces and their calendar links then disappear with the container. Automatic redaction leaves human privacy review outstanding.

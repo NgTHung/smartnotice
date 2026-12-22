@@ -76,6 +76,16 @@ class Busy(TrackerError):
     retry_after = 5
 
 
+class RateLimited(TrackerError):
+    """Refuse a client that holds or starts too many sessions."""
+
+    status, code = 429, "rate_limited"
+
+    def __init__(self, detail: str, retry_after: int):
+        super().__init__(detail)
+        self.retry_after = retry_after
+
+
 class StorageUnavailable(TrackerError):
     """Report that saving is disabled, full or failing."""
 
