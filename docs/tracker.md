@@ -1,23 +1,26 @@
 # Build and demonstrate the student tracker
 
-The tracker shows how a new notice changes a student's tasks. The default app uses invented Vietnamese notices, a structured text parser and deterministic rules. You can test the integration without training models, accessing a mailbox or sharing research data.
+The tracker shows how a new notice changes a student's tasks. It keeps one timeline entry per event and follows reschedules, postponements and cancellations as the school revises a notice. The default app uses invented Vietnamese notices, a structured text parser and deterministic rules. You can test the integration without training models, accessing a mailbox or sharing research data.
 
 ## Demonstrate a revision
 
 Start the app using the [root instructions](../README.md#run-the-student-tracker). Each tab opens a new synthetic session.
 
 1. Select `Đăng ký học phần`. The task has a K24 audience and a deadline of 18 December 2026. Enter `2025` as the admission year. The task moves out of eligibility.
-2. Select `Web +1`. The revised notice includes K25 and extends the deadline to 22 December. Compare the highlighted evidence and change history, then export the eligible task as an all-day `.ics` event.
-3. Select `Mail +1` to see a change in submission channel and deadline. Inspect `Nộp hồ sơ học bổng`. The credit requirement stays unresolved because the profile cannot verify it.
-4. Choose `Edit task` to correct a date, complete, cancel or reopen a task. Use the session menu to restart the demo or start empty.
+2. Select `Web +2`. The revised notice includes K25 and extends the deadline to 22 December. The card shows `Rescheduled` with the old and new dates until you open it and move to another task. Compare the highlighted evidence and the timeline of changes.
+3. Select `Web +1`. The school postpones `Nộp hồ sơ học bổng`. The task drops its old date, moves to the end of the list and keeps its audience from the earlier notice. The credit requirement stays unresolved because the profile cannot verify it.
+4. Select `Mail +2` to see a change in submission channel and deadline. Select `Mail +1`. A mail in a new thread mentions `Đánh giá môn học kỳ 1` with an earlier deadline. The tracker asks whether it updates `Đánh giá môn học`. Choose `Merge` to apply it as a revision marked `Moved earlier`.
+5. Choose `Edit task` to correct a date, complete, cancel or reopen a task. Use the session menu to restart the demo, start empty or create a calendar link.
 
 Use `Add notice` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
 
 ```text
 Đăng ký hội thảo | K24, K25 | Hạn 26/12/2026 | Moodle
+Hội thảo AI | K24 | Diễn ra 08/01/2027 | Hội trường A
+Hội thảo AI | Tạm hoãn
 ```
 
-The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn ` gives a deadline, `Nếu ` marks a condition and `Hồ sơ ` marks a document. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
+The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
 
 ## Divide integration work
 
@@ -25,26 +28,34 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 |---|---|---|
 | A | [Dashboard](../src/app/static/app.js), [API client](../src/app/static/api.js), [calendar export](../src/app/static/calendar.js) | Render `Board`, preserve event versions and show old and new values. FastAPI serves the assets directly. |
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
-| C | [Timeline](../src/app/timeline.py) | Match actions, record revisions, handle corrections, and return the sorted timeline and change feed. |
+| C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
 
 ## Use the API without the dashboard
 
 Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. Keep tokens out of logs, query strings and commits.
 
-The token identifies a temporary session, not a user. Any client that can reach the service can create a session without signing in.
+The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. Any client that can reach the service can create a session without signing in.
 
 | Operation | Behavior |
 |---|---|
-| `GET /v1/timeline` | Return the profile, current events, ordered changes and remaining demo feeds. Unresolved dates sort last. |
+| `GET /v1/timeline` | Return the profile, current events, ordered changes, remaining demo snapshots and the saved calendar path. Undated events sort last. |
 | `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each input needs a non-identifying stream ID. |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
 | `GET /v1/changes?after=2` | Return transitions with a session sequence above 2. Use the last received sequence as the next cursor. |
-| `PATCH /v1/events/{event_id}` | Send a version with a deadline or status. The source evidence remains intact. |
+| `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
+| `POST /v1/events/{event_id}/seen` | Send the displayed version to clear its change alerts. The version stays the same. |
+| `POST /v1/events/{event_id}/merge` | Send `{"version":1,"into":"<event_id>"}` to apply a suggested follow-up to the event it updates. |
+| `POST /v1/events/{event_id}/separate` | Send the displayed version to dismiss a merge suggestion. |
+| `GET /v1/events/{event_id}/calendar` | Download the event's dates as an `.ics` file. An undated event returns 422. |
 | `POST /v1/events/{event_id}/answer` | Send the displayed version, field and answer, for example `{"version":1,"field":"cohort","value":2025}`. |
 | `PUT /v1/profile` | Replace the whole profile and reassess all events. Send `{}` to clear it. |
-| `DELETE /v1/session` | Drop the session, including its profile and history. |
+| `DELETE /v1/session` | Drop the session. An unsaved workspace loses its profile and history; a saved one stays on the server. |
+| `POST /v1/calendar` | Save the workspace and return its calendar path and workspace key. The key appears only once. |
+| `POST /v1/calendar/rotate` | Replace the calendar path. The previous URL returns 404. |
+| `DELETE /v1/calendar` | Delete the saved copy and its calendar. The open session keeps its data in memory. |
+| `GET /calendar/{token}.ics` | Serve the saved calendar to calendar apps without a bearer token. |
 
 The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8000/openapi.json). Regenerate it after editing routes or record types. The contract test checks for drift.
 
@@ -53,13 +64,45 @@ uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
-A stream represents one related set of notices. The tracker matches case-folded action text within that stream. A renamed action becomes a new task. Two identical actions in one snapshot cause a conflict. Omission never cancels a task. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction.
+## Follow changes to an event
 
-A session imports one notice at a time and rejects others with `busy`. Submit revisions in order and wait for each response before sending the next. The service applies revisions in the order it accepts them, so an older revision retried after a newer one replaces it.
+A stream represents one related set of notices. The tracker matches case-folded action text within that stream. Two identical actions in one snapshot cause a conflict. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction.
 
-A changed event replaces its source deadline and retains its open, done or cancelled status. A change elsewhere on the page leaves a manual correction intact. The history holds summaries and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
+A renamed action or a follow-up in another stream becomes a new task. When its action contains, or closely matches, the action of a task from another stream, the new task carries a `suggestion` and appears under `To review`. Merging applies the follow-up as a revision of the existing task, which keeps its ID, name and user status. Later notices in either stream then revise the same task. The tracker never merges tasks without the user's confirmation, because similar actions such as `Đăng ký học phần` and `Hủy đăng ký học phần` can be different tasks. It rejects a merge between tasks that share a stream, because one page can list both.
 
-The demo limits each session to 60 tasks, 300 distinct snapshots and 300 transitions. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
+A revision updates the event as follows:
+
+| Situation | Result |
+|---|---|
+| A `DEADLINE`, `START` or `EVENT_TIME` date moves | The task takes the new date. The change carries the alert `earlier` or `later`; `earlier` wins when dates move both ways. |
+| The evidence sentence says `hủy`, `huỷ` or `bãi bỏ` outside annotated spans | `source_status` becomes `cancelled`. If the notice has no date, the event keeps its known dates. The calendar marks the event cancelled. |
+| The sentence says `hoãn`, `dừng`, `dời`, `lùi`, `gia hạn` or `thông báo sau` outside annotated spans and gives no date | `source_status` becomes `postponed` and the old dates are dropped. A later dated notice sets it back to `scheduled` with the alert `resumed`. |
+| The new date follows a postponement word, as in `Dời đến 30/12/2026` | The event stays `scheduled`. The date moves the only date field the event had, or `event_date` otherwise. `Gia hạn` always moves the deadline. |
+| A date disappears without a status word | The field becomes empty, with the alert `removed`. |
+| The notice has no audience, channel, condition or document spans | The task keeps those values from the previous notice. `basis` holds that notice's text and spans as evidence. |
+| The reference date is older than the current version's | The tracker records an `ignored` change with the older values and leaves the task unchanged. Web text without a publication date applies in arrival order. |
+| The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
+| Another line on the page changes | The task keeps its version. Omission never cancels a task. |
+
+Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. The keyword rules read only the demo-format or extractor-provided evidence sentences; a wording outside these lists leaves the event `scheduled`. Two known limits: `Diễn ra 20/12/2026 | Tạm hoãn` stays `scheduled` because the notice still states a date, and `Hoãn buổi ngày 20/12/2026` reads that date as the old one. Check the highlighted evidence before acting on a status change.
+
+The history holds summaries, evidence sentences and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
+
+A workspace imports one notice at a time and rejects others with `busy`, including those from another session opened with the same key. Submit revisions in order and wait for each response before sending the next. The service applies revisions in the order it accepts them. An older mail or dated web notice retried after a newer one is recorded as `ignored`; web text without a publication date replaces the newer revision.
+
+The demo limits each workspace to 60 tasks, 300 distinct snapshots and 300 transitions. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
+
+## Subscribe to a calendar
+
+Open the session menu and choose `Save and create link`. The service saves the workspace and returns a calendar URL and a workspace key. Add the URL to a calendar app as a subscription: `Open in calendar app` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
+
+The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
+
+The browser remembers the workspace key and reopens the saved workspace on the next visit. Paste the key into `Open a saved workspace` on another device. The watcher CLI accepts the key with `--workspace` and opens a new session when the previous one expires. Anyone with the calendar URL can read the task names and dates; `New link` disables the old URL. `Stop saving` deletes the saved copy.
+
+Saving is opt-in. The [course proposal](assignment.md) asks that user content and profiles not be stored after a session; an unsaved workspace still follows that rule. A saved workspace keeps prepared, redacted notice text, the change history and the profile in a SQLite file at `SMARTNOTICE_STORE`, by default `data/tracker/workspaces.sqlite3`. The file stores a SHA-256 hash of the key, not the key itself, and no raw MIME bytes or consent references. A saved workspace expires 90 days after its last change or reopened session. Calendar downloads and requests that change nothing do not extend it. The file holds the same text as the session, so automatic redaction leaves human privacy review outstanding.
+
+Calendar apps on another machine, including Google Calendar, need a public HTTPS deployment ([#11](https://github.com/NgTHung/smartnotice/issues/11)). On localhost, a calendar app on the same computer can subscribe to `http://127.0.0.1:8000/calendar/<token>.ics`.
 
 ## Handle errors
 
@@ -68,9 +111,9 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | HTTP | `code` | Client action |
 |---|---|---|
 | 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
-| 404 | `not_found` | Refresh the timeline or check the path. |
+| 404 | `not_found` | Refresh the timeline or check the path. A saved workspace or calendar may have expired or been deleted. |
 | 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
-| 409 | `conflict` | Refresh before resubmitting a stale version, answer or snapshot. Split notices with ambiguous actions or deadlines. |
+| 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Split notices with ambiguous actions or deadlines. |
 | 409 | `session_full` | Start a new session. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
@@ -78,15 +121,16 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The session is importing another notice, or the extractor or session pool is full. |
+| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor or session pool is full. |
+| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
 
 Call `create_app(extract=extractor, predict=LightGBMAdapter(score))` at service startup. The default `app` uses `extract_demo` and `demo_decision`. Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
 
-The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The demo timeline accepts one deadline per event. A missing reference year remains unresolved. Inferred years appear in the UI.
+The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The timeline rejects a notice with two deadlines in one event and uses the earliest of repeated start or event dates. A missing reference year remains unresolved. Inferred years appear in the UI.
 
-Extraction runs outside the session lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time, one per session; change `max_extractions` in `create_app` to match the model's capacity. Set a timeout inside the extractor because the service cannot stop a running call. The scorer runs inside the session lock and rescores every task after a profile change, so keep it short.
+Extraction runs outside the workspace lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time, one per workspace; change `max_extractions` in `create_app` to match the model's capacity. Set a timeout inside the extractor because the service cannot stop a running call. The scorer runs inside the workspace lock and rescores every task after a profile change, so keep it short.
 
 Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extractor cannot accept a notice, for example because of its length. `ValueError`, `LookupError` and `TypeError` count as invalid model output. Other exceptions count as an unavailable model.
 
@@ -101,6 +145,7 @@ Use the session menu on localhost to copy the bearer token. Paste it at the hidd
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once
 uv run python tools/watch.py --url https://example.invalid/notice --selector article --once
+uv run python tools/watch.py --url https://example.invalid/notice --selector article --workspace
 ```
 
 Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. Any other failed poll stops it.
@@ -115,4 +160,4 @@ docker compose up --build
 
 The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user. Compose binds localhost port 8000. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
 
-The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions. The CLI can keep a session active. Keep this configuration single-process. Public deployment needs a TLS endpoint, request and resource limits, and a review of logging, privacy and access controls. Automatic redaction leaves human privacy review outstanding.
+The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace. Public deployment needs a TLS endpoint, request and resource limits, and a review of logging, privacy and access controls. Automatic redaction leaves human privacy review outstanding.

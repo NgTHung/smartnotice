@@ -20,10 +20,14 @@ class SessionRequired(TrackerError):
     status, code = 401, "session_required"
 
 
-class UnknownEvent(TrackerError):
-    """Identify an event absent from the current session."""
+class NotFound(TrackerError):
+    """Reject an unknown or expired workspace key or calendar path."""
 
     status, code = 404, "not_found"
+
+
+class UnknownEvent(NotFound):
+    """Identify an event absent from the current session."""
 
 
 class Conflict(TrackerError):
@@ -70,6 +74,12 @@ class Busy(TrackerError):
 
     status, code = 503, "busy"
     retry_after = 5
+
+
+class StorageUnavailable(TrackerError):
+    """Report that saving is disabled, full or failing."""
+
+    status, code = 503, "storage_unavailable"
 
 
 @contextmanager

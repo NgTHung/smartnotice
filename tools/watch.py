@@ -1,4 +1,8 @@
-"""Forward local mail or selected web snapshots to a loopback tracker session."""
+"""Forward local mail or selected web snapshots to a loopback tracker session.
+
+With --workspace, the hidden prompt takes a saved workspace key instead of a
+session token, and the client opens a new session whenever the old one expires.
+"""
 
 import argparse
 import getpass
@@ -19,26 +23,39 @@ def main() -> None:
     parser.add_argument("--consent-ref")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--interval", type=int, default=60)
+    parser.add_argument("--workspace", action="store_true", help="prompt for a workspace key")
     args = parser.parse_args()
     if args.interval < 10 or (args.mail and not args.consent_ref):
         parser.error("Use at least ten seconds and supply --consent-ref for mail")
-    token = getpass.getpass("Local session token: ").strip()
+    secret = getpass.getpass("Workspace key: " if args.workspace else "Local session token: ")
+    secret = secret.strip()
     with (
         httpx.Client(trust_env=False, timeout=15) as external,
-        httpx.Client(
-            base_url="http://127.0.0.1:8000",
-            trust_env=False,
-            headers={"Authorization": "Bearer " + token},
-            timeout=30,
-        ) as local,
+        httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=30) as local,
     ):
+
+        def authorize() -> None:
+            token = secret
+            if args.workspace:
+                response = local.post("/v1/sessions", json={"key": secret})
+                response.raise_for_status()
+                token = response.json()["token"]
+            local.headers["Authorization"] = "Bearer " + token
+
+        authorize()
         watcher = WebWatcher(external, args.url, args.selector) if args.url else None
         while True:
             snapshots = (
                 [watcher.snapshot()] if watcher else mail_snapshots(args.mail, args.consent_ref)
             )
             for item in snapshots:
-                submit(local, item)
+                try:
+                    submit(local, item)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 401 or not args.workspace:
+                        raise
+                    authorize()
+                    submit(local, item)
             print("Poll complete. Refresh the timeline.")
             if args.once:
                 return
