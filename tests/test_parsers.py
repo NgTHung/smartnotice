@@ -93,3 +93,11 @@ def test_segmentation_keeps_titles_and_list_markers_with_their_text():
         "Về.",
     ]
     assert all(text[s.start : s.end] == s.text for s in sentences)
+
+
+def test_html_excludes_view_counter_inside_article():
+    raw = (
+        "<article><p>Sinh viên đăng ký trước 30/10.</p>"
+        "<div class='post-views'><span>Views:</span><span>728</span></div></article>"
+    )
+    assert parse_html(raw, "article") == "Sinh viên đăng ký trước 30/10."

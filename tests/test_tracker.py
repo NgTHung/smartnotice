@@ -189,8 +189,11 @@ def test_demo_web_and_mail_feeds_finish_without_duplicates(client):
         url = f"/v1/watchers/{source}/poll"
         result = client.post(url).json()
         assert result["changes"][-1]["kind"] == "revised"
+        while source in result["pending_feeds"]:
+            result = client.post(url).json()
         assert client.post(url).json() == result
-    assert len(result["events"]) == len(initial["events"])
+    # The last mail arrives in a new thread and waits as a suggested merge.
+    assert len(result["events"]) == len(initial["events"]) + 1
 
 
 def test_openapi_matches_export_and_static_assets(client):

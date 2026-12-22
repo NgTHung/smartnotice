@@ -1,10 +1,11 @@
-import { request, startSession, connectWatcher } from './api.js';
+import { workspace } from './workspace.js';
+import { request, startSession, connectWatcher, savedKey, rememberKey } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
 import { detail, reviewMail, removeEvent } from './details.js';
 import { inbox, feeds, importDialog } from './pages.js';
 import { createEvent } from './personal.js';
-import { schoolEvent, esc, plus, iso, fmt, todayInVietnam } from './model.js';
+import { anchor, dateKeys, schoolEvent, esc, plus, iso, fmt, todayInVietnam } from './model.js';
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus } from './ui.js';
 
 let board,
@@ -20,7 +21,8 @@ let now = todayInVietnam(),
   view = 0;
 const overrides = new Map();
 const find = (id) => events.find((e) => e.id === id);
-const revisions = () => board.changes.filter((c) => c.kind === 'revised');
+const revisions = () =>
+  board.changes.filter((c) => ['revised', 'merged', 'ignored'].includes(c.kind));
 const profileCodes = {
   degree_level: { undergraduate: 'Đại học', master: 'Thạc sĩ', doctoral: 'Tiến sĩ' },
   status: {
@@ -66,7 +68,7 @@ function preferenceRow(content = '') {
 function account() {
   const profile = board.profile;
   return `<form id="account">
- <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">Sinh viên</h1><small>Chỉ lưu trong phiên</small></div></section>
+ <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">Sinh viên</h1><small>${board.calendar ? 'Đang lưu lịch trường' : 'Chỉ lưu trong phiên'}</small></div></section>
  <section class="panel card"><h3>Hồ sơ sinh viên</h3>
  <div class="fields"><label class="field">Năm nhập học<input name="cohort" type="number" min="1900" max="2100" value="${profile.cohort ?? ''}"></label>${profileSelect('degree_level', 'Bậc học')}
  <label class="field">Ngành học<input name="major" maxlength="60" value="${esc(profile.major ?? '')}"></label>
@@ -78,7 +80,7 @@ function account() {
  <div class="recover" hidden><small>Đã xóa yêu cầu khỏi bản nháp.</small>${btn('restorePref', 'Hoàn tác', 'link')}</div>
  <p class="alert" role="alert"></p></section>
  <details class="card panelBox"><summary>Quản lý phiên</summary><div class="actions">
- ${btn('clear', 'Xóa hồ sơ', 'box')}${btn('demo', 'Mở phiên mẫu', 'box')}${btn('blank', 'Mở phiên trống', 'box')}${btn('end', 'Kết thúc phiên', 'box')}</div>
+ ${btn('sync', 'Đồng bộ lịch', 'box')}${btn('clear', 'Xóa hồ sơ', 'box')}${btn('demo', 'Mở phiên mẫu', 'box')}${btn('blank', 'Mở phiên trống', 'box')}${btn('end', 'Kết thúc phiên', 'box')}</div>
  ${['localhost', '127.0.0.1'].includes(location.hostname) ? '<p class="hint">Token cấp quyền điều khiển toàn bộ phiên. Chỉ dùng với tools/watch.py trên máy của bạn.</p>' + btn('copy', 'Sao chép token', 'link') : ''}</details>
  <div class="actions">${btn('back', 'Quay lại', 'box')}<button class="primary">Lưu hồ sơ</button></div></form>`;
 }
@@ -119,7 +121,7 @@ function render() {
   events = board.events.map((task) => schoolEvent(task, overrides.get(task.id))).concat(personal);
   if (page === 1) seen = board.changes.at(-1)?.seq || 0;
   unread = board.changes.filter(
-    (c) => c.seq > seen && ['created', 'revised'].includes(c.kind)
+    (c) => c.seq > seen && ['created', 'revised', 'merged', 'ignored'].includes(c.kind)
   ).length;
   el('#app').innerHTML = `
  <header><div class="top row"><div class="brand">${logo}SmartNotice</div>${nav()}
@@ -127,7 +129,7 @@ function render() {
  ${page === 3 ? '' : btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện')}
  ${btn('account', '<span class="avatar">SV</span>', page === 3 ? 'user selected' : 'user', 'Tài khoản sinh viên')}
  </div></header>
- <main>${[() => calendar(events, cursor, view, now), () => inbox(events, revisions()), () => feeds(board), account][page]()}<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}Dữ liệu chỉ lưu trong phiên</footer></main>${nav(true)}`;
+ <main>${[() => calendar(events, cursor, view, now), () => inbox(events, revisions()), () => feeds(board), account][page]()}<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer></main>${nav(true)}`;
   for (const button of document.querySelectorAll('.grid .date')) {
     button.tabIndex = button.closest('.pick') ? 0 : -1;
     if (button.classList.contains('today')) button.setAttribute('aria-current', 'date');
@@ -153,6 +155,7 @@ function clearSession(message) {
     '<main class="wide"><section class="card panelBox"><h1>SmartNotice</h1><p>' +
     esc(message) +
     '</p><div class="actions">' +
+    (savedKey() ? btn('retry', 'Mở lại lịch đã lưu', 'box') : '') +
     btn('start', 'Mở phiên trống', 'box') +
     btn('restart', 'Mở phiên mẫu', 'primary') +
     '</div></section></main>';
@@ -168,20 +171,24 @@ async function run(action, success) {
     if (next) board = next;
     success?.(next);
   } catch (error) {
+    if (!board && error.status === 404 && savedKey()) {
+      rememberKey(null);
+      clearSession('Lịch đã lưu đã hết hạn hoặc bị xóa.');
+      return;
+    }
     if (error.status === 401 || !board) {
       clearSession(error.status === 401 ? 'Phiên đã hết hạn.' : 'Chưa mở được phiên. Hãy thử lại.');
       return;
     }
     let msg =
       {
+        404: 'Không tìm thấy lịch hoặc sự kiện. Kiểm tra lại khóa.',
+        503: 'Dịch vụ đang bận hoặc chưa bật lưu lịch.',
         413: 'Tệp quá lớn.',
         422: 'Kiểm tra định dạng và các trường đã nhập.',
         409: 'Có xung đột. Kiểm tra mã luồng hoặc phiên bản thông báo.',
       }[error.status] || 'Chưa thể kết nối. Hãy thử lại.';
-    if (
-      error.status === 409 &&
-      (error.message.includes('changed') || error.message.includes('pending'))
-    ) {
+    if (error.status === 409 && error.code === 'conflict' && !el('#import') && !el('#reopen')) {
       try {
         board = await request('timeline');
         render();
@@ -223,13 +230,17 @@ async function run(action, success) {
     busy = false;
   }
 }
-function openSession(demo) {
-  clearSession('Đang mở lịch…');
+function openSession(demo, key) {
   run(
-    () => startSession(demo),
+    async () => {
+      const next = await startSession(demo, key);
+      clearSession('Đang mở lịch…');
+      if (key) rememberKey(key);
+      return next;
+    },
     (next) => {
       now = todayInVietnam();
-      const first = next.events.find((t) => t.due)?.due;
+      const first = next.events.map(anchor).find(Boolean);
       cursor =
         first && first.slice(0, 7) !== iso(now).slice(0, 7)
           ? new Date(first + 'T00:00:00')
@@ -257,16 +268,21 @@ function saveEdit(e, fields) {
   };
   if (!e.task) return apply();
   const due = iso(fields.day);
-  const patch = fields.kind === 'deadline' && due !== e.task.due;
+  const field = dateKeys[fields.kind];
+  const patch = due !== e.task[field];
   run(async () => {
-    if (patch) return request('events/' + e.id, 'PATCH', { version: e.task.version, due });
+    if (patch) return request('events/' + e.id, 'PATCH', { version: e.task.version, [field]: due });
     const latest = await request('timeline');
     if (latest.events.find((t) => t.id === e.id)?.version !== e.task.version)
-      throw Object.assign(new Error('changed'), { status: 409 });
+      throw Object.assign(new Error('changed'), { status: 409, code: 'conflict' });
     return latest;
   }, apply);
 }
 function openDetail(e, seq) {
+  if (!e) return;
+  if (e.task?.attention.length) {
+    run(() => request('events/' + e.id + '/seen', 'POST', { version: e.task.version }), render);
+  }
   dialog.dataset.event = e.id;
   detail(
     e,
@@ -291,7 +307,9 @@ function changeSession(action) {
   const text =
     action === 'clear'
       ? 'Xóa hồ sơ và yêu cầu riêng, đánh giá lại mọi thông báo?'
-      : 'Bạn sẽ mất lịch, hồ sơ, yêu cầu riêng và lịch sử của phiên hiện tại.';
+      : board.calendar
+        ? 'Lịch đã lưu vẫn còn trên máy chủ. Bạn sẽ mất dữ liệu chỉ lưu trong thẻ.'
+        : 'Bạn sẽ mất lịch, hồ sơ, yêu cầu riêng và lịch sử của phiên hiện tại.';
   show(
     'Xác nhận',
     '<p>' +
@@ -325,7 +343,7 @@ function receive(next) {
   const task = next.events.find((t) => t.id === next.changes.at(-1)?.event_id);
   reset();
   dialog.close();
-  if (task?.due) cursor = new Date(task.due + 'T00:00:00');
+  if (task && anchor(task)) cursor = new Date(anchor(task) + 'T00:00:00');
   page = 1;
   render();
   notify('Đã cập nhật Hộp tin');
@@ -359,7 +377,22 @@ document.addEventListener('click', (ev) => {
     e = find(arg);
   if (busy) return;
   if (cmd === 'restart' || cmd === 'start') return openSession(cmd === 'restart');
+  if (cmd === 'retry') return openSession(false, savedKey());
   if (!board) return;
+  if (cmd === 'sync') {
+    if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
+    return workspace(board, run, openSession, render);
+  }
+  if (cmd === 'merge' || cmd === 'separate') {
+    const into = cmd === 'merge' ? e.task.suggestion.event_id : undefined;
+    return run(
+      () => request('events/' + e.id + '/' + cmd, 'POST', { version: e.task.version, into }),
+      () => {
+        render();
+        openDetail(find(into || e.id));
+      }
+    );
+  }
   if (['clear', 'end', 'demo', 'blank'].includes(cmd)) return changeSession(cmd);
   if (cmd === 'confirm') return confirmAction(arg);
   if (cmd === 'copy')
@@ -367,14 +400,13 @@ document.addEventListener('click', (ev) => {
       await connectWatcher();
       notify('Đã sao chép token');
     });
-  if (cmd === 'change') return openDetail(find(board.changes.find((c) => c.seq === i).event_id), i);
+  if (cmd === 'change') {
+    const id = board.changes.find((c) => c.seq === i).event_id;
+    return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
+  }
   if (cmd === 'refresh')
     return run(
-      async () => {
-        const after = board.changes.at(-1)?.seq || 0;
-        const changes = await request('changes?after=' + after);
-        return changes.length ? request('timeline') : board;
-      },
+      () => request('timeline'),
       () => {
         render();
         notify('Đã làm mới lịch');
@@ -393,12 +425,14 @@ document.addEventListener('click', (ev) => {
   if (
     cmd === 'export' &&
     e.task.status === 'open' &&
-    e.task.due &&
-    e.task.decision.label === 'APPLIES' &&
-    e.kind !== 'event'
+    anchor(e.task) &&
+    e.task.source_status === 'scheduled' &&
+    e.task.decision.label === 'APPLIES'
   ) {
-    downloadCalendar(e.task);
-    return notify('Bản xuất một lần. Tải lại nếu hạn thay đổi.');
+    return run(
+      () => downloadCalendar(e.task),
+      () => notify('Bản xuất một lần. Tải lại nếu ngày thay đổi.')
+    );
   }
   if (['open', 'done', 'cancelled'].includes(cmd))
     return run(
@@ -569,4 +603,4 @@ setInterval(() => {
     if (board && page === 0) render();
   }
 }, 30000);
-openSession(true);
+openSession(true, savedKey());

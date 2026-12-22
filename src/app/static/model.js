@@ -23,8 +23,36 @@ export function todayInVietnam(instant = new Date()) {
 export const verdicts = ['APPLIES', 'UNCLEAR', 'NOT_APPLIES'];
 export const result = (e) => (e.task ? verdicts.indexOf(e.task.decision.label) : -1);
 export const statusText = { open: 'Chưa xong', done: 'Đã xong', cancelled: 'Đã hủy' };
+export const dateKeys = { deadline: 'due', event: 'event_date', start: 'start' };
+export const anchor = (task) => task.due || task.event_date || task.start;
+export const schoolStatus = {
+  scheduled: 'Theo lịch',
+  postponed: 'Trường tạm hoãn',
+  cancelled: 'Trường đã hủy',
+};
+export function alerts(task) {
+  const names = {
+    earlier: 'Dời sớm',
+    later: 'Dời muộn',
+    postponed: 'Tạm hoãn',
+    cancelled: 'Đã hủy',
+    resumed: 'Tiếp tục',
+    removed: 'Đã bỏ ngày',
+    edit_overridden: 'Trường đã thay đổi ngày bạn sửa',
+  };
+  return (task.attention || []).map((k) => names[k]).join(' · ');
+}
 export function schoolEvent(task, override) {
   const title = task.action;
+  const date = anchor(task);
+  const kind = task.due
+    ? 'deadline'
+    : task.event_date
+      ? 'event'
+      : task.start
+        ? 'start'
+        : 'deadline';
+  const fields = override?.doc === task.doc_id ? override.fields : null;
   return {
     id: task.id,
     task,
@@ -32,14 +60,15 @@ export function schoolEvent(task, override) {
     title,
     short: title,
     action: title,
-    day: task.due ? localDate(task.due) : null,
+    kind,
+    day: date ? localDate(date) : null,
     src: task.source === 'web' ? 0 : 1,
     cat: 0,
     who: task.audience.join(', '),
     where: task.channel.join(' · '),
     condition: task.conditions.join(' · '),
     done: task.status !== 'open',
-    ...(override?.doc === task.doc_id ? override.fields : {}),
+    ...(fields && (!fields.kind || task[dateKeys[fields.kind]] === iso(fields.day)) ? fields : {}),
   };
 }
 export function evidence(task) {
@@ -79,6 +108,9 @@ export function reviewQueue(events) {
 }
 function timeLabel(e) {
   if (e.src >= 2) return e.from ? e.from + ' – ' + e.to : 'Cả ngày';
+  if (e.task?.source_status && e.task.source_status !== 'scheduled')
+    return schoolStatus[e.task.source_status];
+  if (e.kind === 'start') return 'Bắt đầu' + (e.from ? ' · ' + e.from : '');
   if (e.kind === 'event') return e.from ? e.from + (e.to ? ' – ' + e.to : '') : 'Chưa rõ giờ';
   return e.from ? 'Hạn lúc ' + e.from : 'Hạn chót';
 }

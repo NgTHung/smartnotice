@@ -1,5 +1,6 @@
 // The session secret stays in this tab's memory. No profile or source goes into a URL.
 let token;
+const KEY = 'smartnotice.workspace';
 
 export async function request(path, method = 'GET', body) {
   const headers = {};
@@ -7,25 +8,68 @@ export async function request(path, method = 'GET', body) {
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/v1/' + path, { method, headers, body: JSON.stringify(body) });
   if (response.status === 204) {
-    token = null;
+    if (path === 'session') token = null;
     return;
   }
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 401) token = null;
-    throw Object.assign(new Error(result.detail || 'Request failed'), { status: response.status });
+    throw Object.assign(new Error(result.detail || 'Request failed'), {
+      status: response.status,
+      code: result.code,
+    });
   }
   return result;
 }
 
-export async function startSession(demo) {
-  if (token) await request('session', 'DELETE');
-  token = (await request('sessions', 'POST', { demo })).token;
-  return request('timeline');
+export async function download(path) {
+  const response = await fetch('/v1/' + path, { headers: { Authorization: 'Bearer ' + token } });
+  if (!response.ok) {
+    const error = await response.json();
+    if (response.status === 401) token = null;
+    throw Object.assign(new Error(error.detail), { status: response.status, code: error.code });
+  }
+  return response.blob();
+}
+
+export async function startSession(demo, key) {
+  // Keep the current session until the new one works: a mistyped key must not lose it.
+  const old = token;
+  token = (await request('sessions', 'POST', key ? { key } : { demo })).token;
+  let board;
+  try {
+    board = await request('timeline');
+  } catch (error) {
+    token = old;
+    throw error;
+  }
+  if (old)
+    fetch('/v1/session', { method: 'DELETE', headers: { Authorization: 'Bearer ' + old } }).catch(
+      () => {}
+    );
+  return board;
 }
 
 export function connectWatcher() {
   return navigator.clipboard.writeText(token);
+}
+
+// A saved workspace key lets this browser reopen the timeline. Storage can be blocked.
+export function savedKey() {
+  try {
+    return localStorage.getItem(KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function rememberKey(key) {
+  try {
+    if (key) localStorage.setItem(KEY, key);
+    else localStorage.removeItem(KEY);
+  } catch {
+    // The user can still paste the key into Session tools.
+  }
 }
 
 window.addEventListener('pagehide', () => {

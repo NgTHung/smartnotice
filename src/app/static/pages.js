@@ -1,5 +1,5 @@
 import { btn, icon, el, dialog, show, sources } from './ui.js';
-import { esc, fmt, localDate, reviewQueue } from './model.js';
+import { anchor, schoolStatus, alerts, esc, fmt, localDate, reviewQueue } from './model.js';
 import { item } from './schedule.js';
 import { reasonToCheck } from './details.js';
 export function inbox(events, changes) {
@@ -11,13 +11,19 @@ export function inbox(events, changes) {
         group
           .map((e) =>
             btn(
-              'reviewMail:' + e.id,
+              (e.task.suggestion ? 'event:' : 'reviewMail:') + e.id,
               '<span class="tile">' +
                 icon('mail') +
                 '</span><span class="fill"><b>' +
                 esc(e.title) +
                 '</b><small>' +
-                esc(!e.day ? 'Thiếu ngày' : reasonToCheck(e)) +
+                esc(
+                  e.task.suggestion
+                    ? 'Kiểm tra thông báo trùng'
+                    : !e.day
+                      ? 'Thiếu ngày'
+                      : reasonToCheck(e)
+                ) +
                 '</small></span><span class="openReview">Kiểm tra' +
                 icon('right') +
                 '</span>',
@@ -32,9 +38,17 @@ export function inbox(events, changes) {
     .slice()
     .reverse()
     .map((c) => {
-      const latest = c.after.due ? fmt(localDate(c.after.due)) : 'Chưa rõ ngày';
-      const old =
-        c.before.due && c.before.due !== c.after.due ? fmt(localDate(c.before.due)) + ' → ' : '';
+      const date = anchor(c.after),
+        prev = c.before && anchor(c.before);
+      const latest =
+        c.kind === 'ignored'
+          ? 'Đã bỏ qua tin cũ'
+          : c.after.source_status !== 'scheduled'
+            ? schoolStatus[c.after.source_status]
+            : date
+              ? fmt(localDate(date))
+              : 'Chưa rõ ngày';
+      const old = prev && prev !== date && c.kind !== 'ignored' ? fmt(localDate(prev)) + ' → ' : '';
       return btn(
         'change:' + c.seq,
         '<span class="fill"><b>' +
@@ -42,6 +56,7 @@ export function inbox(events, changes) {
           '</b><small>' +
           old +
           latest +
+          (c.alerts?.length ? ' · ' + alerts({ attention: c.alerts }) : '') +
           ' · ' +
           esc(c.after.audience.join(', ')) +
           '</small></span>' +
@@ -65,7 +80,7 @@ export function feeds(board) {
  ${['web', 'email']
    .map(
      (source, i) => `<section class="card panelBox"><div class="spread"><h3>${sources[i]}</h3>
- ${board.pending_feeds.includes(source) ? btn('receive:' + source, 'Mô phỏng nhận tin', 'soft') : ''}</div>
+ ${board.pending_feeds.includes(source) ? btn('receive:' + source, 'Mô phỏng nhận tin (' + board.pending_feeds.filter((v) => v === source).length + ')', 'soft') : ''}</div>
  <p class="sub">${board.events.filter((t) => t.source === source).length} việc trong phiên · Chưa kết nối tự động</p></section>`
    )
    .join('')}

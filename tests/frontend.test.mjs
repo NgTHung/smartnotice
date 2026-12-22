@@ -62,3 +62,24 @@ test('a review is scoped to the task and its source document', () => {
     []
   );
 });
+
+test('school dates follow the tracker priority and discard stale local dates', () => {
+  const source = {
+    ...task,
+    start: '2027-01-04',
+    event_date: '2027-01-08',
+    source_status: 'scheduled',
+  };
+  assert.equal(iso(schoolEvent(source).day), '2027-01-08');
+  assert.equal(schoolEvent({ ...source, event_date: null }).kind, 'start');
+  assert.equal(iso(schoolEvent({ ...source, due: '2027-01-05' }).day), '2027-01-05');
+  const edit = {
+    doc: source.doc_id,
+    fields: { kind: 'event', day: localDate('2027-01-07'), corrected: true },
+  };
+  assert.equal(iso(schoolEvent(source, edit).day), '2027-01-08');
+  assert.equal(
+    schoolEvent({ ...source, start: null, event_date: null, source_status: 'postponed' }, edit).day,
+    null
+  );
+});

@@ -10,6 +10,9 @@ import {
   evidence,
   verdicts,
   statusText,
+  alerts,
+  schoolStatus,
+  dateKeys,
 } from './model.js';
 
 export function history(change, selected = false) {
@@ -17,6 +20,9 @@ export function history(change, selected = false) {
   const fields = {
     action: 'Hoạt động',
     due: 'Hạn',
+    start: 'Bắt đầu',
+    event_date: 'Diễn ra',
+    source_status: 'Trạng thái từ trường',
     audience: 'Đối tượng',
     channel: 'Kênh',
     conditions: 'Điều kiện',
@@ -27,7 +33,8 @@ export function history(change, selected = false) {
   const value = (entry, key) => {
     if (key === 'decision') return labels[verdicts.indexOf(entry.decision.label)];
     if (key === 'status') return statusText[entry.status];
-    if (key === 'due') return entry.due ? fmt(localDate(entry.due)) : 'Chưa rõ ngày';
+    if (key === 'source_status') return schoolStatus[entry[key]];
+    if (Object.values(dateKeys).includes(key)) return entry[key] ? fmt(localDate(entry[key])) : '—';
     return String(entry[key]) || '—';
   };
   const changes = before
@@ -43,6 +50,8 @@ export function history(change, selected = false) {
     : '';
   const kind = {
     created: 'Đã thêm',
+    ignored: 'Tin cũ không áp dụng',
+    merged: 'Đã gộp',
     revised: 'Trường cập nhật',
     edited: 'Đã sửa',
     reassessed: 'Đánh giá lại',
@@ -55,7 +64,14 @@ export function history(change, selected = false) {
     ' · v' +
     change.version +
     '</b>' +
-    changes +
+    '<small>' +
+    esc(
+      [after.reference_date, alerts({ attention: change.alerts }), after.event_text]
+        .filter(Boolean)
+        .join(' · ')
+    ) +
+    '</small>' +
+    (change.kind === 'ignored' ? '' : changes) +
     '</div>'
   );
 }
@@ -131,7 +147,7 @@ export function reviewMail(e, editing, save) {
  ${notes ? '<p class="reviewReason">' + esc(notes) + '</p>' : ''}
  <label class="field">Tên sự kiện<input name="title" required value="${esc(e.title)}"></label>
  <label class="field">Hoạt động chính<input name="action" required value="${esc(e.action)}"></label>
- <div class="pair"><label class="field">Loại thời gian<select name="kind">${personal ? '<option value="day">Cả ngày</option>' : '<option value="deadline">Hạn chót</option>'}<option value="event" ${meeting && (!personal || e.from) ? 'selected' : ''}>Diễn ra</option></select></label>
+ <div class="pair"><label class="field">Loại thời gian<select name="kind">${personal ? '<option value="day">Cả ngày</option>' : '<option value="deadline">Hạn chót</option><option value="start" ' + (e.kind === 'start' ? 'selected' : '') + '>Bắt đầu</option>'}<option value="event" ${meeting && (!personal || e.from) ? 'selected' : ''}>Diễn ra</option></select></label>
  <label class="field uncertain">Ngày<input type="date" name="date" required min="0001-01-01" max="9999-12-31" value="${e.day ? iso(e.day) : ''}"></label></div>
  <div class="pair"><label class="field"><span id="hourLabel">Bắt đầu</span><input type="time" name="from" value="${e.from || ''}"></label>
  <label class="field" id="endHour">Kết thúc<input type="time" name="to" value="${e.to || ''}"></label></div>
@@ -152,7 +168,10 @@ export function reviewMail(e, editing, save) {
     f.to.disabled = deadline || allDay;
   }
   syncKind();
-  f.kind.onchange = syncKind;
+  f.kind.onchange = () => {
+    syncKind();
+    if (!personal) f.elements.date.value = e.task[dateKeys[f.kind.value]] || '';
+  };
   f.onsubmit = (ev) => {
     ev.preventDefault();
     const d = Object.fromEntries(new FormData(f)),
@@ -201,14 +220,30 @@ export function detail(e, changes, answer, seq) {
    personal
      ? ''
      : `
+ ${task.source_status !== 'scheduled' ? '<p class="hint">' + esc(schoolStatus[task.source_status] + ' · ' + (task.status_text || '')) + '</p>' : ''}
+ ${alerts(task) ? '<p class="hint">' + esc(alerts(task)) + '</p>' : ''}
+ ${Object.entries({ due: 'Hạn chót', start: 'Bắt đầu', event_date: 'Diễn ra' })
+   .filter(([k]) => task[k] && k !== dateKeys[e.kind])
+   .map(
+     ([k, label]) =>
+       '<small>' +
+       label +
+       ' · ' +
+       fmt(localDate(task[k])) +
+       (task.edited.includes(k) ? ' · Đã sửa' : '') +
+       '</small>'
+   )
+   .join('')}
  <div class="spread">${badge(e)}<small>${esc(e.who)}</small></div>
- <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.due_edited ? ' · Bạn đã sửa hạn' : ''}</small>
+ <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.edited.includes('due') ? ' · Bạn đã sửa hạn' : ''}</small>
  ${result(e) === 1 ? '<p class="hint">' + esc(reasonToCheck(e)) + '</p>' : ''}
  ${ask ? '<form id="answer"><div class="row"><label class="field">Năm nhập học<input name="cohort" type="number" required min="1900" max="2100"></label><button class="primary">Đánh giá lại</button></div><small>Áp dụng cho toàn bộ lịch trong phiên.</small></form>' : ''}
  `
  }
  ${e.corrected ? '<div class="row mailMark">' + icon('check') + 'Bạn đã cập nhật chi tiết trong phiên</div>' : ''}
  ${disclosure(e)}
+ ${task?.basis ? '<details class="notice"><summary>Thông báo trước đó</summary><div class="noticeText">' + evidence(task.basis) + '</div></details>' : ''}
+ ${task?.suggestion ? '<div class="hint">Thông báo này cập nhật “' + esc(task.suggestion.action) + '”? Gộp để áp dụng thay đổi và giữ lịch sử cả hai việc.<div class="syncActions">' + btn('merge:' + e.id, 'Gộp thông báo', 'primary') + btn('separate:' + e.id, 'Giữ riêng', 'box') + '</div></div>' : ''}
  ${
    personal
      ? ''
@@ -218,7 +253,7 @@ export function detail(e, changes, answer, seq) {
        icon('down') +
        '</summary>' +
        changes
-         .filter((c) => c.event_id === e.id)
+         .filter((c) => c.event_id === e.id || task.merged.includes(c.event_id))
          .reverse()
          .map((c) => history(c, c.seq === seq))
          .join('') +

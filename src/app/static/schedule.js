@@ -14,12 +14,26 @@ import {
   select,
   check,
 } from './ui.js';
-import { plus, weekday, fmt, dm, iso, esc, result, timeLabel, statusText } from './model.js';
-let scope = '',
+import {
+  alerts,
+  anchor,
+  plus,
+  weekday,
+  fmt,
+  dm,
+  iso,
+  esc,
+  result,
+  timeLabel,
+  statusText,
+} from './model.js';
+let changed = false,
+  scope = '',
   tab = 0,
   state = '',
   origin = sources.map(() => true);
 export function reset() {
+  changed = false;
   origin.fill(true);
   scope = '';
   tab = 0;
@@ -30,16 +44,19 @@ function cohorts(e) {
 }
 export function visible(e) {
   return (
+    (!changed || e.task?.attention.length > 0) &&
     origin[e.src] &&
     (!scope || cohorts(e).includes(scope)) &&
     (!state || state === (e.task?.status || (e.done ? 'done' : 'open'))) &&
-    (!tab || tab === (e.task ? result(e) + 1 : 1))
+    (!tab || (tab === 2 && e.task?.suggestion) || tab === (e.task ? result(e) + 1 : 1))
   );
 }
 export function item(e, mode = 'full') {
   const details = [
     mode === 'full' ? (e.day ? fmt(e.day) : 'Chưa rõ ngày') : null,
     timeLabel(e),
+    e.task ? alerts(e.task) : null,
+    e.task?.suggestion ? 'Có thể trùng' : null,
     e.place ?? e.where,
     e.done ? statusText[e.task?.status || 'done'] : null,
   ].filter(Boolean);
@@ -80,7 +97,8 @@ function list(shown, view) {
         e.task.status === 'open'
           ? btn('done:' + e.id, 'Hoàn thành', 'link') + btn('cancelled:' + e.id, 'Hủy việc', 'link')
           : btn('open:' + e.id, 'Mở lại', 'link');
-      const exportable = !e.done && result(e) === 0 && e.task.due && e.kind !== 'event';
+      const exportable =
+        !e.done && result(e) === 0 && anchor(e.task) && e.task.source_status === 'scheduled';
       return (
         group +
         item(e, 'brief') +
@@ -113,7 +131,7 @@ function month(data, cursor, now) {
         (result(e) === 1 ? icon('question') : result(e) === 2 ? icon('close') : '') +
           (e.from ? '<strong>' + esc(e.from) + '</strong>' : '') +
           '<span>' +
-          esc(e.short) +
+          esc((e.task?.attention.length ? '• ' : '') + e.short) +
           '</span>',
         'event e' + e.cat + (e.src >= 2 ? ' personal' : '') + (e.done ? ' muted' : ''),
         e.title + ' · ' + (e.src >= 2 ? 'Cá nhân' : labels[result(e)])
@@ -177,12 +195,13 @@ export function calendar(events, cursor, view, now) {
       : view === 1
         ? dm(start) + ' – ' + dm(end)
         : 'Tháng ' + (cursor.getMonth() + 1) + ', ' + cursor.getFullYear();
-  const filters = origin.filter((x) => !x).length + Number(!!scope) + Number(!!state);
+  const filters =
+    origin.filter((x) => !x).length + Number(changed) + Number(!!scope) + Number(!!state);
   return `<div class="toolbar spread"><div class="row"><h2>${heading}</h2>
  ${btn('move:-1', icon('left'), 'icon', 'Kỳ trước')}${btn('move:1', icon('right'), 'icon', 'Kỳ sau')}${btn('now', 'Hôm nay', 'box')}</div>
  <div class="tools"><div class="segments">${views.map((name, i) => btn('view:' + i, name, i === view ? 'on' : '')).join('')}</div>
  ${btn('filter', icon('filter') + '<span>Bộ lọc</span>' + (filters || tab ? '<b class="counter">' + (filters + Number(!!tab)) + '</b>' : ''), 'box', 'Bộ lọc')}</div></div>
- ${filters || tab ? `<div class="spread" style="margin:-8px 0 10px"><small>${[scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
+ ${filters || tab ? `<div class="spread" style="margin:-8px 0 10px"><small>${[changed ? 'Có thay đổi' : '', scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
  <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">
  ${!view ? month(data, cursor, now) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
  ${!events.length && !view ? empty('Lịch của bạn đang trống', 'add', 'Thêm sự kiện') : !shown.length && !view ? empty('Không tìm thấy việc trong tháng này', filters || tab ? 'reset' : 'now', filters || tab ? 'Xóa bộ lọc' : 'Về hôm nay') : ''}
@@ -196,6 +215,7 @@ export function filter(events, render) {
  ${select('state', 'Trạng thái', Object.values(statusText), statusText[state], 'Tất cả')}
  ${select('audience', 'Mức áp dụng', labels, labels[tab - 1], 'Tất cả')}</div>
  <p class="sub">Lọc theo khóa ghi trong thông báo. Hồ sơ của bạn giữ nguyên.</p>
+ <label class="side"><input type="checkbox" name="changed" ${changed ? 'checked' : ''}>Có thay đổi chưa xem</label>
  <hr><h3>Nguồn thông báo</h3><div class="options">${sources.map((s, i) => check('src', i, s, origin[i])).join('')}</div>
  <div class="actions">${btn('reset', 'Đặt lại', 'box')}<button class="primary">Áp dụng</button></div></form>`
   );
@@ -203,6 +223,7 @@ export function filter(events, render) {
     ev.preventDefault();
     const f = ev.target;
     origin = Array.from(f.querySelectorAll('[data-kind=src]'), (v) => v.checked);
+    changed = f.changed.checked;
     scope = f.scope.value;
     tab = labels.indexOf(f.audience.value) + 1;
     state = Object.keys(statusText).find((key) => statusText[key] === f.state.value) || '';
