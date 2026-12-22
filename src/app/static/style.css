@@ -56,9 +56,27 @@ mark.TIME{background:#ffe3ab;color:#734514}
 .question .actions{margin-top:10px}
 .question p{margin-top:6px}
 .question input{width:120px;flex:1;min-width:80px}
-.history{border-left:2px solid #c6ded8;padding-left:13px;margin-top:12px;font-size:14px}
-.history del{color:#8b5656}
-.history ins{text-decoration:none;color:var(--green);font-weight:650}
+.badge.postponed,.alert.postponed,.notice.postponed{color:#895212;background:#fcf0d9}
+.badge.cancelled,.alert.cancelled,.alert.earlier,.alert.edit_overridden{color:#9b2c1f;background:#fde4e1}
+.alerts{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}
+.alert{padding:3px 8px;border-radius:8px;font-size:12px;font-weight:650;color:#1d4f86;background:#e6f0fb}
+.alert.resumed{color:#116451;background:#dbf2e8}
+.moved{font-size:14px;margin-bottom:4px}
+.moved del,.versions del{color:#8b5656}
+.moved ins,.versions ins{text-decoration:none;color:var(--green);font-weight:650}
+.hint{margin-top:6px}
+.dates{display:grid;gap:3px;margin:2px 0 8px}
+.notice{padding:12px 14px;border-radius:12px;color:#7d2a20;background:#fde4e1;margin-top:14px;font-size:14px}
+.versions{list-style:none;padding:0;margin:0}
+.versions li{position:relative;border-left:2px solid #c6ded8;padding:0 0 15px 15px;margin-left:5px;font-size:14px}
+.versions li::before{content:"";position:absolute;left:-6px;top:6px;width:10px;height:10px;border-radius:50%;background:var(--green)}
+.versions li.ignored{color:var(--muted)}
+.versions li.ignored::before{background:#b8cac6}
+.versions li:last-child{padding-bottom:0}
+.source{margin-top:6px;padding:8px 10px;border-radius:8px;background:#f2f6f5;white-space:pre-wrap;font-size:13px}
+a.button{display:inline-block;padding:9px 15px;border-radius:10px;font-weight:600;font-size:14px;text-decoration:none}
+a.button.primary{background:var(--green);color:#fff}
+a.button.primary:hover{background:#084d44}
 footer{padding:32px 0;text-align:center}
 dialog{position:fixed;max-width:min(460px,94%);padding:28px;border:none;border-radius:16px;color:inherit}
 dialog::backdrop{background:#102d3080}

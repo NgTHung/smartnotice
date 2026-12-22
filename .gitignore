@@ -21,3 +21,4 @@ data/annotations/*
 !data/annotations/label_studio.xml
 !data/annotations/examples/
 reports/generated/
+data/tracker/
