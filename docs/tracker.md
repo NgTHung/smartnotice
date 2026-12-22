@@ -27,11 +27,13 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py) | Match actions, record revisions, handle corrections, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, the web collector boundary, image build and deployment. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
 
 ## Use the API without the dashboard
 
 Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. Keep tokens out of logs, query strings and commits.
+
+The token identifies a temporary session, not a user. Any client that can reach the service can create a session without signing in.
 
 | Operation | Behavior |
 |---|---|
