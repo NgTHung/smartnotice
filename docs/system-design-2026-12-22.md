@@ -2,13 +2,13 @@
 
 A student should find every academic task that applies to them in one timeline, whether the notice came from a school website or their own mail. The tracker already extracts tasks and follows changes, but its data belongs to temporary sessions and its sources do not reach a common timeline. This design tells the team how accounts, notice sources, extraction, timelines and the mail agent fit together.
 
-This is a dated plan. The sections below describe the target unless they say otherwise, and the [tracker guide](tracker.md) describes what the code does. Each implementation step updates that guide. Merging this document approves the design, except for the open points in [Settle the team decisions](#settle-the-team-decisions).
+This is a dated plan. The sections below describe the target unless they say otherwise, and the [tracker guide](tracker.md) describes what the code does. Merging approves the design subject to the [team decisions](#settle-the-team-decisions) below.
 
 ## Set the goals
 
 - One account owns one profile, one timeline and one calendar on every device.
 - School notices, mail and pasted text pass through the same processing steps.
-- A school notice is extracted once and then assessed for each subscriber.
+- Subscribers share one extraction result per school notice revision and extractor version.
 - One unusable notice never blocks unrelated notices.
 - Raw mail and mailbox credentials stay on the student's computer when the mail agent is used.
 
@@ -49,7 +49,7 @@ The project owner also chose a local mail agent. A forwarding address needs a do
 
 1. A source delivers a notice. `WebFeed` supplies school notices, the mail agent supplies redacted mail, and the dashboard supplies pasted text, an `.eml` upload or a supported URL.
 2. The service applies its privacy filter and stores the prepared text in the queue. It answers the client without waiting for extraction.
-3. A worker extracts and validates the notice. A school notice revision is extracted once for all subscribers.
+3. A worker extracts and validates the notice. All subscribers share the result for that school notice revision.
 4. The service delivers the result to each recipient: the owner of a private notice or every subscriber of a school source.
 5. The recipient's `Timeline` creates or revises tasks and assesses them against that account's profile.
 6. The dashboard and the calendar show the result. The dashboard includes its evidence.
@@ -64,7 +64,7 @@ The project owner also chose a local mail agent. A forwarding address needs a do
 | API and dashboard | Authorize requests and present data | [`api.py`](../src/app/api.py), [`static/`](../src/app/static/) |
 | Mail agent | Read, redact and upload chosen mail | New package `src/agent/` |
 
-The service remains one process with one database file. Workers and pollers are threads in that process. Several processes would need a shared queue and shared request spacing for school sites, which a course deployment does not justify.
+One service process owns the database, queue and school polling schedule. Two worker threads each supervise a separate model process on the same machine. Only the service writes results. It can stop a hung model without interrupting the other worker or the API.
 
 ## Give data an owner
 
@@ -75,15 +75,26 @@ An account has one workspace: the profile, the timeline and the calendar link. T
 | Credential | Holder | Allows | Ends |
 |---|---|---|---|
 | Login token | Dashboard | All routes of one account | After 12 hours, on logout or on an account change |
-| Agent token | Mail agent | Uploading mail and checking its own connection | On revocation or account deletion |
+| Agent token | Mail agent | Uploading mail and checking its own connection | On password reset, revocation or account deletion |
 | Calendar path | Calendar app | Reading task names, dates and status | On replacement or deletion |
 | Demo token | Demo visitor | One temporary workspace | After 30 idle minutes |
 
 The dashboard keeps the login token in `sessionStorage`, so closing the tab ends its use there. Requests carry it in the `Authorization` header. Browsers do not attach that header on their own, which prevents cross-site requests from using the login. The database holds only hashes of login and agent tokens.
 
-Operators continue to create accounts and reset passwords with the CLI. An agent token stays valid after a password reset, so a reset does not disconnect mail. The CLI and the settings page can revoke agents separately, and disabling an account blocks its agents.
+Operators create accounts and reset passwords with the CLI. Before a reset, the CLI lists paired agents by label and last upload time. Someone with the old password could have paired an unknown agent. The reset ends all logins, revokes every agent token and invalidates unused pairing codes in the same transaction. The student pairs trusted devices again. The CLI and settings page also allow individual revocation, and disabling an account blocks its agents.
 
-The demo uses the same routes, queue and timeline over an in-memory database with a temporary account. This avoids a second implementation and stores nothing after the visit.
+### Limit the public demo
+
+A demo token opens a temporary workspace in memory. Expiry discards its data and cancels pending work. The demo shares the extractor with signed-in users, so limits apply across all tokens from the same client address. Use the session limits proposed in [#39](https://github.com/NgTHung/smartnotice/pull/39) when `POST /v1/demo` replaces session creation.
+
+| Resource | Per client address | Across the service |
+|---|---|---|
+| Open demo workspaces | 32 by default, set by `SMARTNOTICE_CLIENT_SESSIONS` | 64 |
+| New demo workspaces | 120 per rolling hour | Subject to the open workspace limit |
+| Demo submissions including manual retries | 20 per rolling hour | At most one running extraction |
+| Unfinished demo notices, including delayed retries | 4 | 16 |
+
+Count IPv6 addresses by /64 and trust forwarded addresses only from the configured proxy. Check limits before accepting work. Return HTTP 429 with `Retry-After` on refusal. Opening a new workspace does not reset the hourly counts. The notice limits are proposed starting values. Check them with the selected model on the deployment host.
 
 ## Store application data
 
@@ -95,7 +106,9 @@ One SQLite file replaces the separate account and workspace files. Foreign keys 
 | `logins`, `agents`, `pairing_codes` | Hashed secret, account ID, times; an agent also has a label and its last upload time |
 | `workspaces` | Account ID, encrypted timeline snapshot, calendar token, storage notice version, acceptance time |
 | `subscriptions` | Account ID and school source ID |
-| `notices` | Origin, owner of a private notice, stream, revision, title and link of a school notice, prepared text, keyed content hash, reference date, state, failure code |
+| `school_pages` | Source ID, page URL, listing status, latest revision and hash of the redacted title and prepared text |
+| `notices` | Origin, owner of a private notice, stream, revision, title and link of a school notice, prepared text, keyed content hash, reference date |
+| `extraction_runs` | Notice ID, extractor ID, state, attempt count, deadline, next retry time, failure code |
 | `extractions` | Notice ID, extractor ID, validated annotation |
 | `deliveries` | Notice ID, account ID, order, state |
 
@@ -122,6 +135,8 @@ This protects a stolen database or backup. It does not protect against the opera
 
 A task keeps the full prepared text of its current notice as evidence, so that text lives as long as the task. An agent upload does not count as a login, because an abandoned computer could otherwise extend storage forever. Users can delete their workspace or account at any time.
 
+In the 30 days before workspace deletion, the agent's regular connection check and `status` show the deletion date and ask the student to log in. The subscribed calendar shows a single reminder with the same date, even when there are no tasks. Logging in moves the deadline and clears the warning. Calendar refreshes and agent checks never extend retention. Deleting the workspace also revokes the calendar link and agent tokens.
+
 A workspace holds up to 500 tasks. When it is full, deliveries wait in the state `workspace_full` and the dashboard asks the user to remove tasks. Change numbers come from a stored counter, so removing old history never reuses a number. A client whose last number precedes the retained history reloads the timeline.
 
 ## Process notices in the queue
@@ -131,22 +146,34 @@ A workspace holds up to 500 tasks. When it is full, deliveries wait in the state
 | `queued` | Waiting for a worker or a retry | Processing |
 | `extracting` | A worker is running the model | Processing |
 | `done` | Tasks were extracted | Link to the tasks |
-| `no_tasks` | The notice was read and contains no task | No task found |
-| `failed` | The notice was rejected, or retries ran out | Reason and a retry button |
+| `no_tasks` | The extractor found no tasks | No task found |
+| `failed` | The notice was rejected, or retries ran out | Reason and a retry button for private notices with retained text |
 
-A temporary model failure is retried after 1, 5 and 30 minutes. Invalid model output, oversized text and unsupported input fail at once. A restart returns interrupted notices to `queued`. Two workers run by default, and private notices go before school notices so that a first listing scan does not delay a student's upload.
+Before starting the model, the service records the attempt number and deadline. Allow 120 seconds per attempt initially. On timeout the supervisor stops and replaces the model process, records `extraction_timeout` and releases the worker. Only the current attempt may commit a result. Check the deadline against model startup and inference times on the chosen host.
 
-Notices in one stream are processed in arrival order. A notice waiting for a retry holds back its own stream only. After it fails, later notices continue. A user can retry it, but an older revision of a web page cannot replace a newer one. Late mail follows the existing reference-date rule in `Timeline`.
+Timeouts, interrupted attempts found at startup and temporary model failures share a retry budget. Retry after 1, 5 and 30 minutes, then mark the fourth unsuccessful attempt `failed`. A restart preserves the count and scheduled retry time. Invalid model output, oversized text and unsupported input fail at once. Workers take signed-in users' private notices before school notices and apply the [demo limits](#limit-the-public-demo) separately.
+
+Notices in one stream run in arrival order. A pending retry holds back only its own stream. After failure, later notices continue. Users can retry a private notice while its text remains available. Late mail follows the existing reference-date rule in `Timeline`.
 
 An account can have 200 private notices waiting. Further uploads receive `queue_full` with `Retry-After`. The same prepared text and reference date from one account count as one notice, including when two computers upload them.
 
-Extraction and applicability stay separate. The annotation of a school notice contains no profile data and can be shared. Each profile change reassesses that account's tasks without another extraction. Installing a new extractor affects later notices only, so existing tasks and user corrections do not change without a new notice.
+Extraction and applicability stay separate. The annotation of a school notice contains no profile data and can be shared. Each profile change reassesses that account's tasks without another extraction. Changing the extractor leaves private notices, successful results and user corrections alone.
 
 The extractor for private notices runs on the service machine. Sending private notices to an external model provider is outside this design, because the storage notice does not cover it.
 
 ## Connect school sources
 
-The operator enables sources, and each user subscribes to the ones they want. `WebFeed` keeps its robots rules, request spacing and failure states. It enqueues a notice when the redacted title or the prepared text is new or changed, and the stored hash prevents repeated extraction after a restart.
+The operator enables sources, and each user subscribes to the ones they want. `WebFeed` keeps its robots rules, request spacing and failure states. Its in-memory revision starts over after a restart. SQLite owns the revision used for extraction and delivery.
+
+For each source and page URL, compare the hash of the redacted title and prepared text with the latest stored hash in one transaction. The first revision is 1. A change increments the stored number and enqueues the new revision in that transaction. An unchanged page keeps its number, even after a restart. Keep the counter when old text expires. Before applying any result, including a delayed delivery, check that the revision is still current. A late result for revision 3 cannot overwrite revision 4.
+
+### Recover notices after an extractor change
+
+On each successful poll, check the latest revision of each listed page, including unchanged pages. If the previous extractor returned `failed` or `no_tasks` and the active extractor ID has changed, enqueue that same revision once for the new ID. A unique pair of notice ID and extractor ID in `extraction_runs` prevents duplicate jobs on repeated polls or restarts. Retries update that row. Skip superseded revisions, unlisted pages and revisions with a successful task extraction.
+
+For example, a page rejected by `extract_demo` can produce tasks after the first model is installed, even if the school never edits it. Deliver the validated result to current subscribers.
+
+### Deliver to subscribers
 
 A new subscription delivers the notices currently held for that source. Unsubscribing stops later deliveries and keeps existing tasks. A page that disappears does not cancel its tasks.
 
@@ -191,11 +218,13 @@ The service filters the text again before storing it. This catches patterns that
 |---|---|---|
 | Folder of `.eml` files | Local files | None |
 | Google Workspace or Gmail | IMAP with an app password | 2-Step Verification is on, and the account [offers app passwords](https://support.google.com/accounts/answer/185833?hl=en) |
-| Microsoft 365 | Microsoft Graph with the delegated `Mail.Read` permission | The school approves the application |
+| Microsoft 365 | Microsoft Graph with the delegated `Mail.Read` permission | The school's tenant policy permits access and the agent obtains consent |
 
 Google lists work and school accounts among the reasons why app passwords can be missing. The alternative is a Google OAuth application. While it is in testing, it is [limited to 100 listed users and consent ends after seven days](https://support.google.com/cloud/answer/15549945?hl=en). An app password opens the whole mailbox, and the agent alone enforces the folder choice.
 
-Exchange Online [does not accept passwords or app passwords for IMAP](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online). Microsoft's default policy [excludes `Mail.Read` from the permissions a user can approve](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies), so an administrator must approve the application under that policy. The agent signs in through the system browser and holds no application secret. Each school can use a different policy. Students whose school blocks access can use the `.eml` folder.
+Exchange Online [removed Basic authentication for IMAP](https://learn.microsoft.com/en-us/exchange/clients-and-mobile-in-exchange-online/deprecation-of-basic-authentication-exchange-online). The Microsoft connector uses Graph and signs in through the system browser without an application secret.
+
+Microsoft Graph lists [delegated `Mail.Read`](https://learn.microsoft.com/en-us/graph/permissions-reference#mailread) as eligible for user consent. The [Microsoft-managed setting](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies#microsoft-recommended-user-consent-policy), the default for new tenants, excludes it from user consent. Check the school's policy and ask its administrator about access if consent is blocked. Students can use the `.eml` folder when access is unavailable.
 
 All connectors read without marking messages as read, moving them or deleting them. The agent accepts messages up to 25 MiB, because an attachment can exceed the present limit although the text is short.
 
@@ -224,12 +253,13 @@ Removing sessions breaks existing clients. The dashboard and the watcher are the
 | `POST /v1/auth/login`, `POST /v1/auth/logout` | Return or end a login; the login token authorizes the other routes |
 | `GET /v1/me`, `DELETE /v1/me` | Return the account; delete it after the password is entered again |
 | `PUT /v1/workspace`, `DELETE /v1/workspace` | Accept the storage notice; delete all stored content and keep the account |
-| `POST /v1/demo` | Return a demo token for a temporary workspace |
+| `POST /v1/demo` | Return a temporary token under the [demo limits](#limit-the-public-demo) |
 | `POST /v1/notices` | Accept a notice and return 202 with its ID and state |
 | `GET /v1/notices`, `POST /v1/notices/{id}/retry`, `DELETE /v1/notices/{id}` | List private notices, retry a failure or remove a record |
 | `GET /v1/sources`, `PUT` and `DELETE /v1/subscriptions/{source_id}` | List sources, which stays public, and change subscriptions |
 | `POST /v1/agents/pairing-codes`, `POST /v1/agents` | Create a pairing code; exchange it for an agent token |
 | `GET /v1/agents`, `DELETE /v1/agents/{id}` | List or revoke agents, optionally with their data |
+| `GET /v1/agent/status` | Check the calling agent's connection and return the workspace expiry warning when due |
 | `POST /v1/agent/notices` | Accept redacted mail from an agent token |
 | `GET /v1/sources/{source_id}/notices` | List public notice titles and links, as today |
 | Timeline, event, profile and calendar routes | Keep their behavior and use the account's workspace |
@@ -255,7 +285,7 @@ The dashboard asks for new changes every 30 seconds while it is visible. A task 
 | Network interception | HTTPS at a reverse proxy and in the agent | The proxy handles readable text and belongs to the trusted service |
 | Stolen database or backup | Encryption with a separate key | Usernames, times and states are readable |
 | Compromised service or dishonest operator | Agent redaction limits what arrives | Redacted text and profiles are readable |
-| Stolen agent token | Upload-only access and revocation | False notices can appear until revocation |
+| Stolen agent token | Access limited to uploads and connection status, revocation on password reset | False notices can appear until revocation |
 | Missed identifiers | Two filter passes and a preview | Unusual names and personal circumstances can pass |
 | Malicious notice text | Escaped output and validated model results | A false notice can still state a false deadline |
 | Login guessing | Per-username limit and proxy limits | Someone who knows a username can pause its login |
@@ -272,32 +302,41 @@ The accounts branch has not been merged, so its schema can change without a migr
 
 ## Build in steps
 
+The proposed course target is steps 1 and 2 plus the public deployment, subject to the [storage decision](#settle-the-team-decisions). If the team keeps the session-only rule, deploy the temporary workflow with saving disabled and defer account storage. Steps 3 to 7 are extensions.
+
+Before step 3, submissions run within the request. Apply the [demo limits](#limit-the-public-demo) and [extraction timeout](#process-notices-in-the-queue) from the first public deployment. Step 3 adds the queue, scheduled retries and the 202 response.
+
+In either case, [#10](https://github.com/NgTHung/smartnotice/issues/10) requires the selected models behind FastAPI for text, `.eml` and supported URLs. Verify highlights, confidence, editing, confirmation, `UNCLEAR` and calendar export at the public URL for [#11](https://github.com/NgTHung/smartnotice/issues/11). The synthetic demo alone cannot establish that the models work there.
+
 Each step leaves the application usable and updates the tracker guide.
 
 | Step | Result | Done when |
 |---|---|---|
 | 1. Account storage | One encrypted database with account-owned workspaces | Tests show that one account cannot read or change another account's data, and that deletion removes every private row |
-| 2. Account API and dashboard | Login, storage notice, demo and import of old workspaces | A timeline survives a restart and opens on a second device |
-| 3. Notice queue | Submissions return at once and show their state | A failing notice does not block another stream, and a restart loses none |
-| 4. School subscriptions | School notices create tasks for subscribers | Two profiles receive different assessments from one extraction |
-| 5. Mail agent with `.eml` folder | Pairing, preview, redaction and upload | An inspected upload contains no header identity, raw bytes or attachment |
+| 2. Account API and dashboard | Login, storage notice, demo and import of old workspaces | A timeline survives a restart and opens on a second device. Opening new demo tokens cannot bypass address limits. |
+| 3. Notice queue | Submissions return at once and show their state | A hung model times out, another stream progresses and a restart preserves the retry budget. Demo traffic cannot occupy both workers. |
+| 4. School subscriptions | School notices create tasks for subscribers | Two profiles receive different assessments from one extraction. A change after restart advances revision 3 to 4. A new extractor recovers listed failures and empty results once without changing existing tasks. |
+| 5. Mail agent with `.eml` folder | Pairing, preview, redaction and upload | An inspected upload contains no header identity, raw bytes or attachment. The agent warns before expiry and cannot upload after a password reset. |
 | 6. Google connector | Mail from one label | A real Workspace account completes a login and an upload |
-| 7. Microsoft connector | Mail from one folder | A school administrator approves the application and a real account completes an upload |
+| 7. Microsoft connector | Mail from one folder | A real school account obtains delegated access under its tenant policy and completes an upload |
 
 Merge [#36](https://github.com/NgTHung/smartnotice/pull/36) first, because step 1 builds on its accounts. Step 4 extends the source routes from [#35](https://github.com/NgTHung/smartnotice/pull/35). Steps 6 and 7 depend on the schools and must not delay the course deployment.
 
-Model integration runs in parallel through issues [#5](https://github.com/NgTHung/smartnotice/issues/5) to [#8](https://github.com/NgTHung/smartnotice/issues/8). Without a packaged extractor for ordinary prose, real school notices and mail end as `failed`. Steps 4 to 7 can be tested with synthetic notices in the demo format, but students gain nothing from them before that model exists.
+Model selection and evaluation run in parallel through issues [#5](https://github.com/NgTHung/smartnotice/issues/5) to [#8](https://github.com/NgTHung/smartnotice/issues/8). Steps 4 to 7 can use synthetic notices for tests. Ordinary prose needs a packaged extractor. [School notices rejected before installation](#recover-notices-after-an-extractor-change) get another attempt while listed.
 
 Automated tests use synthetic notices, mocked HTTP and a fake mail server. A test with a real mailbox needs its owner's consent, and its content stays out of the repository.
 
 ## Settle the team decisions
 
+Before merging, record the team's choices on storage, login and retention in the pull request and update this design to match. The proposals below remain open. Record the host choice and deployment checks in [#11](https://github.com/NgTHung/smartnotice/issues/11).
+
 | Decision | Proposal | Blocks |
 |---|---|---|
-| May the service store notices, timelines and profiles after a session? The [course proposal](assignment.md#apply-the-proposal) and [issue #10](https://github.com/NgTHung/smartnotice/issues/10) exclude it. | Allow it after the user accepts the storage notice. Keep the demo temporary. Update issue #10 after the decision. | Step 1 |
-| Does the public deployment need a login? | Require it for stored data and keep the demo open. | Step 2 |
-| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | Step 2 |
+| May the service store notices, timelines and profiles after a session? The [course proposal](assignment.md#apply-the-proposal) and [issue #10](https://github.com/NgTHung/smartnotice/issues/10) exclude it. | Allow it after the user accepts the storage notice. Keep the demo temporary. Update issue #10 after the decision. | Merge and step 1 |
+| Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Require an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both workers active before enabling the queue. | Step 1 |
+| Does the public deployment need a login? | Require it for stored data and keep the demo open. | Merge and step 2 |
+| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | Merge and step 2 |
 | May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | Step 4 |
-| Will each school allow app passwords or approve `Mail.Read`? | Ask the administrators early. Offer the `.eml` folder in the meantime. | Steps 6 and 7 |
+| Will each school allow Google app passwords or delegated `Mail.Read`? | Check each school's policy. Offer the `.eml` folder in the meantime. | Steps 6 and 7 |
 
 The team assigns the new components. The [integration table](tracker.md#divide-integration-work) lists the owners of the existing ones.

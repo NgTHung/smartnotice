@@ -16,10 +16,12 @@ No trained model, model-quality measurement, or human agreement result is suppli
 
 ## Application and submission
 
-The application milestone was revised on 2026-12-22. The first version of this plan described a session-only web service. The [application design](system-design-2026-12-22.md) replaces that scope with accounts, a shared notice queue, school subscriptions and a mail agent. It owns the components, the build order and the open team decisions.
-
-The milestone keeps these results from the original plan: selected models behind FastAPI, highlighted evidence, editable predictions, confidence handling, calendar export and a public cloud deployment. Verify the public interaction, and prepare the source ZIP, weights, slides, and PDF report.
-
-The [proposal](assignment.md#apply-the-proposal) rules out storing user content or profiles after a session. The design needs a team decision on that rule before account storage is built.
+The application needs selected models behind FastAPI, highlighted evidence, editable predictions, confidence handling, calendar export and a public cloud deployment. Verify the public interaction and prepare the source ZIP, weights, slides, and PDF report.
 
 Add team identity, repository/submission links, ownership, and course calendar dates when supplied. The source documents state course weeks rather than calendar deadlines.
+
+## Scope update, 2026-12-22
+
+The [tracker guide](tracker.md#manage-accounts-and-login) describes the service's login rules. Authentication alone does not change the [proposal's storage rule](assignment.md#apply-the-proposal). Keeping notices, timelines or profiles after a session requires a [team decision](system-design-2026-12-22.md#settle-the-team-decisions).
+
+The [application design](system-design-2026-12-22.md#build-in-steps) separates the course deployment from later work on the notice queue, school subscriptions and mail agent.
