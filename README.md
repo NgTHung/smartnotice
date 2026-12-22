@@ -24,7 +24,7 @@ Start the dashboard and FastAPI service from the repository root.
 uv run uvicorn smartnotice.app.api:app --no-access-log
 ```
 
-Open [the timeline](http://127.0.0.1:8000/) and enter `2025` for the admission year. Select `Web +2` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, event changes, calendar subscriptions, local watchers, model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
+Open [the timeline](http://127.0.0.1:8000/) and enter `2025` for the admission year. Select `Web +2` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, event changes, calendar subscriptions, local watchers, model interfaces and Docker setup. While the service runs, [Swagger UI](http://127.0.0.1:8000/docs) shows the requests and responses.
 
 Open the three notebooks with:
 

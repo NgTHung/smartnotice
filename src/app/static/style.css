@@ -77,6 +77,9 @@ mark.TIME{background:#ffe3ab;color:#734514}
 a.button{display:inline-block;padding:9px 15px;border-radius:10px;font-weight:600;font-size:14px;text-decoration:none}
 a.button.primary{background:var(--green);color:#fff}
 a.button.primary:hover{background:#084d44}
+.school-list{max-height:55vh;overflow:auto;margin-top:14px}
+.schools{padding:0;margin:12px 0 0;list-style:none;display:grid;gap:12px;font-size:14px}
+.schools small{display:block;font-size:13px}
 footer{padding:32px 0;text-align:center}
 dialog{position:fixed;max-width:min(460px,94%);padding:28px;border:none;border-radius:16px;color:inherit}
 dialog::backdrop{background:#102d3080}
