@@ -7,11 +7,14 @@ from bs4 import BeautifulSoup
 from smartnotice.parsers.thread import split_thread
 
 
-def parse_html(html: str, selector: str | None = None, *, email_quotes: bool = False) -> str:
+def parse_html(
+    html: str | bytes, selector: str | None = None, *, email_quotes: bool = False
+) -> str:
     """Extract a selected body, preserving table rows as readable lines.
 
     Use a source-specific CSS selector to exclude navigation. Missing selectors
     raise ValueError rather than silently collecting a different page region.
+    WordPress .post-views counters are removed because they change on every visit.
     Absolute web/mail/telephone targets remain beside their anchor labels.
     With email_quotes=True, remove explicit gmail_quote/type=cite regions on
     the DOM before flattening tables. Ordinary blockquotes retain their text.
@@ -20,7 +23,9 @@ def parse_html(html: str, selector: str | None = None, *, email_quotes: bool = F
     root = soup.select_one(selector) if selector else soup.body or soup
     if root is None:
         raise ValueError(f"HTML selector did not match: {selector}")
-    for tag in root.select("head, script, style, template, noscript, nav, footer, header"):
+    for tag in root.select(
+        "head, script, style, template, noscript, nav, footer, header, .post-views"
+    ):
         tag.decompose()
     for tag in list(root.find_all(True)):
         if tag.attrs is None:
