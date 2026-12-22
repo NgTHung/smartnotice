@@ -5,6 +5,7 @@ import hashlib
 import re
 from collections.abc import Callable
 
+from smartnotice.labeling.validation import validate_annotation
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.preprocessing.dates import normalize_date
 from smartnotice.preprocessing.pipeline import prepare_text
@@ -13,8 +14,10 @@ from smartnotice.preprocessing.text import segment_sentences
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .contracts import MailInput, NoticeInput
+from .errors import InvalidInput, NoEvents, model_errors
 
 Extractor = Callable[[Notice], Annotation]
+MAX_EVENTS = 60
 
 
 def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
@@ -56,17 +59,36 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     )
 
 
+def run_extractor(extract: Extractor, notice: Notice) -> Annotation:
+    """Return validated events, or raise a tracker error naming the failure.
+
+    Offsets, evidence links and time metadata follow the data contract. A notice
+    without events raises NoEvents. More than MAX_EVENTS raises InvalidInput.
+    """
+    with model_errors():
+        annotation = extract(notice)
+        if not isinstance(annotation, Annotation):
+            raise TypeError("Expected an Annotation")
+        validate_annotation(annotation, notice)
+    if not annotation.events:
+        raise NoEvents("No task was found in this notice")
+    if len(annotation.events) > MAX_EVENTS:
+        raise InvalidInput(f"A notice can hold at most {MAX_EVENTS} tasks")
+    return annotation
+
+
 def extract_demo(notice: Notice) -> Annotation:
     """Read one action per line with optional audience, deadline and channel fields.
 
     Each line must fit a single prepared sentence. Reject malformed fields instead
-    of silently treating arbitrary prose as a model prediction.
+    of silently treating arbitrary prose as a model prediction. Raise InvalidInput
+    when a line does not follow the format.
     """
     spans, events = [], []
     for sentence in notice.sentences:
         fields = sentence.text.split("|")
         if len(fields) < 2 or any(not f.strip() for f in fields):
-            raise ValueError("Expected a pipe-delimited action")
+            raise InvalidInput
         offset = sentence.start
         args = []
         action = f"s{len(spans)}"

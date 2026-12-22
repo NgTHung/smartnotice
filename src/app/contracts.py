@@ -7,6 +7,20 @@ from pydantic import Field, StringConstraints
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
 Source = Literal["web", "email"]
+ErrorCode = Literal[
+    "session_required",
+    "not_found",
+    "method_not_allowed",
+    "conflict",
+    "session_full",
+    "too_large",
+    "invalid_input",
+    "no_events",
+    "model_invalid_output",
+    "model_unavailable",
+    "busy",
+    "internal",
+]
 Status = Literal["open", "done", "cancelled"]
 Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
 Year = Annotated[int, Field(strict=True, ge=1900, le=2100)]
@@ -158,6 +172,10 @@ class Board(Record):
 
 
 class Error(Record):
-    """Describe a rejected operation without echoing submitted content."""
+    """Describe a failed operation without echoing submitted content.
 
+    Branch on code. The detail text is for display and can change.
+    """
+
+    code: ErrorCode
     detail: str

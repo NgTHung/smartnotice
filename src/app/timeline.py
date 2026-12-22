@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from hashlib import sha256
 
-from smartnotice.labeling.validation import validate_annotation
+from smartnotice.schemas import Annotation, Notice
 
 from .contracts import (
     Answer,
@@ -19,16 +19,13 @@ from .contracts import (
     Task,
 )
 from .decisions import Predictor, assess
-from .extraction import Extractor, prepare_input
+from .errors import Conflict, InvalidInput, SessionFull, UnknownEvent
+from .extraction import extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
 
 
-class Conflict(ValueError):
-    """Reject stale edits, unsupported questions and ambiguous task keys."""
-
-
-class UnknownEvent(KeyError):
-    """Identify an event absent from the current session."""
+def _key(stream: str, notice: Notice) -> tuple:
+    return (stream, notice.source_type, notice.raw_sha256, notice.reference_date)
 
 
 def _summary(task: Task) -> Summary:
@@ -48,9 +45,13 @@ def _source_values(task: Evidence) -> tuple:
 
 @dataclass
 class Timeline:
-    """Own the latest task per stream/action and an append-only session history."""
+    """Own the latest task per stream/action and an append-only session history.
 
-    extract: Extractor
+    Callers serialize access and run one import at a time. Extraction happens
+    between accepts and commit, outside that serialization, so a slow model
+    leaves the session readable.
+    """
+
     predict: Predictor
     profile: Student = field(default_factory=Student)
     events: dict[str, Task] = field(default_factory=dict)
@@ -72,7 +73,7 @@ class Timeline:
             len(self.changes) + len(tasks) > 300
             or len(self.events.keys() | {t.id for t in tasks}) > 60
         ):
-            raise Conflict("Session capacity reached. Start a new session.")
+            raise SessionFull("Session capacity reached. Start a new session.")
         for task in tasks:
             old = self.events.get(task.id)
             self.changes.append(
@@ -88,30 +89,28 @@ class Timeline:
             )
             self.events[task.id] = task
 
-    def ingest(self, data: NoticeInput, *, synthetic: bool = False) -> None:
-        """Validate the whole snapshot before publishing any changes.
-
-        Match exact case-folded actions within an explicit stream. Replayed
-        source hashes are ignored. An omitted action never means cancellation.
-        """
-        if not synthetic and data.stream.startswith("demo-"):
+    def accepts(self, stream: str, notice: Notice) -> bool:
+        """Return False for a replay. Raise if this session cannot take the notice."""
+        if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
-        notice = prepare_input(data, synthetic=synthetic)
-        key = (data.stream, data.kind, notice.raw_sha256, notice.reference_date)
-        if key in self.seen:
-            return
+        if _key(stream, notice) in self.seen:
+            return False
         if len(self.seen) >= 300:
-            raise Conflict("Snapshot limit reached. Start a new session.")
-        annotation = self.extract(notice)
-        validate_annotation(annotation, notice)
+            raise SessionFull("Snapshot limit reached. Start a new session.")
+        return True
+
+    def commit(self, stream: str, notice: Notice, annotation: Annotation) -> None:
+        """Publish validated events from an accepted notice, or change nothing.
+
+        Match exact case-folded actions within an explicit stream. An omitted
+        action never means cancellation. Commits apply in call order.
+        """
         spans = {s.span_id: s for s in annotation.spans}
         sentences = {s.sentence_id: s.text for s in notice.sentences}
         tasks = {}
-        if not 1 <= len(annotation.events) <= 60:
-            raise ValueError("Expected between one and sixty events")
         for event in annotation.events:
             action = spans[event.action_span_id]
-            identity = data.stream + "|" + action.text.casefold()
+            identity = stream + "|" + action.text.casefold()
             event_id = sha256(identity.encode()).hexdigest()[:20]
             if event_id in tasks:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
@@ -125,8 +124,8 @@ class Timeline:
                 id=event_id,
                 version=old.version + 1 if old else 1,
                 action=action.text,
-                stream=data.stream,
-                source=data.kind,
+                stream=stream,
+                source=notice.source_type,
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,
                 text=notice.text,
@@ -140,7 +139,7 @@ class Timeline:
                 due=deadline.normalized_date if deadline else None,
                 inferred=deadline.inferred if deadline else False,
                 status=old.status if old else "open",
-                synthetic=synthetic,
+                synthetic=notice.synthetic,
                 privacy_review_required=notice.privacy_review_required,
                 extractor=annotation.annotator_id,
             )
@@ -152,17 +151,23 @@ class Timeline:
             or _source_values(task) != _source_values(self.events[task.id])
         ]
         self._commit(changed, "revised")
-        self.seen.add(key)
+        self.seen.add(_key(stream, notice))
+
+    def replay(self, data: NoticeInput) -> None:
+        """Import one synthetic snapshot with the local demo extractor."""
+        notice = prepare_input(data, synthetic=True)
+        if self.accepts(data.stream, notice):
+            self.commit(data.stream, notice, run_extractor(extract_demo, notice))
 
     def poll(self, source: Source) -> None:
         """Advance a pending synthetic feed once, preserving it on failure."""
         if source in self.pending:
-            self.ingest(FEEDS[source][1], synthetic=True)
+            self.replay(FEEDS[source][1])
             self.pending.remove(source)
 
     def _current(self, event_id: str, version: int) -> Task:
         if event_id not in self.events:
-            raise UnknownEvent(event_id)
+            raise UnknownEvent("Unknown event")
         task = self.events[event_id]
         if task.version != version:
             raise Conflict("The task changed. Refresh before retrying.")
@@ -173,7 +178,7 @@ class Timeline:
         task = self._current(event_id, edit.version)
         changes = edit.model_dump(exclude_none=True, exclude={"version"})
         if not changes:
-            raise ValueError("No edit")
+            raise InvalidInput("Change the status or the deadline")
         if "due" in changes:
             changes.update(inferred=False, due_edited=True)
         self._commit([task.model_copy(update=changes | {"version": task.version + 1})], "edited")
