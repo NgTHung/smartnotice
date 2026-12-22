@@ -19,6 +19,7 @@ from .errors import InvalidInput, NoEvents, model_errors
 
 Extractor = Callable[[Notice], Annotation]
 MAX_EVENTS = 60
+MAX_TEXT = 16000
 TIME_FIELDS = {"hạn": "DEADLINE", "bắt đầu": "START", "diễn ra": "EVENT_TIME"}
 TIME_FIELD = re.compile(r"(Hạn|Bắt đầu|Diễn ra)\s+(.+)", re.I)
 # The parser and the timeline share these words, so a field skipped as a status note
@@ -44,8 +45,12 @@ NEW_DATE = re.compile(
 )
 
 
+class NoticeTooLong(ValueError):
+    """Report prepared text above MAX_TEXT code points. Redaction can lengthen a text."""
+
+
 def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
-    """Normalize one transient input and reject empty or oversized prepared bodies.
+    """Normalize one transient input. Raise ValueError for an empty or oversized body.
 
     Web hashes cover submitted UTF-8 text. Email hashes cover original MIME bytes.
     Header identities and consent references stay outside the resulting Notice.
@@ -63,8 +68,10 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
         raw = body.encode()
         origin = "published"
     text, count, links = prepare_text(body, privacy)
-    if not text or len(text) > 16000:
-        raise ValueError("Invalid prepared notice length")
+    if not text:
+        raise ValueError("Empty prepared notice")
+    if len(text) > MAX_TEXT:
+        raise NoticeTooLong("The prepared notice is too long")
     digest = hashlib.sha256(raw).hexdigest()
     return Notice(
         doc_id=digest[:20],

@@ -236,6 +236,42 @@ def test_the_end_of_the_listing_is_not_a_failure(site, feed, end):
     assert sum(call.startswith(base) for call in site.calls) == 2
 
 
+PAGED = "User-agent: *\nDisallow: /loai-bai-viet/thong-bao-0?page="
+
+
+@pytest.mark.parametrize(
+    ("older", "robots"),
+    [
+        (500, 404),
+        (403, 404),
+        (httpx.ConnectTimeout("slow"), 404),
+        (httpx.Response(302, headers={"location": "https://other.invalid/"}), 404),
+        (httpx.Response(200, json={}), 404),
+        (listing("old"), PAGED),
+    ],
+    ids=short_id,
+)
+def test_a_failing_older_listing_page_keeps_the_first_page(site, feed, older, robots):
+    base = "/loai-bai-viet/thong-bao-0"
+    site.list("a", following=base + "?page=1")
+    site.pages |= {base + "?page=1": older, "/robots.txt": robots}
+    site.put("a", article())
+    assert feed.poll(NAME) == INTERVAL
+    assert feed.status(NAME).state == "ok" and list(texts(feed)) == ["a"]
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "delay"), [(429, {}, INTERVAL), (503, {"retry-after": "4000"}, 4000)]
+)
+def test_an_older_listing_page_can_still_ask_the_feed_to_wait(site, feed, status, headers, delay):
+    base = "/loai-bai-viet/thong-bao-0"
+    site.list("a", following=base + "?page=1")
+    site.pages[base + "?page=1"] = httpx.Response(status, headers=headers)
+    site.put("a", article())
+    assert feed.poll(NAME) == delay
+    assert feed.status(NAME).code == f"http_{status}" and site.fetched() == []
+
+
 def test_only_the_newest_listed_pages_are_followed(site, feed):
     slugs = [f"a{i}" for i in range(web_feed.MAX_ARTICLES + 5)]
     for slug in slugs:
@@ -262,6 +298,32 @@ def test_a_repost_is_kept_once_until_the_original_disappears(site, feed):
     assert {n.url[-4:]: n.removed for n in feed.notices(NAME)} == {"copy": False, "et/a": True}
 
 
+def test_different_notices_may_share_their_body_text(site, feed):
+    site.list("a", "b")
+    site.put("a", article("Nộp hồ sơ tại phòng 101.", "Thông báo học bổng A"))
+    site.put("b", article("Nộp hồ sơ tại phòng 101.", "Thông báo học bổng B"))
+    feed.poll(NAME)
+    assert [n.title[-1] for n in feed.notices(NAME)] == ["A", "B"]
+    assert feed.status(NAME).skipped == {}
+
+
+# 403 stands for any answer that says nothing about whether the article exists.
+@pytest.mark.parametrize(
+    "between", [500, 403, httpx.ReadTimeout("slow"), article("Xem file.")], ids=short_id
+)
+def test_misses_must_follow_each_other_to_mark_a_removal(site, feed, between):
+    site.list("a", "b")
+    site.put("a", article())
+    site.put("b", article("Nộp hồ sơ khác."))
+    feed.poll(NAME)
+    for page in (404, between, 404):
+        site.put("a", page)
+        feed.poll(NAME)
+    assert not any(n.removed for n in feed.notices(NAME))
+    feed.poll(NAME)
+    assert [n.removed for n in feed.notices(NAME)] == [True, False]
+
+
 @pytest.mark.parametrize("status", [404, 410])
 def test_removal_needs_two_consecutive_misses_and_can_be_undone(site, feed, status):
     site.list("a", "b")
@@ -284,6 +346,7 @@ def test_removal_needs_two_consecutive_misses_and_can_be_undone(site, feed, stat
         ("<html>Đăng nhập</html>", "body_selector_mismatch"),
         (article(title="Kết quả học bổng"), "excluded_title"),
         (article("Nộp hồ sơ. " + "x " * 9000), "too_long"),
+        (article("Nộp hồ sơ. " + "a@b.vn " * 2200), "too_long"),
         (article("Nộp hồ sơ. " * 500_000), "invalid_response"),
         (
             httpx.Response(200, content=b"%PDF", headers={"content-type": "application/pdf"}),
@@ -368,16 +431,72 @@ def test_repeated_failures_back_off_and_success_resets_the_delay(site, feed):
     assert feed.poll(NAME) == INTERVAL
 
 
-def test_an_outage_during_articles_stops_the_cycle_early(site, feed):
+def test_an_outage_before_any_article_stops_the_cycle_early(site, feed):
     slugs = [f"a{i}" for i in range(8)]
     site.list(*slugs)
-    site.put("a0", article())
-    for slug in slugs[1:]:
+    for slug in slugs:
         site.put(slug, httpx.ConnectTimeout("down"))
     assert feed.poll(NAME) == INTERVAL
-    assert site.fetched() == slugs[:4]
-    assert (feed.status(NAME).state, feed.status(NAME).code) == ("stale", "network_error")
-    assert list(texts(feed)) == ["a0"]
+    assert site.fetched() == slugs[:3]
+    assert (feed.status(NAME).state, feed.status(NAME).code) == ("error", "network_error")
+
+
+@pytest.mark.parametrize("page", [403, 500, httpx.ReadTimeout("slow")], ids=short_id)
+def test_a_group_of_unreadable_articles_does_not_fail_a_working_source(site, feed, page):
+    slugs = [f"a{i}" for i in range(8)]
+    site.list(*slugs)
+    for slug in slugs:
+        site.put(slug, page if slug in slugs[2:5] else article(f"Nộp hồ sơ {slug}."))
+    for _ in range(4):
+        assert feed.poll(NAME) == INTERVAL
+        assert feed.status(NAME).state == "ok"
+        assert sorted(site.fetched()) == slugs
+    assert len(texts(feed)) == 5
+
+
+def test_unreadable_articles_at_the_top_delay_the_others_by_one_cycle(site, feed):
+    slugs = [f"a{i}" for i in range(6)]
+    site.list(*slugs)
+    for slug in slugs:
+        site.put(slug, 403 if slug in slugs[:3] else article(f"Nộp hồ sơ {slug}."))
+    # Only a refused listing waits six hours. The other articles are still unread here.
+    assert feed.poll(NAME) == INTERVAL
+    assert (feed.status(NAME).state, feed.status(NAME).code) == ("error", "http_403")
+    for _ in range(3):
+        assert feed.poll(NAME) == INTERVAL
+        assert feed.status(NAME).state == "ok" and list(texts(feed)) == slugs[3:]
+
+
+def test_missing_or_denied_articles_do_not_count_as_an_outage(site, feed):
+    slugs = ["m0", "m1", "m2", "denied", "good"]
+    site.list(*slugs)
+    site.pages["/robots.txt"] = "User-agent: *\nDisallow: /bai-viet/denied"
+    site.put("good", article())
+    assert feed.poll(NAME) == INTERVAL
+    assert feed.status(NAME).state == "ok" and list(texts(feed)) == ["good"]
+    assert feed.status(NAME).skipped == {"http_404": 3, "robots_denied": 1}
+
+
+@pytest.mark.parametrize(
+    ("robots", "pages", "state", "code", "delay"),
+    [
+        ("User-agent: *\nDisallow: /bai-viet/", {}, "blocked", "robots_denied", web_feed.DAY),
+        (404, {"a": 404, "b": 404}, "error", "http_404", INTERVAL),
+        (404, {"a": 404, "b": 500}, "error", "http_404", INTERVAL),
+        ("User-agent: *\nDisallow: /bai-viet/a", {"b": 500}, "error", "http_500", INTERVAL),
+        (404, dict.fromkeys("ab", httpx.Response(200, json={})), "error", None, INTERVAL),
+    ],
+    ids=["denied", "missing", "mixed", "partly_denied", "files"],
+)
+def test_a_cycle_without_a_readable_article_fails(site, feed, robots, pages, state, code, delay):
+    site.pages["/robots.txt"] = robots
+    site.list("a", "b")
+    for slug in "ab":
+        site.put(slug, pages.get(slug, article()))
+    assert feed.poll(NAME) == delay
+    status = feed.status(NAME)
+    assert (status.state, status.code) == (state, code or "unsupported_content")
+    assert status.last_success is None
 
 
 def test_an_outage_is_reported_even_with_few_articles(site, feed):
@@ -416,11 +535,16 @@ def test_a_missing_robots_file_during_a_cycle_is_not_a_removed_article(site, fee
         site.put(slug, article(f"Nộp hồ sơ {slug}."))
     started = site.now
     feed.poll(NAME)
-    # The rules expire after the first article of this cycle.
+    site.put("b", 404)
+    feed.poll(NAME)
+    # The rules expire after the first article of this cycle, just before b.
     site.now = started + web_feed.DAY - 1
     site.pages["/robots.txt"] = 410
+    site.fetched()
     feed.poll(NAME)
+    assert site.calls == ["/loai-bai-viet/thong-bao-0", "/bai-viet/a", "/robots.txt"]
     assert (feed.status(NAME).state, feed.status(NAME).code) == ("stale", "http_410")
+    assert not any(n.removed for n in feed.notices(NAME))
 
 
 def test_listing_dates_reach_sources_whose_articles_show_none(site, monkeypatch):
@@ -455,6 +579,21 @@ def test_articles_that_all_lose_their_layout_fail_the_source(site, feed):
     feed.poll(NAME)
     status = feed.status(NAME)
     assert (status.state, status.code, status.notices) == ("stale", "layout_changed", 3)
+
+
+@pytest.mark.parametrize(("changed", "state"), [(7, "stale"), (3, "stale"), (2, "ok")])
+def test_unread_pages_do_not_hide_a_layout_change(site, feed, changed, state):
+    slugs = [f"a{i}" for i in range(changed)]
+    site.list("gone", *slugs)
+    for slug in ("gone", *slugs):
+        site.put(slug, article(f"Nộp hồ sơ {slug}."))
+    feed.poll(NAME)
+    site.put("gone", 404)
+    for slug in slugs:
+        site.put(slug, "<main>Giao diện mới</main>")
+    feed.poll(NAME)
+    status = feed.status(NAME)
+    assert (status.state, status.code) == (state, "layout_changed" if state == "stale" else None)
 
 
 def test_robots_denial_waits_for_the_next_robots_check(site, feed):
@@ -527,7 +666,7 @@ def test_threads_stop_promptly_while_waiting_between_requests():
         assert threading.active_count() == names + len(SOURCES)
         sleep(0.2)
         started = monotonic()
-        feed.stop()
+        assert feed.stop() is True
         assert monotonic() - started < 2
         assert threading.active_count() == names
     assert {feed.status(name).state for name in SOURCES} == {"starting"}
@@ -555,3 +694,25 @@ def test_one_failing_source_does_not_affect_another(monkeypatch):
     states = {name: feed.status(name).state for name in SOURCES}
     assert states.pop(NAME) == "ok"
     assert set(states.values()) == {"error"}
+
+
+@pytest.mark.parametrize("error", [RuntimeError("client closed"), httpx.ReadError("closed")])
+def test_a_request_cut_off_by_the_shutdown_is_not_a_source_failure(error, caplog):
+    entered, release = threading.Event(), threading.Event()
+
+    def respond(request):
+        entered.set()
+        assert release.wait(10)
+        raise error
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        feed = WebFeed(client, {NAME: SOURCE})
+        feed.start()
+        try:
+            assert entered.wait(5)
+            assert feed.stop(timeout=0.05) is False
+        finally:
+            release.set()
+        assert feed.stop() is True
+    assert (feed.status(NAME).state, feed.status(NAME).code) == ("starting", None)
+    assert not caplog.records

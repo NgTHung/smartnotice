@@ -34,7 +34,7 @@ from smartnotice.preprocessing.privacy import PrivacyRules
 from smartnotice.schemas import Notice
 
 from .contracts import WebInput
-from .extraction import prepare_input
+from .extraction import MAX_TEXT, NoticeTooLong, prepare_input
 
 DAY = ROBOTS_SECONDS
 MIN_INTERVAL = 600
@@ -42,8 +42,8 @@ MAX_DELAY = 6 * 3600
 MAX_LISTINGS = 3
 MAX_ARTICLES = 15
 MAX_PAGES = 30
-MAX_TEXT = 16000
-MAX_CONSECUTIVE_FAILURES = 3
+# An outage or a changed layout needs this many pages as evidence.
+MIN_EVIDENCE = 3
 _LAYOUT = {"body_selector_mismatch", "title_selector_mismatch"}
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,14 @@ def _retry_after(exc: Exception) -> float:
     return min(max(delay, 0), DAY)
 
 
+def _site_wide(exc: Exception) -> bool:
+    """Report whether a failed page means that the whole cycle must stop."""
+    if not isinstance(exc, httpx.HTTPStatusError):
+        return False
+    robots = exc.request.url.path == "/robots.txt"
+    return robots or exc.response.status_code == 429 or _retry_after(exc) > 0
+
+
 def _classify(exc: Exception) -> str:
     """Name an expected failure, or return internal."""
     if isinstance(exc, NoticeRejected):
@@ -153,7 +161,7 @@ class _SourceFeed:
 
     name: str
     source: Source
-    collector: WebCollector
+    collector: _FeedCollector
     interval: float
     lock: Lock = field(default_factory=Lock)
     pages: dict[str, _Page] = field(default_factory=dict)
@@ -176,19 +184,22 @@ class _SourceFeed:
 
     def poll(self) -> float:
         """Run one cycle and return the seconds to wait before the next."""
+        listed = False
         try:
-            self._follow(self._listed())
+            links = self._listed()
+            listed = True
+            self._follow(links)
             self._read_articles()
         except _Stopped:
             raise
         except Exception as exc:  # A source must survive any failure of its site.
-            return self._failed(exc)
+            return self._failed(exc, listed)
         with self.lock:
             self.state, self.code, self.failures = "ok", None, 0
             self.last_success = datetime.now(UTC)
         return self.interval
 
-    def _failed(self, exc: Exception) -> float:
+    def _failed(self, exc: Exception, listed: bool) -> float:
         code = _classify(exc)
         if code == "internal":
             # The message can quote page text, so log the type and location only.
@@ -205,24 +216,34 @@ class _SourceFeed:
         delay = min(self.interval * 2 ** min(self.failures - 1, 10), MAX_DELAY)
         if isinstance(exc, RobotsDenied):
             delay = DAY
-        elif code == "http_403":
+        elif code == "http_403" and not listed:
             delay = MAX_DELAY
         return max(delay, _retry_after(exc), self.interval)
 
     def _fetch(self, url: str) -> tuple[bytes, str]:
-        return self.collector.fetch(url, allowed_origin=self.source.listing_url)
+        try:
+            return self.collector.fetch(url, allowed_origin=self.source.listing_url)
+        except Exception:
+            # The owner may close the client while a request runs. That is no site failure.
+            if self.collector.stop.is_set():
+                raise _Stopped from None
+            raise
 
     def _listed(self) -> list[ArticleLink]:
-        """Return the newest eligible links, reading older listing pages when few exist."""
+        """Return the newest eligible links, reading older listing pages when few exist.
+
+        A failing older page ends the search, unless the site asks the feed to wait.
+        """
         links: dict[str, ArticleLink] = {}
         url: str | None = self.source.listing_url
         for number in range(1, MAX_LISTINGS + 1):
             try:
                 raw, final = self._fetch(url)
-            except httpx.HTTPStatusError as exc:
-                if number > 1 and exc.response.status_code == 404:
-                    break
-                raise
+            except (httpx.HTTPError, ValueError) as exc:
+                if number == 1 or _site_wide(exc):
+                    raise
+                logger.warning("%s: %s on an older listing page", self.name, _classify(exc))
+                break
             try:
                 found = discover_links(raw, final, self.source)
             except ValueError as exc:
@@ -252,56 +273,74 @@ class _SourceFeed:
             self.pages = pages
 
     def _read_articles(self) -> None:
+        """Read the due pages and raise when they show an outage or a changed layout.
+
+        Requests and layouts count separately. A few failing pages cannot tell
+        whether the site has a problem while other pages answer.
+        """
         # Untried pages sort first, then those that waited longest.
         pages = sorted(self.pages.values(), key=lambda page: page.tried)[:MAX_ARTICLES]
-        failures, reasons = 0, []
+        reasons: list[str | None] = []  # One entry per fetched page; None means accepted.
+        errors: list[Exception] = []
+        outages = 0
         for page in pages:
             self.turn += 1
             page.tried = self.turn
             try:
-                self._read(page)
-                failures = 0
+                raw, _ = self._fetch(page.link.url)
             except (httpx.HTTPError, ValueError) as exc:
+                missing = self._missed(page, exc)
+                errors.append(exc)
+                outages += isinstance(exc, httpx.HTTPError) and not missing
+                if _site_wide(exc) or (not reasons and outages == MIN_EVIDENCE):
+                    raise
+                continue
+            page.misses = 0
+            try:
+                self._publish(page, raw)
+            except ValueError as exc:
                 with self.lock:
                     page.reason = _classify(exc)
-                if isinstance(exc, httpx.HTTPError) and not self._gone(page, exc):
-                    failures += 1
-                    limited = page.reason == "http_429" or _retry_after(exc)
-                    if limited or failures in (MAX_CONSECUTIVE_FAILURES, len(pages)):
-                        raise
-                else:
-                    failures = 0
             reasons.append(page.reason)
-        if len(reasons) >= MAX_CONSECUTIVE_FAILURES and _LAYOUT.issuperset(reasons):
+        if errors and not reasons:
+            # A denial for some pages must not hide another failure for a whole day.
+            raise next((e for e in errors if not isinstance(e, RobotsDenied)), errors[0])
+        if len(reasons) >= MIN_EVIDENCE and _LAYOUT.issuperset(reasons):
             raise _LayoutChanged
 
-    def _gone(self, page: _Page, exc: httpx.HTTPError) -> bool:
-        """Record a missing article. A missing robots file is a failure instead."""
-        if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in (404, 410):
-            return False
-        if exc.request.url.path == "/robots.txt":
-            return False
-        page.misses += 1
-        if page.notice and page.misses >= 2:
-            with self.lock:
+    def _missed(self, page: _Page, exc: Exception) -> bool:
+        """Record a failed request and return whether the site reports the article missing."""
+        missing = (
+            isinstance(exc, httpx.HTTPStatusError)
+            and exc.response.status_code in (404, 410)
+            and exc.request.url.path != "/robots.txt"
+        )
+        page.misses = page.misses + 1 if missing else 0
+        with self.lock:
+            page.reason = _classify(exc)
+            if page.notice and page.misses >= 2:
                 page.notice = replace(page.notice, removed=True)
-        return True
+        return missing
 
-    def _read(self, page: _Page) -> None:
-        raw, _ = self._fetch(page.link.url)
-        page.misses = 0
+    def _publish(self, page: _Page, raw: bytes) -> None:
+        """Store the notice of a fetched page, or raise ValueError for an unusable one."""
         article = parse_article(raw, self.source, listed_date=page.link.listed_date)
         if len(article.text) > MAX_TEXT:
             raise NoticeRejected("too_long")
         stream = "feed-" + hashlib.sha256(page.link.url.encode()).hexdigest()[:20]
-        notice = prepare_input(WebInput(kind="web", stream=stream, text=article.text))
+        try:
+            notice = prepare_input(WebInput(kind="web", stream=stream, text=article.text))
+        except NoticeTooLong as exc:
+            raise NoticeRejected("too_long") from exc
+        title, _, _ = prepare_text(article.title, PrivacyRules())
         old, now = page.notice, datetime.now(UTC)
         if old is None:
+            # Different notices can share a short body, so a repost needs the same title too.
             others = (other.notice for other in self.pages.values() if other.notice)
-            if any(o.notice.text == notice.text and not o.removed for o in others):
+            repost = (title, notice.text)
+            if any((o.title, o.notice.text) == repost and not o.removed for o in others):
                 raise NoticeRejected("duplicate")
         changed = old is None or old.notice.text != notice.text
-        title, _, _ = prepare_text(article.title, PrivacyRules())
         current = FeedNotice(
             stream=stream,
             url=page.link.url,
@@ -369,12 +408,17 @@ class WebFeed:
             self._threads.append(Thread(target=self._run, args=(name,), name=name, daemon=True))
             self._threads[-1].start()
 
-    def stop(self, timeout: float = 5) -> None:
-        """End waits at once and give a running request up to timeout seconds to finish."""
+    def stop(self, timeout: float = 5) -> bool:
+        """End waits at once and give a running request up to timeout seconds to finish.
+
+        Return whether every thread ended. A remaining thread ends with its request,
+        and closing the client in the meantime is not recorded as a site failure.
+        """
         self._stop.set()
         deadline = monotonic() + timeout
         for thread in self._threads:
             thread.join(max(0, deadline - monotonic()))
+        return not any(thread.is_alive() for thread in self._threads)
 
     def _run(self, name: str) -> None:
         try:

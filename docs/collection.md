@@ -48,9 +48,11 @@ with httpx.Client(timeout=20) as client:
     feed.stop()
 ```
 
-A cycle runs every 30 minutes by default and at least ten minutes apart. It reads up to three listing pages, follows the 15 newest eligible links and requests at most 15 articles, unread ones first. A source holds up to 30 pages, so a notice stays available after it leaves the listing.
+`stop` returns `False` when a request outlasts its timeout. That thread ends with the request, and closing the client in the meantime is not recorded as a failure.
 
-Comparison uses the prepared text. `revision` rises when that text changes. A new page counter, script or redacted phone number leaves it unchanged. A page that reports 404 or 410 twice in a row is marked `removed` and stays readable, because a missing page does not cancel a task.
+A cycle runs every 30 minutes by default and at least ten minutes apart. It reads up to three listing pages, stops at an older one that fails, follows the 15 newest eligible links and requests at most 15 articles, unread ones first. A source holds up to 30 pages, so a notice stays available after it leaves the listing.
+
+Comparison uses the prepared text. `revision` rises when that text changes. A new page counter, script or redacted phone number leaves it unchanged. A page whose last two requests both returned 404 or 410 is marked `removed` and stays readable, because a missing page does not cancel a task.
 
 | State | Meaning |
 |---|---|
@@ -58,11 +60,18 @@ Comparison uses the prepared text. `revision` rises when that text changes. A ne
 | `ok` | The last cycle finished. `skipped` counts the unusable pages by reason. |
 | `stale` | The last cycle failed. Earlier notices remain available. |
 | `error` | The last cycle failed and no notice is available. |
-| `blocked` | Robots rules exclude the source. The next check follows a day later. |
+| `blocked` | Robots rules exclude the listing or every article. The next check follows a day later. |
 
-One unusable article keeps its last accepted text and does not affect other articles. The cycle fails when the listing fails, an article answers 429 or sends `Retry-After`, three article requests in a row fail, every article request fails, or at least three articles are read and none matches its configured layout. `code` then holds `http_` and the status, or one of `network_error`, `layout_changed`, `redirect_refused`, `unsupported_content`, `invalid_response`, `robots_denied` and `internal`. Repeated failures double the delay up to six hours. A 403 listing waits six hours at once. `Retry-After` can extend a delay up to one day.
+One unusable article keeps its last accepted text and does not affect other articles. The cycle fails in these cases:
 
-`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost and `too_long` for text above 16,000 characters.
+- The first listing page or robots.txt fails.
+- Any page answers 429 or sends `Retry-After`.
+- No article can be fetched. Three server or network failures before the first fetched article end the cycle early.
+- At least three articles are fetched and none matches its configured layout.
+
+A site that goes down after the first fetched article is reported in the next cycle. `code` holds `http_` and the status, or one of `network_error`, `layout_changed`, `redirect_refused`, `unsupported_content`, `invalid_response`, `robots_denied` and `internal`. Repeated failures double the delay up to six hours. A 403 listing waits six hours at once. `Retry-After` can extend a delay up to one day.
+
+`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost with the same title and text and `too_long` for text above 16,000 characters.
 
 The feed does not extract events. Automatic redaction precedes every comparison, but no person reviews these notices. Decide on that review before sending them to a model or publishing them.
 
