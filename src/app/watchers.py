@@ -18,6 +18,7 @@ class WebWatcher(WebCollector):
 
     def __init__(self, client: httpx.Client, url: str, selector: str):
         super().__init__(client)
+        self.origin(url)  # Reject an invalid URL before the first poll.
         self.url = url
         self.selector = selector
 

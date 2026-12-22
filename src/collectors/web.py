@@ -1,7 +1,9 @@
 """Fetch explicit URLs with robots checks and a per-origin request interval."""
 
 import math
+import re
 import time
+import zlib
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -9,6 +11,7 @@ import httpx
 
 USER_AGENT = "SmartNoticeCoursework/0.1"
 MAX_BYTES = 5 * 1024 * 1024
+HTML_TYPES = {"text/html", "application/xhtml+xml"}
 
 
 class CollectionPolicyError(ValueError):
@@ -16,7 +19,36 @@ class CollectionPolicyError(ValueError):
 
 
 class UnsupportedContentError(ValueError):
-    """Reject a successful response whose media type is not HTML."""
+    """Reject a successful response that is not HTML or uses an unknown encoding."""
+
+
+def _inflate(body: bytes, wbits: int) -> bytes:
+    """Undo one compression layer without expanding it past MAX_BYTES."""
+    decoder = zlib.decompressobj(wbits)
+    result = decoder.decompress(body, MAX_BYTES + 1)
+    if len(result) > MAX_BYTES:
+        raise ValueError(f"Response exceeds {MAX_BYTES} bytes after decompression")
+    if not decoder.eof or decoder.unused_data:
+        raise ValueError("Damaged compressed response")
+    return result
+
+
+def _decode(body: bytes, encodings: list[str]) -> bytes:
+    """Undo Content-Encoding layers, listed in the order the server applied them."""
+    if not body:
+        return body
+    try:
+        for encoding in reversed(encodings):
+            if encoding != "deflate":
+                body = _inflate(body, zlib.MAX_WBITS | 16)
+                continue
+            try:
+                body = _inflate(body, zlib.MAX_WBITS)
+            except zlib.error:  # Some servers omit the zlib wrapper.
+                body = _inflate(body, -zlib.MAX_WBITS)
+    except zlib.error as exc:
+        raise ValueError("Damaged compressed response") from exc
+    return body
 
 
 class WebCollector:
@@ -59,35 +91,48 @@ class WebCollector:
         )
         return f"{parsed.scheme}://{host}{suffix}"
 
-    def _get(self, url: str) -> httpx.Response:
+    def _get(self, url: str, *, html_only: bool = False) -> httpx.Response:
+        """Request one URL and return its decoded body, which is empty unless successful."""
         origin = self.origin(url)
         elapsed = time.monotonic() - self.last_request.get(origin, float("-inf"))
         time.sleep(max(0, self.delays.get(origin, self.interval) - elapsed))
         self.last_request[origin] = time.monotonic()
+        request_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate"}
         try:
             with self.client.stream(
-                "GET", url, follow_redirects=False, headers={"User-Agent": USER_AGENT}
+                "GET", url, follow_redirects=False, headers=request_headers
             ) as response:
-                chunks, size = [], 0
-                for chunk in response.iter_bytes():
-                    size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {url}")
-                    chunks.append(chunk)
-                # iter_bytes has decoded the body; retaining compression headers decodes it twice.
+                body = self._read(response, html_only) if response.is_success else b""
+                # The body is decoded; retaining compression headers decodes it twice.
                 headers = response.headers.copy()
                 for name in ("content-encoding", "content-length", "transfer-encoding"):
                     headers.pop(name, None)
                 return httpx.Response(
-                    response.status_code,
-                    headers=headers,
-                    content=b"".join(chunks),
-                    request=response.request,
+                    response.status_code, headers=headers, content=body, request=response.request
                 )
         except httpx.InvalidURL as exc:
             # HTTPX parses redirect targets while sending, and InvalidURL is
             # neither a ValueError nor an HTTPError.
             raise ValueError(f"Invalid URL or redirect target: {url}") from exc
+
+    @staticmethod
+    def _read(response: httpx.Response, html_only: bool) -> bytes:
+        # Repeated Content-Type headers arrive joined by a comma.
+        media_type = re.split("[;,]", response.headers.get("content-type", ""))[0]
+        if html_only and media_type.strip().lower() not in HTML_TYPES:
+            raise UnsupportedContentError("The web collector accepts HTML pages only")
+        listed = response.headers.get("content-encoding", "").lower().split(",")
+        encodings = [name for item in listed if (name := item.strip()) not in {"", "identity"}]
+        if not {"gzip", "x-gzip", "deflate"}.issuperset(encodings):
+            raise UnsupportedContentError("Unsupported content encoding")
+        # Read wire bytes because HTTPX expands each chunk before its size can be checked.
+        chunks, size = [], 0
+        for chunk in response.stream:
+            size += len(chunk)
+            if size > MAX_BYTES:
+                raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {response.url}")
+            chunks.append(chunk)
+        return _decode(b"".join(chunks), encodings)
 
     def _allowed(self, url: str) -> None:
         origin = self.origin(url)
@@ -114,22 +159,24 @@ class WebCollector:
 
         When supplied, allowed_origin is checked before any request, including
         destination robots requests. Policy failures raise CollectionPolicyError;
-        non-HTML responses raise UnsupportedContentError. HTTP errors propagate.
+        non-HTML responses and unknown encodings raise UnsupportedContentError.
+        Oversized or damaged bodies raise ValueError. HTTP errors propagate.
         """
         for _ in range(6):
             if allowed_origin is not None and self.origin(url) != self.origin(allowed_origin):
                 raise CollectionPolicyError("Redirect or URL leaves the configured source origin")
             self._allowed(url)
-            response = self._get(url)
+            response = self._get(url, html_only=True)
             if response.is_redirect:
                 location = response.headers.get("location")
                 if not location:
                     raise ValueError("Redirect has no Location header")
-                url = urljoin(url, location)
+                try:
+                    url = urljoin(url, location)
+                    self.origin(url)
+                except ValueError as exc:
+                    raise CollectionPolicyError("Redirect target is not a permitted URL") from exc
                 continue
             response.raise_for_status()
-            media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-            if media_type not in {"text/html", "application/xhtml+xml"}:
-                raise UnsupportedContentError("The web collector accepts HTML pages only")
             return response.content, url
         raise ValueError("Too many redirects")

@@ -45,6 +45,12 @@ def test_watcher_applies_robots_selector_and_origin(monkeypatch):
         assert hits == ["/robots.txt", "/notice", "/robots.txt", "/robots.txt", "/redirect"]
 
 
+def test_watcher_rejects_an_invalid_url_at_construction():
+    with httpx.Client() as client:
+        with pytest.raises(ValueError):
+            WebWatcher(client, "ftp://web.invalid/notice", "article")
+
+
 def test_watcher_reads_compressed_vietnamese_pages(monkeypatch):
     monkeypatch.setattr("smartnotice.collectors.web.time.sleep", lambda _: None)
     page = "<article>Nộp hồ sơ học bổng trước ngày 23/12/2026.</article>"

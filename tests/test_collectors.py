@@ -1,4 +1,6 @@
 import gzip
+import tracemalloc
+import zlib
 
 import httpx
 import pytest
@@ -235,3 +237,126 @@ def test_malformed_redirect_target_is_a_value_error(fake_clock):
         with pytest.raises(ValueError, match="Invalid URL"):
             WebCollector(client).fetch("https://example.invalid/notice")
     assert requests == ["/robots.txt", "/notice"]
+
+
+def _serve(body, headers, robots=None):
+    """Return a client serving one page body as undecoded wire bytes, and its request log."""
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.path)
+        if request.url.path == "/robots.txt":
+            return robots or httpx.Response(404)
+        return httpx.Response(200, headers=headers, stream=httpx.ByteStream(body))
+
+    return httpx.Client(transport=httpx.MockTransport(handler)), requests
+
+
+PAGE = "<article>Sinh viên đăng ký học phần.</article>".encode()
+
+
+def test_repeated_content_type_headers_are_accepted(fake_clock):
+    headers = [("content-type", "text/html"), ("content-type", "text/html; charset=utf-8")]
+    client, _ = _serve(PAGE, headers)
+    with client:
+        assert WebCollector(client).fetch("https://example.invalid/notice")[0] == PAGE
+
+
+@pytest.mark.parametrize(
+    ("encoding", "body"),
+    [
+        ("x-gzip", gzip.compress(PAGE)),
+        ("GZIP", gzip.compress(PAGE)),
+        ("deflate", zlib.compress(PAGE)),
+        ("deflate", zlib.compress(PAGE, wbits=-15)),
+        ("deflate, gzip", gzip.compress(zlib.compress(PAGE))),
+        ("identity", PAGE),
+    ],
+)
+def test_supported_encodings_are_decoded(fake_clock, encoding, body):
+    client, _ = _serve(body, {"content-type": "text/html", "content-encoding": encoding})
+    with client:
+        assert WebCollector(client).fetch("https://example.invalid/notice")[0] == PAGE
+
+
+@pytest.mark.parametrize("encoding", ["br", "gzip, unknown"])
+def test_unknown_encodings_are_rejected(fake_clock, encoding):
+    client, _ = _serve(PAGE, {"content-type": "text/html", "content-encoding": encoding})
+    with client:
+        with pytest.raises(web.UnsupportedContentError, match="encoding"):
+            WebCollector(client).fetch("https://example.invalid/notice")
+
+
+def test_robots_rules_are_never_read_from_undecoded_bytes(fake_clock):
+    robots = httpx.Response(
+        200, headers={"content-encoding": "br"}, stream=httpx.ByteStream(b"compressed")
+    )
+    client, requests = _serve(PAGE, {"content-type": "text/html"}, robots)
+    with client:
+        with pytest.raises(web.UnsupportedContentError):
+            WebCollector(client).fetch("https://example.invalid/notice")
+    assert requests == ["/robots.txt"]
+
+
+@pytest.mark.parametrize(
+    "body", [b"not compressed", gzip.compress(PAGE)[:-12], gzip.compress(PAGE) * 2]
+)
+def test_damaged_compression_is_rejected(fake_clock, body):
+    client, _ = _serve(body, {"content-type": "text/html", "content-encoding": "gzip"})
+    with client:
+        with pytest.raises(ValueError, match="compressed"):
+            WebCollector(client).fetch("https://example.invalid/notice")
+
+
+@pytest.mark.parametrize("layers", [1, 2])
+def test_decompression_memory_is_bounded(fake_clock, layers):
+    body = b"\0" * 60_000_000
+    for _ in range(layers):
+        body = gzip.compress(body)
+    headers = {"content-type": "text/html", "content-encoding": ", ".join(["gzip"] * layers)}
+    client, _ = _serve(body, headers)
+    with client:
+        tracemalloc.start()
+        try:
+            with pytest.raises(ValueError, match="exceeds"):
+                WebCollector(client).fetch("https://example.invalid/notice")
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak < 4 * web.MAX_BYTES
+
+
+def test_media_type_is_checked_before_the_body_is_read(fake_clock):
+    read = []
+
+    class Body(httpx.SyncByteStream):
+        def __iter__(self):
+            read.append(True)
+            yield b"%PDF"
+
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, headers={"content-type": "application/pdf"}, stream=Body())
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(web.UnsupportedContentError):
+            WebCollector(client).fetch("https://example.invalid/notice")
+    assert not read
+
+
+@pytest.mark.parametrize(
+    "target", ["ftp://example.invalid/x", "https://user:secret@example.invalid/x"]
+)
+def test_forbidden_redirect_targets_are_policy_errors(fake_clock, target):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(302, headers={"location": target})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        with pytest.raises(web.CollectionPolicyError) as error:
+            WebCollector(client).fetch(
+                "https://example.invalid/notice", allowed_origin="https://example.invalid"
+            )
+    assert "secret" not in str(error.value)
