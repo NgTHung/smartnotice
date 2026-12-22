@@ -51,17 +51,40 @@ uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
-A stream represents one related set of notices. The tracker matches case-folded action text within that stream. A renamed action becomes a new task. Two identical actions in one snapshot cause a conflict. Omission never cancels a task. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction. Submit revisions in order.
+A stream represents one related set of notices. The tracker matches case-folded action text within that stream. A renamed action becomes a new task. Two identical actions in one snapshot cause a conflict. Omission never cancels a task. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction. Submit revisions in order. If a later submission to the same stream finishes extraction first, the earlier one returns a conflict and changes nothing.
 
 A changed event replaces its source deadline and retains its open, done or cancelled status. A change elsewhere on the page leaves a manual correction intact. The history holds summaries and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
 
-A stale version or a question that is no longer pending returns HTTP 409. Refresh before resubmitting. Invalid input returns 422 without echoing the source. The demo limits each session to 60 tasks, 300 distinct snapshots and 300 transitions. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
+The demo limits each session to 60 tasks, 300 distinct snapshots and 300 transitions. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
+
+## Handle errors
+
+Every error body holds a stable `code` and a `detail` message for display. Branch on `code`. Messages never quote the submitted notice.
+
+| HTTP | `code` | Client action |
+|---|---|---|
+| 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
+| 404 | `not_found` | Refresh the timeline or check the path. |
+| 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
+| 409 | `conflict` | Refresh before resubmitting a stale version, answer or snapshot. Split notices with ambiguous actions or deadlines. |
+| 409 | `session_full` | Start a new session. |
+| 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
+| 422 | `invalid_input` | Correct the request or the notice format. |
+| 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
+| 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
+| 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
+| 503 | `model_unavailable` | Retry later. |
+| 503 | `busy` | Retry after a delay. A full extractor or session pool frees up as work finishes; `Retry-After` gives the seconds. |
 
 ## Connect the selected models
 
 Call `create_app(extract=extractor, predict=LightGBMAdapter(score))` at service startup. The default `app` uses `extract_demo` and `demo_decision`. Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
 
-The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. The demo timeline accepts one deadline per event. A missing reference year remains unresolved. Inferred years appear in the UI.
+The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The demo timeline accepts one deadline per event. A missing reference year remains unresolved. Inferred years appear in the UI.
+
+Extraction runs outside the session lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time; change `max_extractions` in `create_app` to match the model's capacity. Set a timeout inside the extractor because the service cannot stop a running call. The scorer runs inside the session lock and rescores every task after a profile change, so keep it short.
+
+Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extractor cannot accept a notice, for example because of its length. `ValueError`, `LookupError` and `TypeError` count as invalid model output. Other exceptions count as an unavailable model.
 
 The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this demo.
 

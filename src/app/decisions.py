@@ -8,6 +8,7 @@ from smartnotice.labeling.applicability import match_profile
 from smartnotice.schemas import AudienceConstraint, Profile
 
 from .contracts import Decision, Evidence, Question, Student, Task
+from .errors import model_errors
 
 Predictor = Callable[[dict], Decision]
 LABELS = ("APPLIES", "NOT_APPLIES", "UNCLEAR")
@@ -58,7 +59,10 @@ def demo_decision(row: dict) -> Decision:
 
 
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
-    """Rescore the task and offer a cohort question if the model abstained."""
+    """Rescore the task and offer a cohort question if the model abstained.
+
+    A failing predictor raises ModelInvalidOutput or ModelUnavailable.
+    """
     row = dict(
         doc_id=task.doc_id,
         event_id=task.id,
@@ -70,7 +74,8 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         source_type=task.source,
         **profile.model_dump(),
     )
-    decision = predict(row)
+    with model_errors():
+        decision = predict(row)
     question = None
     if decision.label == "UNCLEAR" and profile.cohort is None and _cohorts(task.audience):
         question = Question(prompt="Bạn nhập học năm nào?")
