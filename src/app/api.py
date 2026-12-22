@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -43,6 +43,8 @@ from .contracts import (
     LoginRequest,
     Merge,
     NoticeInput,
+    SchoolNotice,
+    SchoolSource,
     Session,
     SessionRequest,
     Snapshot,
@@ -70,6 +72,7 @@ from .feeds import FEEDS
 from .ical import calendar, has_dates, subscribed
 from .store import Store, StoreFull
 from .timeline import Timeline
+from .web_feed import WebFeed
 
 IDLE_SECONDS = 1800
 MAX_SESSIONS = 64
@@ -147,6 +150,7 @@ def create_app(
     store: Store | None = None,
     accounts: Accounts | None = None,
     require_login: bool = False,
+    schools: WebFeed | None = None,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
@@ -162,6 +166,10 @@ def create_app(
     With accounts, users can log in and out. With require_login, every new session
     needs a login token and ends with that login. Calendar URLs stay readable
     without one, because calendar apps cannot send it.
+
+    With schools, the app starts and stops the polling threads and lists the public
+    notices. A feed starts once, so the app then supports a single lifespan. These
+    notices reach neither the extractor nor a workspace.
     """
     if require_login and accounts is None:
         raise ValueError("require_login needs accounts")
@@ -252,9 +260,13 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         worker = asyncio.create_task(cleanup())
+        if schools:
+            schools.start()
         try:
             yield
         finally:
+            if schools:
+                await asyncio.to_thread(schools.stop)
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
@@ -370,6 +382,40 @@ def create_app(
                 if state.login == login:
                     discard(key)
         return Response(status_code=204)
+
+    @app.get("/v1/sources", tags=["sources"])
+    def list_sources() -> list[SchoolSource]:
+        """List the school listings this server follows, or none when it follows no school."""
+        return [
+            SchoolSource(
+                id=name,
+                institution=source.institution,
+                listing_url=source.listing_url,
+                **asdict(schools.status(name)),
+            )
+            for name, source in (schools.sources if schools else {}).items()
+        ]
+
+    @app.get("/v1/sources/{source_id}/notices", tags=["sources"])
+    def list_notices(source_id: str) -> list[SchoolNotice]:
+        """List the notices of one followed source in the order of its listing."""
+        if schools is None or source_id not in schools.sources:
+            raise NotFound("Unknown source")
+        return [
+            SchoolNotice(
+                id=item.stream,
+                title=item.title,
+                url=item.url,
+                published=item.published,
+                date_status=item.date_status,
+                warnings=item.warnings,
+                revision=item.revision,
+                changed_at=item.changed_at,
+                checked_at=item.checked_at,
+                removed=item.removed,
+            )
+            for item in schools.notices(source_id)
+        ]
 
     @app.post("/v1/sessions", status_code=201, tags=["session"])
     def start(options: SessionRequest, credentials: Credentials) -> Session:
@@ -562,5 +608,6 @@ def create_app(
 app = create_app(
     store=Store.from_env(),
     accounts=Accounts.from_env(),
+    schools=WebFeed.from_env(),
     require_login=login_required_from_env(),
 )
