@@ -1,0 +1,245 @@
+import { btn, el, dialog, icon, days, labels, show, sources, sourceIcons, badge } from './ui.js';
+import {
+  fmt,
+  esc,
+  weekday,
+  iso,
+  timeLabel,
+  localDate,
+  result,
+  evidence,
+  verdicts,
+  statusText,
+} from './model.js';
+
+export function history(change, selected = false) {
+  const { before, after } = change;
+  const fields = {
+    action: 'Hoạt động',
+    due: 'Hạn',
+    audience: 'Đối tượng',
+    channel: 'Kênh',
+    conditions: 'Điều kiện',
+    documents: 'Hồ sơ',
+    decision: 'Áp dụng',
+    status: 'Trạng thái',
+  };
+  const value = (entry, key) => {
+    if (key === 'decision') return labels[verdicts.indexOf(entry.decision.label)];
+    if (key === 'status') return statusText[entry.status];
+    if (key === 'due') return entry.due ? fmt(localDate(entry.due)) : 'Chưa rõ ngày';
+    return String(entry[key]) || '—';
+  };
+  const changes = before
+    ? Object.entries(fields)
+        .map(([key, name]) => {
+          const a = value(before, key),
+            b = value(after, key);
+          return a === b
+            ? ''
+            : '<div>' + name + ' · <del>' + esc(a) + '</del> → <ins>' + esc(b) + '</ins></div>';
+        })
+        .join('')
+    : '';
+  const kind = {
+    created: 'Đã thêm',
+    revised: 'Trường cập nhật',
+    edited: 'Đã sửa',
+    reassessed: 'Đánh giá lại',
+  };
+  return (
+    '<div class="history' +
+    (selected ? ' selected' : '') +
+    '"><b>' +
+    kind[change.kind] +
+    ' · v' +
+    change.version +
+    '</b>' +
+    changes +
+    '</div>'
+  );
+}
+function highlightedText(notice) {
+  const { body, highlights } = notice;
+  const spans = [];
+  for (const [i, value] of highlights.entries()) {
+    if (!value) continue;
+    const start = body.indexOf(value);
+    if (start < 0 || start !== body.lastIndexOf(value)) continue;
+    spans.push({ start, end: start + value.length, kind: i === 1 ? 'dateMark' : 'factMark' });
+  }
+  let offset = 0,
+    html = '';
+  for (const span of spans.sort((a, b) => a.start - b.start)) {
+    if (span.start < offset) continue;
+    html +=
+      esc(body.slice(offset, span.start)) +
+      '<mark class="' +
+      span.kind +
+      '">' +
+      esc(body.slice(span.start, span.end)) +
+      '</mark>';
+    offset = span.end;
+  }
+  return html + esc(body.slice(offset));
+}
+function sourcePanel(e) {
+  const source = e.notice;
+  if (!source) return '';
+  const origin = sourceName(e);
+  return `<article class="original"><span class="tag">${icon(sourceIcons[e.src])}${origin}</span>
+ <h2>${esc(source.subject)}</h2>${source.sender ? '<small>' + esc(source.sender) + ' · ' + esc(source.received) + '</small>' : ''}
+ <div class="bodyText">${e.task ? evidence(e.task) : highlightedText(source)}</div></article>`;
+}
+function disclosure(e) {
+  const source = e.notice;
+  if (!source) return '';
+  return `<details class="notice"><summary>${icon('book')}Xem nội dung thông báo${icon('down')}</summary>
+ <div class="noticeText">${e.task ? evidence(e.task) : highlightedText(source)}</div>
+ <small>${sourceName(e)}${e.corrected ? ' · Nội dung nguồn được giữ nguyên' : ''}</small></details>`;
+}
+function sourceName(e) {
+  if (!e.task) return 'Nội dung email đã nhập';
+  return (
+    'Nội dung đã xử lý' +
+    (e.task.synthetic ? ' · Dữ liệu mẫu' : '') +
+    (e.task.privacy_review_required ? ' · Cần duyệt riêng tư' : '')
+  );
+}
+function mailLocation(e) {
+  return e.place || '';
+}
+export function reasonToCheck(e) {
+  return e.task.question?.prompt || e.condition || 'Cần đối chiếu điều kiện trong thông báo.';
+}
+export function reviewMail(e, editing, save) {
+  const personal = e.src >= 2,
+    meeting = personal || e.kind === 'event';
+  const issue = !e.day ? 'Hãy bổ sung ngày theo thông báo. ' : '';
+  const notes = personal
+    ? e.series
+      ? 'Chỉ thay đổi buổi này trong chuỗi.'
+      : ''
+    : issue + (result(e) === 1 ? reasonToCheck(e) : '');
+  const source = sourcePanel(e);
+  show(
+    editing ? 'Chỉnh sửa sự kiện' : 'Kiểm tra email',
+    `<div class="reviewLayout">
+ ${source}
+ <form id="reviewMail" class="stack ${source ? '' : 'singleEdit'}">
+ ${source ? '<h3>Chi tiết trên lịch</h3>' : ''}
+ ${notes ? '<p class="reviewReason">' + esc(notes) + '</p>' : ''}
+ <label class="field">Tên sự kiện<input name="title" required value="${esc(e.title)}"></label>
+ <label class="field">Hoạt động chính<input name="action" required value="${esc(e.action)}"></label>
+ <div class="pair"><label class="field">Loại thời gian<select name="kind">${personal ? '<option value="day">Cả ngày</option>' : '<option value="deadline">Hạn chót</option>'}<option value="event" ${meeting && (!personal || e.from) ? 'selected' : ''}>Diễn ra</option></select></label>
+ <label class="field uncertain">Ngày<input type="date" name="date" required min="0001-01-01" max="9999-12-31" value="${e.day ? iso(e.day) : ''}"></label></div>
+ <div class="pair"><label class="field"><span id="hourLabel">Bắt đầu</span><input type="time" name="from" value="${e.from || ''}"></label>
+ <label class="field" id="endHour">Kết thúc<input type="time" name="to" value="${e.to || ''}"></label></div>
+ <label class="field uncertain">Vị trí<input name="place" placeholder="Chưa rõ vị trí" value="${esc(personal ? e.where : mailLocation(e))}"></label>
+ <p role="alert" class="alert"></p>
+ <div class="actions">${btn(editing ? 'returnDetail:' + e.id : 'close', 'Hủy', 'box')}<button class="primary">${icon('calendar')} Cập nhật lịch</button></div>
+ </form></div>`
+  );
+  const f = el('#reviewMail');
+  function syncKind() {
+    const deadline = f.kind.value === 'deadline',
+      allDay = f.kind.value === 'day';
+    f.from.closest('.pair').hidden = allDay;
+    f.from.disabled = allDay;
+    f.from.required = f.to.required = personal && !allDay;
+    el('#hourLabel').textContent = deadline ? 'Giờ hết hạn' : 'Bắt đầu';
+    el('#endHour').hidden = deadline;
+    f.to.disabled = deadline || allDay;
+  }
+  syncKind();
+  f.kind.onchange = syncKind;
+  f.onsubmit = (ev) => {
+    ev.preventDefault();
+    const d = Object.fromEntries(new FormData(f)),
+      error = f.querySelector('.alert');
+    const title = d.title.trim(),
+      action = d.action.trim(),
+      day = localDate(d.date);
+    if (!title || !action) {
+      error.textContent = 'Nhập tên sự kiện và hoạt động chính.';
+      return;
+    }
+    if (d.to && (!d.from || d.to <= d.from)) {
+      error.textContent = 'Cần giờ bắt đầu và giờ kết thúc muộn hơn trong cùng ngày.';
+      return;
+    }
+    save(e, {
+      title,
+      short: title,
+      action,
+      day,
+      kind: d.kind,
+      from: d.from || '',
+      to: d.to || '',
+      corrected: true,
+      [personal ? 'where' : 'place']: d.place.trim(),
+    });
+  };
+}
+export function detail(e, changes, answer, seq) {
+  const task = e.task,
+    personal = !task,
+    ask = task?.question && !e.done;
+  const date = e.day ? days[weekday(e.day)] + ', ' + fmt(e.day) : 'Chưa rõ ngày';
+  const time = timeLabel(e);
+  const location = personal ? e.where : mailLocation(e);
+  show(
+    `<span class="tag e${e.cat}">${icon(sourceIcons[e.src])}${sources[e.src]}</span>`,
+    `
+ <h2>${esc(e.title)}</h2>
+ <dl class="facts"><dt>${icon('flag')}Hoạt động chính</dt><dd>${esc(e.action)}</dd>
+ <dt>${icon('clock')}Thời gian</dt><dd>${date}<small>${time}</small></dd>
+ <dt>${icon('pin')}Vị trí</dt><dd>${esc(location || 'Chưa rõ vị trí')}</dd>
+ ${!personal && e.where ? '<dt>' + icon('web') + 'Kênh</dt><dd>' + esc(e.where) + '</dd>' : ''}
+ ${e.series ? '<dt>' + icon('repeat') + 'Lặp lại</dt><dd>Hằng tuần đến ' + fmt(e.until) + '</dd>' : ''}</dl>
+ ${
+   personal
+     ? ''
+     : `
+ <div class="spread">${badge(e)}<small>${esc(e.who)}</small></div>
+ <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.due_edited ? ' · Bạn đã sửa hạn' : ''}</small>
+ ${result(e) === 1 ? '<p class="hint">' + esc(reasonToCheck(e)) + '</p>' : ''}
+ ${ask ? '<form id="answer"><div class="row"><label class="field">Năm nhập học<input name="cohort" type="number" required min="1900" max="2100"></label><button class="primary">Đánh giá lại</button></div><small>Áp dụng cho toàn bộ lịch trong phiên.</small></form>' : ''}
+ `
+ }
+ ${e.corrected ? '<div class="row mailMark">' + icon('check') + 'Bạn đã cập nhật chi tiết trong phiên</div>' : ''}
+ ${disclosure(e)}
+ ${
+   personal
+     ? ''
+     : '<details class="notice" ' +
+       (seq ? 'open' : '') +
+       '><summary>Lịch sử thay đổi' +
+       icon('down') +
+       '</summary>' +
+       changes
+         .filter((c) => c.event_id === e.id)
+         .reverse()
+         .map((c) => history(c, c.seq === seq))
+         .join('') +
+       '</details>'
+ }
+ <div class="actions detailButtons">${personal ? btn('remove:' + e.id, 'Xóa', 'trash') : ''}
+ ${btn('edit:' + e.id, icon('edit') + 'Chỉnh sửa', 'primary')}</div>`
+  );
+  if (ask)
+    el('#answer').onsubmit = (ev) => {
+      ev.preventDefault();
+      answer(e, Number(ev.target.cohort.value));
+    };
+  if (seq) el('dialog .selected')?.scrollIntoView({ block: 'nearest' });
+}
+export function removeEvent(e) {
+  show(
+    'Xóa sự kiện?',
+    `<p>${esc(e.title)} · ${fmt(e.day)}</p><div class="actions">
+ ${btn('event:' + e.id, 'Quay lại', 'box')}
+ ${btn('delete:' + e.id, e.series ? 'Xóa lần này' : 'Xóa', 'box')}
+ ${e.series ? btn('series:' + e.id, 'Xóa cả chuỗi', 'box') : ''}</div>`
+  );
+}

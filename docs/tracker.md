@@ -7,17 +7,25 @@ The tracker shows how a new notice changes a student's tasks. The default app us
 Start the app using the [root instructions](../README.md#run-the-student-tracker). Each tab opens a new synthetic session.
 
 1. Select `Đăng ký học phần`. The task has a K24 audience and a deadline of 18 December 2026. Enter `2025` as the admission year. The task moves out of eligibility.
-2. Select `Web +1`. The revised notice includes K25 and extends the deadline to 22 December. Compare the highlighted evidence and change history, then export the eligible task as an all-day `.ics` event.
-3. Select `Mail +1` to see a change in submission channel and deadline. Inspect `Nộp hồ sơ học bổng`. The credit requirement stays unresolved because the profile cannot verify it.
-4. Choose `Edit task` to correct a date, complete, cancel or reopen a task. Use the session menu to restart the demo or start empty.
+2. Under `Nguồn tin`, select `Mô phỏng nhận tin` next to `Website trường`. The revised notice includes K25 and extends the deadline to 22 December. Compare the highlighted evidence and change history, then open `Lịch` → `Danh sách` and select `Tải .ics` to export an eligible deadline.
+3. Use the same control for `Email trường` to see a change in submission channel and deadline. Inspect `Nộp hồ sơ học bổng`. The credit requirement stays unresolved because the profile cannot verify it.
+4. Open a task and select `Chỉnh sửa` to correct the date. Use `Danh sách` to complete, cancel or reopen it. Open the avatar and expand `Quản lý phiên` to restart the demo or start empty.
 
-Use `Add notice` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
+Use `Nguồn tin` → `Nhập thông báo có cấu trúc` → `Văn bản web` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
 
 ```text
 Đăng ký hội thảo | K24, K25 | Hạn 26/12/2026 | Moodle
 ```
 
 The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn ` gives a deadline, `Nếu ` marks a condition and `Hồ sơ ` marks a document. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
+
+## Manage a personal calendar
+
+Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits and academic profile changes use the session API. Only the advanced import under `Nguồn tin` sends email bytes to that API, with a consent reference.
+
+Open `Hộp tin` to review uncertain email tasks. The viewer highlights validated spans in prepared text. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
+
+Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering and email review grouping. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 
@@ -69,7 +77,7 @@ For `UNCLEAR`, the first question policy recognizes an explicit list such as `K2
 
 ## Poll local sources
 
-Use the session menu on localhost to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select Refresh in the dashboard to see the results.
+Use the session menu on localhost to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select `Làm mới lịch` under `Nguồn tin` to see the results.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once

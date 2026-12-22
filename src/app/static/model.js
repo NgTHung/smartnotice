@@ -1,0 +1,85 @@
+const pad = (n) => String(n).padStart(2, '0'),
+  dm = (d) => pad(d.getDate()) + '/' + pad(d.getMonth() + 1);
+const fmt = (d) => dm(d) + '/' + d.getFullYear(),
+  weekday = (d) => (d.getDay() + 6) % 7;
+function plus(d, n) {
+  const date = new Date(d);
+  date.setDate(date.getDate() + n);
+  return date;
+}
+const esc = (s) =>
+  String(s)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+const iso = (d) =>
+  String(d.getFullYear()).padStart(4, '0') + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+const localDate = (value) => new Date(value + 'T00:00:00');
+export function todayInVietnam(instant = new Date()) {
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Ho_Chi_Minh' }).format(instant);
+  return localDate(date);
+}
+export const verdicts = ['APPLIES', 'UNCLEAR', 'NOT_APPLIES'];
+export const result = (e) => (e.task ? verdicts.indexOf(e.task.decision.label) : -1);
+export const statusText = { open: 'Chưa xong', done: 'Đã xong', cancelled: 'Đã hủy' };
+export function schoolEvent(task, override) {
+  const title = task.action;
+  return {
+    id: task.id,
+    task,
+    notice: { subject: task.action },
+    title,
+    short: title,
+    action: title,
+    day: task.due ? localDate(task.due) : null,
+    src: task.source === 'web' ? 0 : 1,
+    cat: 0,
+    who: task.audience.join(', '),
+    where: task.channel.join(' · '),
+    condition: task.conditions.join(' · '),
+    done: task.status !== 'open',
+    ...(override?.doc === task.doc_id ? override.fields : {}),
+  };
+}
+export function evidence(task) {
+  const points = Array.from(task.text);
+  let cursor = 0,
+    html = '';
+  for (const span of [...task.spans].sort((a, b) => a.start - b.start)) {
+    if (
+      span.start < 0 ||
+      span.end > points.length ||
+      span.start >= span.end ||
+      points.slice(span.start, span.end).join('') !== span.text
+    )
+      return esc(task.text) + '<p class="alert">Cần kiểm tra vị trí trích dẫn.</p>';
+    if (span.end <= cursor) continue;
+    html +=
+      esc(points.slice(cursor, span.start).join('')) +
+      '<mark class="' +
+      (span.label === 'TIME' ? 'dateMark' : 'factMark') +
+      '">' +
+      esc(points.slice(Math.max(cursor, span.start), span.end).join('')) +
+      '</mark>';
+    cursor = span.end;
+  }
+  return html + esc(points.slice(cursor).join(''));
+}
+export function reviewQueue(events) {
+  const groups = new Map();
+  for (const e of events) {
+    if (e.src !== 1 || result(e) !== 1 || e.corrected || e.done) continue;
+    if (!groups.has(e.task.doc_id)) groups.set(e.task.doc_id, []);
+    groups.get(e.task.doc_id).push(e);
+  }
+  return [...groups.values()].sort(
+    (a, b) => Math.min(...a.map((e) => +e.day)) - Math.min(...b.map((e) => +e.day))
+  );
+}
+function timeLabel(e) {
+  if (e.src >= 2) return e.from ? e.from + ' – ' + e.to : 'Cả ngày';
+  if (e.kind === 'event') return e.from ? e.from + (e.to ? ' – ' + e.to : '') : 'Chưa rõ giờ';
+  return e.from ? 'Hạn lúc ' + e.from : 'Hạn chót';
+}
+export { pad, dm, fmt, weekday, plus, esc, iso, localDate, timeLabel };

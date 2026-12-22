@@ -1,0 +1,212 @@
+import {
+  days,
+  views,
+  symbols,
+  sources,
+  labels,
+  icon,
+  campus,
+  btn,
+  empty,
+  show,
+  el,
+  dialog,
+  select,
+  check,
+} from './ui.js';
+import { plus, weekday, fmt, dm, iso, esc, result, timeLabel, statusText } from './model.js';
+let scope = '',
+  tab = 0,
+  state = '',
+  origin = sources.map(() => true);
+export function reset() {
+  origin.fill(true);
+  scope = '';
+  tab = 0;
+  state = '';
+}
+function cohorts(e) {
+  return e.who?.match(/\bK\d{2,4}\b/gi)?.map((k) => k.toUpperCase()) || [];
+}
+export function visible(e) {
+  return (
+    origin[e.src] &&
+    (!scope || cohorts(e).includes(scope)) &&
+    (!state || state === (e.task?.status || (e.done ? 'done' : 'open'))) &&
+    (!tab || tab === (e.task ? result(e) + 1 : 1))
+  );
+}
+export function item(e, mode = 'full') {
+  const details = [
+    mode === 'full' ? (e.day ? fmt(e.day) : 'Chưa rõ ngày') : null,
+    timeLabel(e),
+    e.place ?? e.where,
+    e.done ? statusText[e.task?.status || 'done'] : null,
+  ].filter(Boolean);
+  const symbol = e.task && e.kind !== 'event' ? 'flag' : symbols[e.cat];
+  const tag =
+    e.task && !e.done && (mode !== 'today' || result(e) === 1)
+      ? '<span class="tag ' +
+        ['yes', 'maybe', 'no'][result(e)] +
+        '">' +
+        labels[result(e)] +
+        '</span>'
+      : '';
+  return btn(
+    'event:' + e.id,
+    `<span class="tile">${icon(symbol)}</span>
+ <span class="fill"><b>${esc(e.title)}</b><small>${esc(details.join(' · '))}${tag}</small></span>${icon('right')}`,
+    'item e' + e.cat
+  );
+}
+function list(shown, view) {
+  let previous;
+  return shown
+    .map((e) => {
+      const group =
+        view === 3 && previous !== +e.day
+          ? '<h3 class="group">' + days[weekday(e.day)] + ', ' + fmt(e.day) + '</h3>'
+          : '';
+      previous = +e.day;
+      if (!e.task)
+        return (
+          group +
+          item(e, 'brief') +
+          '<div class="manage">' +
+          btn((e.done ? 'open:' : 'done:') + e.id, e.done ? 'Mở lại' : 'Hoàn thành', 'link') +
+          '</div>'
+        );
+      const options =
+        e.task.status === 'open'
+          ? btn('done:' + e.id, 'Hoàn thành', 'link') + btn('cancelled:' + e.id, 'Hủy việc', 'link')
+          : btn('open:' + e.id, 'Mở lại', 'link');
+      const exportable = !e.done && result(e) === 0 && e.task.due && e.kind !== 'event';
+      return (
+        group +
+        item(e, 'brief') +
+        '<div class="manage">' +
+        options +
+        (exportable ? btn('export:' + e.id, 'Tải .ics', 'link') : '') +
+        '</div>'
+      );
+    })
+    .join('');
+}
+function month(data, cursor, now) {
+  const first = new Date(cursor);
+  first.setDate(1);
+  const start = plus(first, -weekday(first));
+  const last = new Date(first);
+  last.setMonth(first.getMonth() + 1, 0);
+  const count = Math.ceil((weekday(first) + last.getDate()) / 7) * 7;
+  return `<div class="grid">${days.map((v, i) => `<div class="weekday"><span class="desktop">${v}</span><span class="mobile">${i < 6 ? 'T' + (i + 2) : 'CN'}</span></div>`).join('')}
+ ${Array.from({ length: count }, (_, i) => {
+   const d = plus(start, i),
+     list = data.filter((e) => +e.day === +d);
+   return `<div class="cell ${i % 7 > 4 ? 'weekend' : ''} ${+d === +cursor ? 'pick' : ''} ${d.getMonth() !== cursor.getMonth() ? 'other' : ''}">
+  ${btn('day:' + d.getTime(), '<span>' + d.getDate() + '</span>', 'date ' + (+d === +now ? 'today' : ''), days[weekday(d)] + ', ' + fmt(d) + ', ' + list.length + ' việc')}
+  ${list
+    .slice(0, 2)
+    .map((e) =>
+      btn(
+        'event:' + e.id,
+        (result(e) === 1 ? icon('question') : result(e) === 2 ? icon('close') : '') +
+          (e.from ? '<strong>' + esc(e.from) + '</strong>' : '') +
+          '<span>' +
+          esc(e.short) +
+          '</span>',
+        'event e' + e.cat + (e.src >= 2 ? ' personal' : '') + (e.done ? ' muted' : ''),
+        e.title + ' · ' + (e.src >= 2 ? 'Cá nhân' : labels[result(e)])
+      )
+    )
+    .join('')}
+  ${list.length > 2 ? btn('more:' + d.getTime(), '+' + (list.length - 2) + ' việc', 'more') : ''}
+  <div class="dots">${list
+    .slice(0, 3)
+    .map((e) => '<i class="e' + e.cat + '"></i>')
+    .join('')}</div></div>`;
+ }).join('')}</div>`;
+}
+function agenda(data, now) {
+  const today = data.filter((e) => e.day && +e.day === +now && !e.done && result(e) !== 2);
+  return `<aside class="agenda card">
+ <div class="heading"><h3>Hôm nay</h3><time datetime="${iso(now)}">${days[weekday(now)]}, ${dm(now)}</time></div>
+ <div class="items">${today.map((e) => item(e, 'today')).join('') || '<p class="empty">Hôm nay không có hoạt động nào.</p>'}</div></aside>`;
+}
+function dayHeading(cursor, now) {
+  return `<div class="scene">${campus}<h3>${+cursor === +now ? 'Hôm nay' : days[weekday(cursor)]}</h3><p>${+cursor === +now ? days[weekday(cursor)] + ', ' + dm(cursor) : fmt(cursor)}</p></div>`;
+}
+function weekly(start, shown, cursor) {
+  return (
+    '<div class="list">' +
+    Array.from({ length: 7 }, (_, i) => {
+      const day = plus(start, i),
+        tasks = shown.filter((e) => +e.day === +day);
+      return `<div class="weekrow">${btn('more:' + day.getTime(), days[i] + '<small>' + dm(day) + '</small>', +day === +cursor ? 'current' : '')}<div>${tasks.map((e) => item(e, 'nextWeek')).join('') || '<small>Không có việc</small>'}</div></div>`;
+    }).join('') +
+    '</div>'
+  );
+}
+function visibleEvents(events) {
+  return events
+    .filter(visible)
+    .sort(
+      (a, b) =>
+        a.day - b.day ||
+        (a.from || '99').localeCompare(b.from || '99') ||
+        a.title.localeCompare(b.title, 'vi') ||
+        a.id.localeCompare(b.id)
+    );
+}
+export function calendar(events, cursor, view, now) {
+  const data = visibleEvents(events);
+  const dayOnly = view === 2 && +cursor === +now;
+  const start = plus(cursor, -weekday(cursor)),
+    end = plus(start, 6);
+  const period = (e) =>
+    e.day &&
+    (view === 2
+      ? +e.day === +cursor
+      : view === 1
+        ? e.day >= start && e.day <= end
+        : e.day.getMonth() === cursor.getMonth() && e.day.getFullYear() === cursor.getFullYear());
+  const shown = data.filter(period);
+  const heading =
+    view === 2
+      ? fmt(cursor)
+      : view === 1
+        ? dm(start) + ' – ' + dm(end)
+        : 'Tháng ' + (cursor.getMonth() + 1) + ', ' + cursor.getFullYear();
+  const filters = origin.filter((x) => !x).length + Number(!!scope) + Number(!!state);
+  return `<div class="toolbar spread"><div class="row"><h2>${heading}</h2>
+ ${btn('move:-1', icon('left'), 'icon', 'Kỳ trước')}${btn('move:1', icon('right'), 'icon', 'Kỳ sau')}${btn('now', 'Hôm nay', 'box')}</div>
+ <div class="tools"><div class="segments">${views.map((name, i) => btn('view:' + i, name, i === view ? 'on' : '')).join('')}</div>
+ ${btn('filter', icon('filter') + '<span>Bộ lọc</span>' + (filters || tab ? '<b class="counter">' + (filters + Number(!!tab)) + '</b>' : ''), 'box', 'Bộ lọc')}</div></div>
+ ${filters || tab ? `<div class="spread" style="margin:-8px 0 10px"><small>${[scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
+ <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">
+ ${!view ? month(data, cursor, now) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
+ ${!events.length && !view ? empty('Lịch của bạn đang trống', 'add', 'Thêm sự kiện') : !shown.length && !view ? empty('Không tìm thấy việc trong tháng này', filters || tab ? 'reset' : 'now', filters || tab ? 'Xóa bộ lọc' : 'Về hôm nay') : ''}
+ </section>${dayOnly ? '' : agenda(data, now)}</div>`;
+}
+export function filter(events, render) {
+  const codes = [...new Set(events.flatMap(cohorts))].sort();
+  show(
+    'Bộ lọc lịch',
+    `<form id="filters"><div class="fields">${select('scope', 'Khóa được nêu', codes, scope, 'Tất cả khóa')}
+ ${select('state', 'Trạng thái', Object.values(statusText), statusText[state], 'Tất cả')}
+ ${select('audience', 'Mức áp dụng', labels, labels[tab - 1], 'Tất cả')}</div>
+ <p class="sub">Lọc theo khóa ghi trong thông báo. Hồ sơ của bạn giữ nguyên.</p>
+ <hr><h3>Nguồn thông báo</h3><div class="options">${sources.map((s, i) => check('src', i, s, origin[i])).join('')}</div>
+ <div class="actions">${btn('reset', 'Đặt lại', 'box')}<button class="primary">Áp dụng</button></div></form>`
+  );
+  el('#filters').onsubmit = (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    origin = Array.from(f.querySelectorAll('[data-kind=src]'), (v) => v.checked);
+    scope = f.scope.value;
+    tab = labels.indexOf(f.audience.value) + 1;
+    state = Object.keys(statusText).find((key) => statusText[key] === f.state.value) || '';
+    dialog.close();
+    render();
+  };
+}

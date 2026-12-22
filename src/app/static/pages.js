@@ -1,0 +1,113 @@
+import { btn, icon, el, dialog, show, sources } from './ui.js';
+import { esc, fmt, localDate, reviewQueue } from './model.js';
+import { item } from './schedule.js';
+import { reasonToCheck } from './details.js';
+export function inbox(events, changes) {
+  const groups = reviewQueue(events);
+  const queue = groups
+    .map(
+      (group) =>
+        '<div>' +
+        group
+          .map((e) =>
+            btn(
+              'reviewMail:' + e.id,
+              '<span class="tile">' +
+                icon('mail') +
+                '</span><span class="fill"><b>' +
+                esc(e.title) +
+                '</b><small>' +
+                esc(!e.day ? 'Thiếu ngày' : reasonToCheck(e)) +
+                '</small></span><span class="openReview">Kiểm tra' +
+                icon('right') +
+                '</span>',
+              'item'
+            )
+          )
+          .join('') +
+        '</div>'
+    )
+    .join('');
+  const rows = changes
+    .slice()
+    .reverse()
+    .map((c) => {
+      const latest = c.after.due ? fmt(localDate(c.after.due)) : 'Chưa rõ ngày';
+      const old =
+        c.before.due && c.before.due !== c.after.due ? fmt(localDate(c.before.due)) + ' → ' : '';
+      return btn(
+        'change:' + c.seq,
+        '<span class="fill"><b>' +
+          esc(c.after.action) +
+          '</b><small>' +
+          old +
+          latest +
+          ' · ' +
+          esc(c.after.audience.join(', ')) +
+          '</small></span>' +
+          icon('right'),
+        'item'
+      );
+    });
+  return `<div class="wide mailbox"><h1>Hộp tin</h1>
+ ${queue ? '<section class="card attention"><div class="spread"><h2 class="row">Cần chú ý <span class="counter">' + groups.length + '</span></h2><span>Email cần kiểm tra</span></div><div class="items">' + queue + '</div></section>' : '<section class="card row clearInbox">' + icon('check') + 'Không có email cần kiểm tra</section>'}
+ ${rows.length ? '<h2 class="sectionTitle">Thay đổi gần đây</h2><div class="card list">' + rows.join('') + '</div>' : ''}
+ <div class="spread"><h3>Tất cả thông báo</h3>${btn('search', icon('search') + 'Tìm kiếm', 'link')}</div><br>
+ <div class="card list">${
+   events
+     .filter((e) => e.task)
+     .map((e) => item(e))
+     .join('') || '<p class="empty">Chưa có thông báo</p>'
+ }</div></div>`;
+}
+export function feeds(board) {
+  return `<div class="wide"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', 'Làm mới lịch', 'box')}</div>
+ ${['web', 'email']
+   .map(
+     (source, i) => `<section class="card panelBox"><div class="spread"><h3>${sources[i]}</h3>
+ ${board.pending_feeds.includes(source) ? btn('receive:' + source, 'Mô phỏng nhận tin', 'soft') : ''}</div>
+ <p class="sub">${board.events.filter((t) => t.source === source).length} việc trong phiên · Chưa kết nối tự động</p></section>`
+   )
+   .join('')}
+ <details class="card panelBox"><summary>Nhập thông báo có cấu trúc</summary><p class="hint">Chỉ dùng nội dung được phép. Dữ liệu được gửi tới máy chủ của phiên để xử lý.</p>
+ ${btn('web', 'Văn bản web', 'box')} ${btn('emailImport', 'Email .eml', 'box')}</details></div>`;
+}
+export function importDialog(mail, ingest) {
+  show(
+    'Nhập thông báo',
+    `<form id="import" class="stack">
+ <label class="field">Mã luồng không định danh<input required name="stream" maxlength="64" pattern="[a-z0-9_\\-]{1,64}" placeholder="hoc_vu"></label>
+ ${
+   mail
+     ? '<label class="field">Tệp .eml<input type="file" name="file" accept=".eml" required></label><label class="field">Mã tham chiếu đồng ý<input required name="consent" maxlength="60"></label>'
+     : '<label class="field">Văn bản có cấu trúc<textarea class="input" rows="5" name="text" required maxlength="16000" placeholder="Đăng ký học phần | K24, K25 | Hạn 22/12/2026 | Cổng đào tạo"></textarea></label><label class="field">Ngày đăng đã xác minh (nếu có)<input name="published" type="date"></label>'
+ }
+ <p class="alert" role="alert"></p><button class="primary">Nhập vào lịch</button></form>`
+  );
+  el('#import').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target,
+      stream = f.stream.value;
+    if (!mail)
+      return ingest({
+        kind: 'web',
+        stream,
+        text: f.text.value,
+        reference_date: f.published.value || null,
+      });
+    const file = f.file.files[0];
+    if (file.size > 525000) {
+      f.querySelector('.alert').textContent = 'Tệp vượt quá 525.000 byte.';
+      return;
+    }
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      if (!dialog.open || !f.isConnected || f.file.files[0] !== file) return;
+      let binary = '';
+      for (const byte of data) binary += String.fromCharCode(byte);
+      ingest({ kind: 'email', stream, consent_ref: f.consent.value.trim(), eml: btoa(binary) });
+    } catch {
+      f.querySelector('.alert').textContent = 'Không đọc được tệp.';
+    }
+  };
+}

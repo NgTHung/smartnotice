@@ -5,19 +5,22 @@ export async function request(path, method = 'GET', body) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
-  if (response.status === 204) return;
+  const response = await fetch('/v1/' + path, { method, headers, body: JSON.stringify(body) });
+  if (response.status === 204) {
+    token = null;
+    return;
+  }
   const result = await response.json();
   if (!response.ok) {
     if (response.status === 401) token = null;
-    throw new Error(result.detail || 'Request failed');
+    throw Object.assign(new Error(result.detail || 'Request failed'), { status: response.status });
   }
   return result;
 }
 
 export async function startSession(demo) {
   if (token) await request('session', 'DELETE');
-  token = (await request('sessions', 'POST', {demo})).token;
+  token = (await request('sessions', 'POST', { demo })).token;
   return request('timeline');
 }
 
@@ -28,9 +31,11 @@ export function connectWatcher() {
 window.addEventListener('pagehide', () => {
   if (!token) return;
   fetch('/v1/session', {
-    method: 'DELETE', headers: {Authorization: 'Bearer ' + token}, keepalive: true
+    method: 'DELETE',
+    headers: { Authorization: 'Bearer ' + token },
+    keepalive: true,
   }).catch(() => {}); // The server expires abandoned sessions independently.
 });
-window.addEventListener('pageshow', event => {
+window.addEventListener('pageshow', (event) => {
   if (event.persisted) location.reload();
 });
