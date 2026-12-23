@@ -17,6 +17,7 @@ ErrorCode = Literal[
     "conflict",
     "session_full",
     "too_large",
+    "rate_limited",
     "invalid_input",
     "no_events",
     "model_invalid_output",
@@ -53,10 +54,15 @@ class Login(Record):
 
 
 class SessionRequest(Record):
-    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace."""
+    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.
+
+    Set replaces to the token of an open session to close it when the new one opens.
+    That session then does not count toward the session limits.
+    """
 
     demo: bool = False
     key: str | None = Field(default=None, min_length=16, max_length=64)
+    replaces: str | None = Field(default=None, min_length=1, max_length=64, repr=False)
 
 
 class Session(Record):

@@ -33,7 +33,7 @@ class InvalidCredentials(TrackerError):
 
 
 class TooManyAttempts(TrackerError):
-    """Pause logins for one username after repeated failures."""
+    """Pause logins for one username or client address after too many attempts."""
 
     status, code = 429, "too_many_attempts"
 
@@ -96,6 +96,16 @@ class Busy(TrackerError):
 
     status, code = 503, "busy"
     retry_after = 5
+
+
+class RateLimited(TrackerError):
+    """Refuse a client that holds or starts too many sessions."""
+
+    status, code = 429, "rate_limited"
+
+    def __init__(self, detail: str, retry_after: int):
+        super().__init__(detail)
+        self.retry_after = retry_after
 
 
 class StorageUnavailable(TrackerError):
