@@ -8,7 +8,7 @@ RUN uv sync --locked --no-dev --no-install-project
 COPY src/ src/
 RUN uv sync --locked --no-dev --no-editable
 RUN mkdir /data && chown 10001:10001 /data
-ENV SMARTNOTICE_STORE=/data/workspaces.sqlite3
+ENV SMARTNOTICE_STORE=/data/workspaces.sqlite3 SMARTNOTICE_ACCOUNTS=/data/accounts.sqlite3
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=20s --timeout=4s --start-period=10s --retries=3 \

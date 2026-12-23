@@ -9,6 +9,9 @@ from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Sp
 Source = Literal["web", "email"]
 ErrorCode = Literal[
     "session_required",
+    "login_required",
+    "invalid_credentials",
+    "too_many_attempts",
     "not_found",
     "method_not_allowed",
     "conflict",
@@ -33,6 +36,20 @@ Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
 FeedState = Literal["starting", "ok", "stale", "error", "blocked"]
 Year = Annotated[int, Field(strict=True, ge=1900, le=2100)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
+
+
+class LoginRequest(Record):
+    """Submit the credentials of an account created by an operator."""
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class Login(Record):
+    """Return the login token once and its remaining lifetime in seconds."""
+
+    token: str
+    expires_in: int
 
 
 class SessionRequest(Record):

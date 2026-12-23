@@ -15,6 +15,7 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi import Path as PathParam
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -22,6 +23,15 @@ from fastapi.staticfiles import StaticFiles
 from smartnotice.schemas import Annotation, Notice
 from starlette.exceptions import HTTPException
 
+from .accounts import (
+    LOGIN_SECONDS,
+    Accounts,
+    LoginThrottle,
+    login_required_from_env,
+    normalize_username,
+    token_hash,
+)
+from .clients import client_key
 from .contracts import (
     Ack,
     Answer,
@@ -31,6 +41,8 @@ from .contracts import (
     Edit,
     Error,
     ErrorCode,
+    Login,
+    LoginRequest,
     Merge,
     NoticeInput,
     SchoolNotice,
@@ -45,12 +57,15 @@ from .decisions import Predictor, demo_decision
 from .errors import (
     Busy,
     Conflict,
+    InvalidCredentials,
     InvalidInput,
+    LoginRequired,
     ModelInvalidOutput,
     ModelUnavailable,
     NotFound,
     SessionRequired,
     StorageUnavailable,
+    TooManyAttempts,
     TrackerError,
     UnknownEvent,
 )
@@ -63,6 +78,10 @@ from .web_feed import WebFeed
 
 IDLE_SECONDS = 1800
 MAX_SESSIONS = 64
+MAX_ACCOUNT_SESSIONS = 8
+MAX_PASSWORD_CHECKS = 4  # Each check holds 16 MiB and a worker thread.
+LOGIN_WAIT_SECONDS = 3
+ADDRESS_ATTEMPTS = 100  # Per 15 minutes. A class can share one address.
 HTTP_CODES: dict[int, ErrorCode] = {404: "not_found", 405: "method_not_allowed"}
 logger = logging.getLogger(__name__)
 EventId = Annotated[str, PathParam(pattern="^[a-f0-9]{20}$")]
@@ -86,6 +105,8 @@ class _Workspace:
 @dataclass
 class _SessionState:
     workspace: _Workspace
+    login: str | None = None  # The login token hash when the service requires login.
+    account: str | None = None
     touched: float = field(default_factory=monotonic)
     closed: bool = False
 
@@ -133,6 +154,8 @@ def create_app(
     predict: Predictor = demo_decision,
     max_extractions: int = 2,
     store: Store | None = None,
+    accounts: Accounts | None = None,
+    require_login: bool = False,
     schools: WebFeed | None = None,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
@@ -146,14 +169,24 @@ def create_app(
     storage_unavailable. With store, a user can save a workspace and subscribe to
     its calendar URL; sessions opened with the same key share one workspace.
 
+    With accounts, users can log in and out. With require_login, every new session
+    needs a login token and ends with that login. Calendar URLs stay readable
+    without one, because calendar apps cannot send it. Logins are limited per
+    username and client address, and open sessions per account.
+
     With schools, the app starts and stops the polling threads and lists the public
     notices. A feed starts once, so the app then supports a single lifespan. These
     notices reach neither the extractor nor a workspace.
     """
+    if require_login and accounts is None:
+        raise ValueError("require_login needs accounts")
     sessions: dict[str, _SessionState] = {}
     saved: dict[str, _Workspace] = {}
     guard = Lock()
     slots = BoundedSemaphore(max_extractions)
+    checks = asyncio.BoundedSemaphore(MAX_PASSWORD_CHECKS)
+    throttle = LoginThrottle()
+    addresses = LoginThrottle(attempts=ADDRESS_ATTEMPTS)
 
     def discard(token: str) -> None:
         # Callers hold guard. The flag stops requests that already found the state.
@@ -161,10 +194,23 @@ def create_app(
         if state:
             state.closed = True
 
+    def ended_logins() -> set[str]:
+        # Collect the sessions first. A login issued after the file is read must not
+        # look ended.
+        with guard:
+            logins = {state.login for state in sessions.values() if state.login}
+        try:
+            return accounts.ended(logins) if logins else set()
+        except (sqlite3.Error, OSError) as exc:
+            # Each request checks its own login, so these sessions stay protected.
+            logger.warning("storage_unavailable: %s", _origin(exc))
+            return set()
+
     def expire():
+        ended = ended_logins()
         with guard:
             for key, state in list(sessions.items()):
-                if state.expired():
+                if state.expired() or state.login in ended:
                     discard(key)
             live = {id(state.workspace) for state in sessions.values()}
             for key_hash, space in list(saved.items()):
@@ -305,14 +351,68 @@ def create_app(
                 discard(token)
                 raise SessionRequired("Start a new session")
             state.touched = monotonic()
+        # The account CLI runs in another process, so read the file on each request.
+        if state.login and not accounts.owner(state.login):
+            with guard:
+                discard(token)
+            raise LoginRequired("Log in again")
         return state
 
     Current = Annotated[_SessionState, Depends(current)]
+
+    def logged_in(credentials: Credentials) -> tuple[str, str]:
+        """Return the hash of a valid login token and its username."""
+        login = token_hash(credentials.credentials) if credentials else ""
+        account = accounts.owner(login) if accounts else None
+        if account is None:
+            raise LoginRequired("Log in first")
+        return login, account
 
     @app.get("/health", tags=["service"])
     async def health() -> dict[str, str]:
         """Check service availability without touching a session."""
         return {"status": "ok"}
+
+    @app.post("/v1/auth/login", tags=["account"], responses={429: {"model": Error}})
+    async def login(data: LoginRequest, request: Request) -> Login:
+        """Exchange a username and password for a login token.
+
+        Send the token as the bearer credential of `POST /v1/sessions` and of logout.
+        """
+        if accounts is None:
+            raise StorageUnavailable("Accounts are disabled")
+        # Count the address before waiting, so one client cannot fill the queue.
+        if seconds := addresses.wait(client_key(request.client.host if request.client else None)):
+            raise TooManyAttempts(seconds)
+        username = normalize_username(data.username)
+        try:
+            # Wait on the event loop. Waiting logins must not occupy the worker threads
+            # that other requests need.
+            async with asyncio.timeout(LOGIN_WAIT_SECONDS):
+                await checks.acquire()
+        except TimeoutError:
+            raise Busy("Too many logins at once. Retry shortly.") from None
+        try:
+            if seconds := throttle.wait(username):
+                raise TooManyAttempts(seconds)
+            token = await run_in_threadpool(accounts.login, username, data.password)
+        finally:
+            checks.release()
+        if token is None:
+            raise InvalidCredentials("Wrong username or password")
+        throttle.clear(username)
+        return Login(token=token, expires_in=LOGIN_SECONDS)
+
+    @app.post("/v1/auth/logout", status_code=204, tags=["account"])
+    def logout(owner: Annotated[tuple[str, str], Depends(logged_in)]) -> Response:
+        """End this login and the sessions opened with it; other logins continue."""
+        login, _ = owner
+        accounts.logout(login)
+        with guard:
+            for key, state in list(sessions.items()):
+                if state.login == login:
+                    discard(key)
+        return Response(status_code=204)
 
     @app.get("/v1/sources", tags=["sources"])
     def list_sources() -> list[SchoolSource]:
@@ -349,8 +449,12 @@ def create_app(
         ]
 
     @app.post("/v1/sessions", status_code=201, tags=["session"])
-    def start(options: SessionRequest) -> Session:
-        """Create an empty or demo session, or reopen a saved workspace by its key."""
+    def start(options: SessionRequest, credentials: Credentials) -> Session:
+        """Create an empty or demo session, or reopen a saved workspace by its key.
+
+        When the service requires login, send the login token as the bearer credential.
+        """
+        login, account = logged_in(credentials) if require_login else (None, None)
         expire()
         if options.key and options.demo:
             raise InvalidInput("Choose a demo or a saved workspace")
@@ -366,9 +470,12 @@ def create_app(
         with guard:
             if len(sessions) >= MAX_SESSIONS:
                 raise Busy("Session capacity reached")
+            held = sum(state.account == account for state in sessions.values())
+            if account and held >= MAX_ACCOUNT_SESSIONS:
+                raise Busy("This account has too many open sessions. Close one first.")
             if space.key_hash:
                 space = saved.setdefault(space.key_hash, space)
-            sessions[token] = _SessionState(space)
+            sessions[token] = _SessionState(space, login, account)
         return Session(token=token, idle_seconds=IDLE_SECONDS)
 
     @app.delete("/v1/session", status_code=204, tags=["session"])
@@ -532,4 +639,9 @@ def create_app(
     return app
 
 
-app = create_app(store=Store.from_env(), schools=WebFeed.from_env())
+app = create_app(
+    store=Store.from_env(),
+    accounts=Accounts.from_env(),
+    schools=WebFeed.from_env(),
+    require_login=login_required_from_env(),
+)
