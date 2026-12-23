@@ -31,3 +31,5 @@ The team needs to settle these points before implementation:
 - Link between an account and the tracker's temporary sessions, including which routes require sign-in and whether the synthetic demo stays open.
 
 The [proposal](assignment.md#apply-the-proposal) rules out storing user content or profiles after a session. Authentication alone does not change that rule. Storing notices, timelines or profiles under an account needs a separate team decision.
+
+The first implementation uses accounts managed by the service. Operators create them with a CLI, because the service has no channel for verifying a user's address or sending a reset link. The [tracker guide](tracker.md#manage-accounts-and-login) describes the stored data and the token rules. Login is off by default. The team still needs to decide whether the public deployment requires it, whether the demo stays open there, and how long an unused account is kept.

@@ -30,16 +30,18 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
 
 ## Use the API without the dashboard
 
 Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. To swap an open session for a new one, send its token as `replaces` in `POST /v1/sessions`. The service closes it when the new session opens, and it does not count toward the session limits. Keep tokens out of logs, query strings and commits.
 
-The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. Any client that can reach the service can create a session without signing in, within the [limits per address](#prepare-a-public-deployment).
+The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. By default, any client that can reach the service can create a session without signing in, within the [limits per address](#prepare-a-public-deployment). [Login](#manage-accounts-and-login) can be required.
 
 | Operation | Behavior |
 |---|---|
+| `POST /v1/auth/login` | Exchange a username and password for a login token. |
+| `POST /v1/auth/logout` | End the login sent as the bearer token and the sessions opened with it. |
 | `GET /v1/timeline` | Return the profile, current events, ordered changes, remaining demo snapshots and the saved calendar path. Undated events sort last. |
 | `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each input needs a non-identifying stream ID. |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
@@ -65,6 +67,43 @@ The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8
 uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
+
+## Manage accounts and login
+
+Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
+
+```powershell
+uv run smartnotice account add student-01
+uv run smartnotice account list
+uv run smartnotice account reset-password student-01
+uv run smartnotice account disable student-01
+uv run smartnotice account enable student-01
+uv run smartnotice account delete student-01
+```
+
+`add` and `reset-password` prompt for the password twice without showing it. Scripts can send one UTF-8 line with `--password-stdin`. A username has 3 to 32 characters from `a-z`, `0-9`, `.`, `_` and `-`. Choose names that do not identify a student. A password has 12 to 128 characters.
+
+With Docker, run the same commands in the container:
+
+```powershell
+docker compose exec tracker /app/.venv/bin/smartnotice account add student-01
+```
+
+Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
+
+1. Send `POST /v1/auth/login` with `{"username":"student-01","password":"..."}`. The response holds a `token` and `expires_in`, in seconds.
+2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
+3. Send `POST /v1/auth/logout` with the login token.
+
+A login lasts 12 hours and does not extend with use. Logout ends that login and its sessions. A password reset, `disable`, `enable` or `delete` ends every login of the account. Its sessions fail on their next request and give up their places in the session pool within 30 seconds. One account can hold eight open sessions; a further one returns `busy` until the user closes one. Saved workspaces do not belong to an account: they stay reachable by their key, and calendar URLs never need a login. The [school notice](#show-school-notices) routes stay public too.
+
+After ten failed attempts for one username, the service rejects its logins until 15 minutes after the first of them, even with the right password. Anyone who knows a username can cause this pause.
+
+Each client address can send 100 logins in 15 minutes, right or wrong, before it gets the same `too_many_attempts` answer. This keeps one client from occupying every password check with random usernames. IPv6 addresses count per /64 network, and people behind one router share an address. A login waits up to three seconds for a free check and then returns `busy`. Restarting the service clears both counts.
+
+Behind a proxy, set `FORWARDED_ALLOW_IPS` to the [exact address of the proxy](#prepare-a-public-deployment). Otherwise all visitors share the limit of the proxy's address, and one of them can block every login. Do not use `*`, because clients could then forge their address. These limits do not stop an attacker with many addresses, so a public deployment also needs request limits at its proxy.
+
+Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted scrypt password hashes and SHA-256 hashes of login tokens. The scrypt parameters N=2^14, r=8 and p=5 follow the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Each check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row.
 
 ## Follow changes to an event
 
@@ -132,7 +171,9 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 
 | HTTP | `code` | Client action |
 |---|---|---|
-| 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
+| 401 | `session_required` | Start a new session. The previous one closed, expired, lost its login or was lost in a restart. |
+| 401 | `login_required` | Log in again, then start a new session. The login is missing, expired or ended. |
+| 401 | `invalid_credentials` | Ask for the username and password again. A disabled account gives the same answer. |
 | 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A saved workspace or calendar may have expired or been deleted. |
 | 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
 | 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Split notices with ambiguous actions or deadlines. |
@@ -141,11 +182,12 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
 | 429 | `rate_limited` | Wait for the `Retry-After` seconds before starting a session. This network holds or starts too many. |
+| 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. The username or the client address made too many attempts. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor or session pool is full. |
-| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, or the extractor, session pool or login check is full. |
+| 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
 
@@ -183,16 +225,18 @@ docker compose up --build
 
 The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user and contains only the installed package. Its base images are pinned by digest. Compose binds localhost port 8000, keeps the filesystem read-only and limits memory, processes and log size. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
 
-The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace.
+The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces and accounts in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace.
 
 ## Prepare a public deployment
 
-The service has no accounts, so anyone who can reach it can create a session. Before deploying it, the team chooses a host, approves what the site may collect and settles [user authentication](project-plan-2026-10-20.md#scope-update-2026-12-22). [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices):
+Login is off by default, so anyone who can reach the service can create a session. Before deploying it, the team chooses a host, approves what the site may collect and decides whether to [require a login](#manage-accounts-and-login). The dashboard cannot open a session while login is required. [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices):
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `PORT` | `8000` | Port inside the container. Compose does not pass it. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated addresses or networks of the proxies in front of the service |
+| `SMARTNOTICE_REQUIRE_LOGIN` | `0` | `1` requires a login for every new session |
+| `SMARTNOTICE_ACCOUNTS` | `/data/accounts.sqlite3` | File for accounts and login hashes |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
 | `SMARTNOTICE_CLIENT_STARTS` | `600` | Sessions that one client address can start in an hour, from 1 to 10000 |
 | `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File for saved workspaces. The user of the container needs write access to its directory. |
