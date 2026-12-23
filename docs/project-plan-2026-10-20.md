@@ -22,6 +22,6 @@ Add team identity, repository/submission links, ownership, and course calendar d
 
 ## Scope update, 2026-12-22
 
-The [tracker guide](tracker.md#manage-accounts-and-login) describes the service's login rules. Authentication alone does not change the [proposal's storage rule](assignment.md#apply-the-proposal). Keeping notices, timelines or profiles after a session requires a [team decision](system-design-2026-12-22.md#settle-the-team-decisions).
+The [tracker guide](tracker.md#manage-accounts-and-login) describes the service's login rules. Authentication alone does not change the [proposal's storage rule](assignment.md#apply-the-proposal). On 2026-12-23 the team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to keep notices, timelines and profiles after a session for users who accept the storage notice.
 
 The [application design](system-design-2026-12-22.md#build-in-steps) separates the course deployment from later work on the notice queue, school subscriptions and mail agent.

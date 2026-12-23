@@ -2,7 +2,7 @@
 
 A student should find every academic task that applies to them in one timeline, whether the notice came from a school website or their own mail. The tracker already extracts tasks and follows changes, but its data belongs to temporary sessions and its sources do not reach a common timeline. This design tells the team how accounts, notice sources, extraction, timelines and the mail agent fit together.
 
-This is a dated plan. The sections below describe the target unless they say otherwise, and the [tracker guide](tracker.md) describes what the code does. Merging approves the design subject to the [team decisions](#settle-the-team-decisions) below.
+This is a dated plan. The sections below describe the target unless they say otherwise, and the [tracker guide](tracker.md) describes what the code does. The team agreed to this design on 2026-12-23. The [team decisions](#settle-the-team-decisions) below list the choices and the checks that remain.
 
 ## Set the goals
 
@@ -302,11 +302,11 @@ The accounts branch has not been merged, so its schema can change without a migr
 
 ## Build in steps
 
-The proposed course target is steps 1 and 2 plus the public deployment, subject to the [storage decision](#settle-the-team-decisions). If the team keeps the session-only rule, deploy the temporary workflow with saving disabled and defer account storage. Steps 3 to 7 are extensions.
+The course target is steps 1 and 2 plus the public deployment, following the [storage decision](#settle-the-team-decisions). Steps 3 to 7 are extensions.
 
 Before step 3, submissions run within the request. Apply the [demo limits](#limit-the-public-demo) and [extraction timeout](#process-notices-in-the-queue) from the first public deployment. Step 3 adds the queue, scheduled retries and the 202 response.
 
-In either case, [#10](https://github.com/NgTHung/smartnotice/issues/10) requires the selected models behind FastAPI for text, `.eml` and supported URLs. Verify highlights, confidence, editing, confirmation, `UNCLEAR` and calendar export at the public URL for [#11](https://github.com/NgTHung/smartnotice/issues/11). The synthetic demo alone cannot establish that the models work there.
+[#10](https://github.com/NgTHung/smartnotice/issues/10) requires the selected models behind FastAPI for text, `.eml` and supported URLs. Verify highlights, confidence, editing, confirmation, `UNCLEAR` and calendar export at the public URL for [#11](https://github.com/NgTHung/smartnotice/issues/11). The synthetic demo alone cannot establish that the models work there.
 
 Each step leaves the application usable and updates the tracker guide.
 
@@ -328,15 +328,15 @@ Automated tests use synthetic notices, mocked HTTP and a fake mail server. A tes
 
 ## Settle the team decisions
 
-Before merging, record the team's choices on storage, login and retention in the pull request and update this design to match. The proposals below remain open. Record the host choice and deployment checks in [#11](https://github.com/NgTHung/smartnotice/issues/11).
+On 2026-12-23 the team agreed to follow the solutions proposed in this design. The project owner will host the service on their own server. That server and each school's mail policy still need the checks below. Record the deployment checks in [#11](https://github.com/NgTHung/smartnotice/issues/11).
 
-| Decision | Proposal | Blocks |
+| Question | Agreed solution | Remaining work |
 |---|---|---|
-| May the service store notices, timelines and profiles after a session? The [course proposal](assignment.md#apply-the-proposal) and [issue #10](https://github.com/NgTHung/smartnotice/issues/10) exclude it. | Allow it after the user accepts the storage notice. Keep the demo temporary. Update issue #10 after the decision. | Merge and step 1 |
-| Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Require an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both workers active before enabling the queue. | Step 1 |
-| Does the public deployment need a login? | Require it for stored data and keep the demo open. | Merge and step 2 |
-| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | Merge and step 2 |
-| May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | Step 4 |
-| Will each school allow Google app passwords or delegated `Mail.Read`? | Check each school's policy. Offer the `.eml` folder in the meantime. | Steps 6 and 7 |
+| May the service store notices, timelines and profiles after a session? The [course proposal](assignment.md#apply-the-proposal) and [issue #10](https://github.com/NgTHung/smartnotice/issues/10) exclude it. | Allow it after the user accepts the storage notice. Keep the demo temporary. | The mail watcher's owner updates issue #10 to match |
+| Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Self-host it on the project owner's server. Require an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both workers active before enabling the queue. | Check the server against these requirements before step 1 |
+| Does the public deployment need a login? | Require it for stored data and keep the demo open. | None |
+| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | None |
+| May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | None |
+| Will each school allow Google app passwords or delegated `Mail.Read`? | Check each school's policy. Offer the `.eml` folder in the meantime. | The mail watcher's owner settles this before steps 6 and 7 |
 
 The team assigns the new components. The [integration table](tracker.md#divide-integration-work) lists the owners of the existing ones.

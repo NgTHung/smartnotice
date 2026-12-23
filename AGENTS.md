@@ -6,7 +6,7 @@ SmartNotice prepares Vietnamese academic notices for extracting tasks, dates, an
 
 Read [README.md](README.md) for setup and layout, [docs/assignment.md](docs/assignment.md) for course deliverables, and [docs/interface.md](docs/interface.md) before changing a persisted format or public function. The original proposal and course brief are under `docs/reference/`.
 
-The [dated implementation plan](docs/project-plan-2026-10-20.md) separates the data foundation from training and application work. The [application design](docs/system-design-2026-12-22.md) plans accounts, the notice queue, school subscriptions and the mail agent, and lists decisions that block parts of it. The [tracker guide](docs/tracker.md) describes the application as implemented. Check the code before claiming a proposed model, API, interface, or deployment exists. Follow the user's requested scope; do not add an application stack to a data-preparation task.
+The [dated implementation plan](docs/project-plan-2026-10-20.md) separates the data foundation from training and application work. The [application design](docs/system-design-2026-12-22.md) plans accounts, the notice queue, school subscriptions and the mail agent, and records the team decisions and remaining checks. The [tracker guide](docs/tracker.md) describes the application as implemented. Check the code before claiming a proposed model, API, interface, or deployment exists. Follow the user's requested scope; do not add an application stack to a data-preparation task.
 
 ## Priorities
 
