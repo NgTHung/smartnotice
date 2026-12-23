@@ -37,10 +37,15 @@ Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 
 class SessionRequest(Record):
-    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace."""
+    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.
+
+    Set replaces to the token of an open session to close it when the new one opens.
+    That session then does not count toward the session limits.
+    """
 
     demo: bool = False
     key: str | None = Field(default=None, min_length=16, max_length=64)
+    replaces: str | None = Field(default=None, min_length=1, max_length=64, repr=False)
 
 
 class Session(Record):

@@ -176,9 +176,17 @@ def create_app(
         if state:
             state.closed = True
 
-    def held(client: str) -> int:
-        # Callers hold guard.
-        return sum(state.client == client for state in sessions.values())
+    def make_room(client: str, replaced: str | None) -> int:
+        """Return the client's open sessions, or raise if no further one fits.
+
+        The replaced session does not count. Callers hold guard.
+        """
+        others = [state for token, state in sessions.items() if token != replaced]
+        opened = sum(state.client == client for state in others)
+        limit.check(client, opened)
+        if len(others) >= MAX_SESSIONS:
+            raise Busy("Session capacity reached")
+        return opened
 
     def expire():
         with guard:
@@ -375,29 +383,37 @@ def create_app(
 
     @app.post("/v1/sessions", status_code=201, tags=["session"])
     def start(options: SessionRequest, request: Request) -> Session:
-        """Create an empty or demo session, or reopen a saved workspace by its key."""
+        """Create an empty or demo session, or reopen a saved workspace by its key.
+
+        `replaces` names a session to close once the new one is open. A failed start
+        keeps it.
+        """
         expire()
         if options.key and options.demo:
             raise InvalidInput("Choose a demo or a saved workspace")
         client = client_key(request.client.host if request.client else None)
         with guard:
-            limit.admit(client, held(client))
-        if options.key:
-            space = reopen(options.key)
-        else:
-            space = _Workspace(Timeline(predict))
+            limit.admit(client, make_room(client, options.replaces))
+        token = secrets.token_urlsafe(32)
+        try:
+            space = reopen(options.key) if options.key else _Workspace(Timeline(predict))
             if options.demo:
                 for source, feed in FEEDS.items():
                     space.tracker.replay(feed[0])
                     space.tracker.pending.extend([source] * (len(feed) - 1))
-        token = secrets.token_urlsafe(32)
-        with guard:
-            limit.check(client, held(client))
-            if len(sessions) >= MAX_SESSIONS:
-                raise Busy("Session capacity reached")
-            if space.key_hash:
-                space = saved.setdefault(space.key_hash, space)
-            sessions[token] = _SessionState(space, client)
+            with guard:
+                make_room(client, options.replaces)
+                if space.key_hash:
+                    space = saved.setdefault(space.key_hash, space)
+                sessions[token] = _SessionState(space, client)
+                if options.replaces:
+                    discard(options.replaces)
+        except NotFound:
+            raise  # Guessed keys count as starts.
+        except Exception:
+            with guard:
+                limit.refund(client)
+            raise
         return Session(token=token, idle_seconds=IDLE_SECONDS)
 
     @app.delete("/v1/session", status_code=204, tags=["session"])

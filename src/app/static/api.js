@@ -2,31 +2,37 @@
 let token;
 const KEY = 'smartnotice.workspace';
 
+// Uvicorn and proxies can answer without JSON, for example at their connection limit.
+async function failure(response) {
+  const {detail} = await response.json().catch(() => ({}));
+  const fallback = response.status === 503 ? 'The service is busy. Retry shortly.' : 'Request failed';
+  return Object.assign(new Error(detail || fallback), {status: response.status});
+}
+
 export async function request(path, method = 'GET', body) {
   const headers = {};
   if (token) headers.Authorization = 'Bearer ' + token;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
   if (response.status === 204) return;
-  const result = await response.json();
   if (!response.ok) {
     if (response.status === 401) token = null;
-    throw Object.assign(new Error(result.detail || 'Request failed'), {status: response.status});
+    throw await failure(response);
   }
-  return result;
+  return response.json();
 }
 
 export async function download(path) {
   const response = await fetch('/v1/' + path, {headers: {Authorization: 'Bearer ' + token}});
-  if (!response.ok) throw new Error((await response.json()).detail || 'Request failed');
+  if (!response.ok) throw await failure(response);
   return response.blob();
 }
 
 export async function startSession(demo, key) {
-  // Keep the current session until the new one works: a mistyped key must not lose it.
-  const old = token;
-  token = (await request('sessions', 'POST', key ? {key} : {demo})).token;
-  if (old) fetch('/v1/session', {method: 'DELETE', headers: {Authorization: 'Bearer ' + old}}).catch(() => {});
+  // The server closes the current session only when the new one works: a mistyped key must not lose it.
+  const options = key ? {key} : {demo};
+  if (token) options.replaces = token;
+  token = (await request('sessions', 'POST', options)).token;
   return request('timeline');
 }
 

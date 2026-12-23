@@ -34,7 +34,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 
 ## Use the API without the dashboard
 
-Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. Keep tokens out of logs, query strings and commits.
+Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. To swap an open session for a new one, send its token as `replaces` in `POST /v1/sessions`. The service closes it when the new session opens, and it does not count toward the session limits. Keep tokens out of logs, query strings and commits.
 
 The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. Any client that can reach the service can create a session without signing in, within the [limits per address](#prepare-a-public-deployment).
 
@@ -144,7 +144,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor or session pool is full. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor or session pool is full. |
 | 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
@@ -194,14 +194,15 @@ The service has no accounts, so anyone who can reach it can create a session. Be
 | `PORT` | `8000` | Port inside the container. Compose does not pass it. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated addresses or networks of the proxies in front of the service |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
+| `SMARTNOTICE_CLIENT_STARTS` | `600` | Sessions that one client address can start in an hour, from 1 to 10000 |
 | `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File for saved workspaces. The user of the container needs write access to its directory. |
 
-Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.0/8`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*`, because the service would accept any address that a client writes into `X-Forwarded-For`.
+Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.
 
-Each client address can also start 120 sessions an hour. A refused start returns `rate_limited`. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all sessions or quickly filling the store of 1,000 saved workspaces. They do not stop an attacker with many addresses.
+Every page load starts a session, so 600 starts an hour allow 30 people behind one router 20 loads each. A refused start returns `rate_limited`. Unknown workspace keys count as starts. Starts that fail because the service is full or cannot read its storage do not. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all sessions. They also slow down filling the store of 1,000 saved workspaces, which takes one address almost two hours at the default rate. They do not stop an attacker with many addresses.
 
-Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
+Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. Idle connections count too, so one client could block every request, including the health check. The proxy must limit the connections per address and close idle ones. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
 
-Every response forbids caching, content type guessing and referrers. The content security policy lets pages load files from the service only and blocks embedding in other sites. The Swagger and ReDoc pages have no such policy, because they load scripts from a CDN.
+Every response forbids caching, content type guessing and referrers. The content security policy lets pages load files from the service only and blocks embedding in other sites. The Swagger and ReDoc pages have no such policy, because they load scripts from a CDN. They share an origin with the dashboard, so a compromised script could read the workspace key saved in the browser. Before a public deployment, serve these scripts from the service or disable both pages.
 
 Some hosts have no persistent disk. Saved workspaces and their calendar links then disappear with the container. Automatic redaction leaves human privacy review outstanding.

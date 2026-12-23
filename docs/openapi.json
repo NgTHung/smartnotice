@@ -674,7 +674,7 @@
       },
       "SessionRequest": {
         "additionalProperties": false,
-        "description": "Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.",
+        "description": "Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.\n\nSet replaces to the token of an open session to close it when the new one opens.\nThat session then does not count toward the session limits.",
         "properties": {
           "demo": {
             "default": false,
@@ -693,6 +693,19 @@
               }
             ],
             "title": "Key"
+          },
+          "replaces": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Replaces"
           }
         },
         "title": "SessionRequest",
@@ -3302,7 +3315,7 @@
     },
     "/v1/sessions": {
       "post": {
-        "description": "Create an empty or demo session, or reopen a saved workspace by its key.",
+        "description": "Create an empty or demo session, or reopen a saved workspace by its key.\n\n`replaces` names a session to close once the new one is open. A failed start\nkeeps it.",
         "operationId": "start_v1_sessions_post",
         "requestBody": {
           "content": {

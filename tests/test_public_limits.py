@@ -1,6 +1,7 @@
 """Check the limits and headers that protect a publicly reachable service."""
 
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -9,10 +10,12 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
+from smartnotice.app import api as service
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit, client_key
 from smartnotice.app.decisions import demo_decision
 from smartnotice.app.errors import RateLimited
+from smartnotice.app.store import Store
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 PROXY = "10.0.0.5"
@@ -23,7 +26,11 @@ def start(client, forwarded=None, **options):
     return client.post("/v1/sessions", json=options, headers=headers)
 
 
-def proxied(limit, trusted="10.0.0.0/8"):
+def bearer(response):
+    return {"Authorization": "Bearer " + response.json()["token"]}
+
+
+def proxied(limit, trusted=PROXY):
     app = ProxyHeadersMiddleware(create_app(clients=limit), trusted)
     return TestClient(app, client=(PROXY, 5000))
 
@@ -38,8 +45,7 @@ def test_one_address_cannot_take_the_sessions_of_another():
     assert "203.0.113.7" not in refused.text
     assert start(client, "198.51.100.9").status_code == 201
 
-    bearer = {"Authorization": "Bearer " + tokens[0].json()["token"]}
-    assert client.delete("/v1/session", headers=bearer).status_code == 204
+    assert client.delete("/v1/session", headers=bearer(tokens[0])).status_code == 204
     assert start(client, "203.0.113.7").status_code == 201
 
 
@@ -88,6 +94,81 @@ def test_session_starts_are_limited_even_when_each_session_is_closed():
         token = start(client).json()["token"]
         client.delete("/v1/session", headers={"Authorization": "Bearer " + token})
     assert start(client).json()["code"] == "rate_limited"
+
+
+def test_a_full_service_does_not_use_up_the_starts_of_a_client(monkeypatch):
+    monkeypatch.setattr(service, "MAX_SESSIONS", 1)
+    client = proxied(ClientLimit(starts=1))
+    first = start(client, "203.0.113.7")
+    codes = {start(client, "198.51.100.9").json()["code"] for _ in range(3)}
+    assert codes == {"busy"}
+    client.delete("/v1/session", headers=bearer(first))
+    assert start(client, "198.51.100.9").status_code == 201
+    assert start(client, "198.51.100.9").status_code == 503
+
+
+def test_a_start_that_loses_the_last_slot_is_not_counted(monkeypatch):
+    monkeypatch.setattr(service, "MAX_SESSIONS", 1)
+    together = Barrier(2, timeout=10)
+    waited = set()
+
+    def predict(row):
+        thread = threading.get_ident()
+        if thread not in waited:
+            waited.add(thread)
+            together.wait()
+        return demo_decision(row)
+
+    limit = ClientLimit()
+    client = TestClient(create_app(predict=predict, clients=limit))
+    with ThreadPoolExecutor(2) as pool:
+        codes = [r.status_code for r in pool.map(lambda _: start(client, demo=True), range(2))]
+    assert sorted(codes) == [201, 503]
+    assert [len(recent) for recent in limit.recent.values()] == [1]
+
+
+def test_a_storage_failure_does_not_count_as_a_start(tmp_path, monkeypatch):
+    store = Store(tmp_path / "w.sqlite3")
+
+    def fail(key_hash):
+        raise sqlite3.OperationalError("locked")
+
+    monkeypatch.setattr(store, "load", fail)
+    client = TestClient(create_app(store=store, clients=ClientLimit(starts=1)))
+    codes = [start(client, key="x" * 32).json()["code"] for _ in range(3)]
+    assert codes == ["storage_unavailable"] * 3
+    assert start(client).status_code == 201
+
+
+def test_a_start_can_replace_a_session_at_every_limit(monkeypatch):
+    monkeypatch.setattr(service, "MAX_SESSIONS", 1)
+    client = TestClient(create_app(clients=ClientLimit(sessions=1, starts=2)))
+    old = start(client)
+    assert start(client).status_code == 429
+    new = start(client, replaces=old.json()["token"], demo=True)
+    assert new.status_code == 201
+    assert client.get("/v1/timeline", headers=bearer(old)).status_code == 401
+    assert client.get("/v1/timeline", headers=bearer(new)).status_code == 200
+    # A replacement still counts as a start, or one client could fill the store.
+    again = start(client, replaces=new.json()["token"])
+    assert again.json()["code"] == "rate_limited"
+    assert client.get("/v1/timeline", headers=bearer(new)).status_code == 200
+
+
+def test_a_failed_replacement_keeps_the_old_session():
+    client = TestClient(create_app(clients=ClientLimit(sessions=1)))
+    old = start(client)
+    assert start(client, replaces=old.json()["token"], key="x" * 32).status_code == 404
+    assert client.get("/v1/timeline", headers=bearer(old)).status_code == 200
+
+
+def test_replacing_a_foreign_or_unknown_session_frees_no_place():
+    client = proxied(ClientLimit(sessions=1))
+    other = start(client, "198.51.100.9")
+    start(client, "203.0.113.7")
+    for token in (other.json()["token"], "unknown"):
+        assert start(client, "203.0.113.7", replaces=token).status_code == 429
+    assert client.get("/v1/timeline", headers=bearer(other)).status_code == 200
 
 
 def test_guessing_workspace_keys_counts_as_starting_sessions():
@@ -151,6 +232,17 @@ def test_a_private_address_hints_at_an_untrusted_proxy(caplog):
     assert PROXY not in caplog.text and "198.51.100.9" not in caplog.text
 
 
+def test_the_proxy_hint_is_logged_at_most_once_an_hour(caplog):
+    now = [0.0]
+    limit = ClientLimit(sessions=1, clock=lambda: now[0])
+    for seconds, records in ((0, 1), (3599, 1), (3600, 2)):
+        now[0] = seconds
+        for client in ("10.0.0.5", "10.0.0.6"):
+            with pytest.raises(RateLimited):
+                limit.check(client, 1)
+        assert len(caplog.records) == records
+
+
 def test_a_public_address_gives_no_proxy_hint(caplog):
     # Python treats the documentation ranges as private, so this is a real public address.
     client = proxied(ClientLimit(sessions=1))
@@ -158,17 +250,24 @@ def test_a_public_address_gives_no_proxy_hint(caplog):
     assert not caplog.records
 
 
-def test_the_limit_comes_from_the_environment(monkeypatch):
-    monkeypatch.delenv("SMARTNOTICE_CLIENT_SESSIONS", raising=False)
-    assert ClientLimit.from_env().sessions == 32
-    monkeypatch.setenv("SMARTNOTICE_CLIENT_SESSIONS", "")
-    assert ClientLimit.from_env().sessions == 32
-    for value in ("1", " 64 "):
-        monkeypatch.setenv("SMARTNOTICE_CLIENT_SESSIONS", value)
-        assert ClientLimit.from_env().sessions == int(value)
-    for value in ("0", "65", "-1", "many", "1.5"):
-        monkeypatch.setenv("SMARTNOTICE_CLIENT_SESSIONS", value)
-        with pytest.raises(ValueError, match="SMARTNOTICE_CLIENT_SESSIONS") as error:
+@pytest.mark.parametrize(
+    ("name", "field", "default", "highest"),
+    [
+        ("SMARTNOTICE_CLIENT_SESSIONS", "sessions", 32, 64),
+        ("SMARTNOTICE_CLIENT_STARTS", "starts", 600, 10000),
+    ],
+)
+def test_the_limits_come_from_the_environment(monkeypatch, name, field, default, highest):
+    monkeypatch.delenv(name, raising=False)
+    assert getattr(ClientLimit.from_env(), field) == default
+    monkeypatch.setenv(name, "")
+    assert getattr(ClientLimit.from_env(), field) == default
+    for value in ("1", f" {highest} "):
+        monkeypatch.setenv(name, value)
+        assert getattr(ClientLimit.from_env(), field) == int(value)
+    for value in ("0", str(highest + 1), "-1", "many", "1.5"):
+        monkeypatch.setenv(name, value)
+        with pytest.raises(ValueError, match=name) as error:
             ClientLimit.from_env()
         assert value not in str(error.value).split()
 

@@ -53,16 +53,25 @@ def mail_snapshots(directory: Path, consent_ref: str) -> Iterator[MailInput]:
         )
 
 
+def _is_busy(response: httpx.Response) -> bool:
+    if response.status_code != 503:
+        return False
+    try:
+        return response.json().get("code") == "busy"
+    except ValueError:
+        return True  # Uvicorn and proxies refuse excess connections without a JSON body.
+
+
 def submit(client: httpx.Client, item: NoticeInput, *, attempts: int = 60) -> None:
     """Send one snapshot, waiting and resending it while the service is busy.
 
+    A 503 without a JSON body also counts as busy.
     Wait for Retry-After seconds, five by default and at most one minute. Other
     failures, and a service busy on every attempt, raise HTTPStatusError.
     """
     for attempt in range(1, attempts + 1):
         response = client.post("/v1/notices", json=item.model_dump(mode="json"))
-        busy = response.status_code == 503 and response.json().get("code") == "busy"
-        if not busy or attempt == attempts:
+        if not _is_busy(response) or attempt == attempts:
             break
         delay = response.headers.get("retry-after", "")
         time.sleep(min(int(delay), 60) if delay.isdecimal() else 5)
