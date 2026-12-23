@@ -2,6 +2,8 @@
 
 The collection manifest preserves how each notice entered the corpus so the team can explain its sources and reproduce preprocessing. Keep source bytes unchanged and document consent before importing participant email.
 
+This protocol covers the research corpus. Notices that a student submits to the application are not corpus data. The [application design](system-design-2026-12-22.md#review-the-remaining-risks) keeps them separate, and accepting its storage notice does not count as consent for collection, annotation or training.
+
 ## Select sources
 
 Use public faculty and academic-office notice pages with Vietnamese academic content. Record the actual page URL, institution, notice-body CSS selector, verified publication date, and any template/update group. Use only voluntarily supplied .eml files and keep consent records outside the repository. The corpus targets belong in the [course requirements](assignment.md).

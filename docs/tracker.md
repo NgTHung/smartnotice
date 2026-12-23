@@ -2,6 +2,8 @@
 
 The tracker shows how a new notice changes a student's tasks. It keeps one timeline entry per event and follows reschedules, postponements and cancellations as the school revises a notice. The default app uses invented Vietnamese notices, a structured text parser and deterministic rules. You can test the integration without training models, accessing a mailbox or sharing research data.
 
+This guide describes the code in this repository. The [application design](system-design-2026-12-22.md) plans account-owned timelines, a notice queue, school subscriptions and a mail agent. It replaces sessions, workspace keys and the watcher CLI in steps, and each step updates this guide.
+
 ## Demonstrate a revision
 
 Start the app using the [root instructions](../README.md#run-the-student-tracker). Each tab opens a new synthetic session.
@@ -30,7 +32,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
 
 ## Use the API without the dashboard
 
@@ -151,7 +153,7 @@ Compose passes both variables to the container. An unknown source or an invalid 
 
 All sessions share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
 
-The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team must decide on that step before the service creates tasks from them.
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
 
 ## Subscribe to a calendar
 
@@ -229,7 +231,7 @@ The process holds at most 64 bearer sessions in memory. The browser requests del
 
 ## Prepare a public deployment
 
-Login is off by default, so anyone who can reach the service can create a session. Before deploying it, the team chooses a host, approves what the site may collect and decides whether to [require a login](#manage-accounts-and-login). The dashboard cannot open a session while login is required. [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices):
+Login is off by default, so anyone who can reach the service can create a session. The [team decisions](system-design-2026-12-22.md#settle-the-team-decisions) cover the host, stored data and when to [require a login](#manage-accounts-and-login). The dashboard cannot open a session while login is required. [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices):
 
 | Variable | Default | Meaning |
 |---|---|---|

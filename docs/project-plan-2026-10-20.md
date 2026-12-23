@@ -16,20 +16,12 @@ No trained model, model-quality measurement, or human agreement result is suppli
 
 ## Application and submission
 
-Add the FastAPI service and web UI around the selected models. Preserve evidence highlighting, editable predictions, confidence handling, and session-only input/profile processing. Implement calendar export, deploy to a public cloud, verify the public interaction, and prepare the source ZIP, weights, slides, and PDF report.
+The application needs selected models behind FastAPI, highlighted evidence, editable predictions, confidence handling, calendar export and a public cloud deployment. Verify the public interaction and prepare the source ZIP, weights, slides, and PDF report.
 
 Add team identity, repository/submission links, ownership, and course calendar dates when supplied. The source documents state course weeks rather than calendar deadlines.
 
 ## Scope update, 2026-12-22
 
-The backend will also handle user authentication. This extends the application milestone and [issue #10](https://github.com/NgTHung/smartnotice/issues/10). The [service owner](tracker.md#divide-integration-work) implements it in FastAPI, and the dashboard and other clients use the resulting API.
+The [tracker guide](tracker.md#manage-accounts-and-login) describes the service's login rules. Authentication alone does not change the [proposal's storage rule](assignment.md#apply-the-proposal). On 2026-12-23 the team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to keep notices, timelines and profiles after a session for users who accept the storage notice.
 
-The team needs to settle these points before implementation:
-
-- Sign-in method, such as an external identity provider or accounts managed by the service.
-- Account data to store, its retention period, and how a user deletes it.
-- Link between an account and the tracker's temporary sessions, including which routes require sign-in and whether the synthetic demo stays open.
-
-The [proposal](assignment.md#apply-the-proposal) rules out storing user content or profiles after a session. Authentication alone does not change that rule. Storing notices, timelines or profiles under an account needs a separate team decision.
-
-The first implementation uses accounts managed by the service. Operators create them with a CLI, because the service has no channel for verifying a user's address or sending a reset link. The [tracker guide](tracker.md#manage-accounts-and-login) describes the stored data and the token rules. Login is off by default. The team still needs to decide whether the public deployment requires it, whether the demo stays open there, and how long an unused account is kept.
+The [application design](system-design-2026-12-22.md#build-in-steps) separates the course deployment from later work on the notice queue, school subscriptions and mail agent.
