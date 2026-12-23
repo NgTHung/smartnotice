@@ -18,11 +18,11 @@ The design fails even if every feature works when a student cannot tell why a ta
 
 ## Review the present limits
 
-These observations come from the code on `feat/backend-auth` on 2026-12-22.
+These observations come from the code on `main` on 2026-12-23, after [#36](https://github.com/NgTHung/smartnotice/pull/36) and [#39](https://github.com/NgTHung/smartnotice/pull/39).
 
 | Observation | Effect |
 |---|---|
-| [`Accounts.active`](../src/app/accounts.py) returns only whether a login is valid. | The API does not know who sends a request, so data cannot belong to an account. |
+| [`Accounts.owner`](../src/app/accounts.py) returns the username behind a login, but the API uses it only to limit open sessions. | No timeline, profile or calendar belongs to an account. |
 | A client handles a login token, a session token and a workspace key. | Anyone with the workspace key opens the workspace, and an unsaved workspace ends after 30 idle minutes. |
 | [`WebFeed`](../src/app/web_feed.py) keeps notices in memory, and the service lists their titles without creating tasks. | School notices never reach a timeline. |
 | [`tools/watch.py`](../tools/watch.py) has a second web poller and sends mail to one session. | Two components read web pages with different rules. |
@@ -85,16 +85,16 @@ Operators create accounts and reset passwords with the CLI. Before a reset, the 
 
 ### Limit the public demo
 
-A demo token opens a temporary workspace in memory. Expiry discards its data and cancels pending work. The demo shares the extractor with signed-in users, so limits apply across all tokens from the same client address. Use the session limits proposed in [#39](https://github.com/NgTHung/smartnotice/pull/39) when `POST /v1/demo` replaces session creation.
+A demo token opens a temporary workspace in memory. Expiry discards its data and cancels pending work. The demo shares the extractor with signed-in users, so limits apply across all tokens from the same client address. `POST /v1/demo` keeps the session limits from [#39](https://github.com/NgTHung/smartnotice/pull/39) when it replaces session creation.
 
 | Resource | Per client address | Across the service |
 |---|---|---|
 | Open demo workspaces | 32 by default, set by `SMARTNOTICE_CLIENT_SESSIONS` | 64 |
-| New demo workspaces | 120 per rolling hour | Subject to the open workspace limit |
-| Demo submissions including manual retries | 20 per rolling hour | At most one running extraction |
-| Unfinished demo notices, including delayed retries | 4 | 16 |
+| New demo workspaces | 600 per rolling hour by default, set by `SMARTNOTICE_CLIENT_STARTS` | Subject to the open workspace limit |
+| Demo submissions including manual retries | 120 per rolling hour by default, set by `SMARTNOTICE_DEMO_SUBMISSIONS` | At most one running extraction |
+| Unfinished demo notices, including delayed retries | 8 by default, set by `SMARTNOTICE_DEMO_PENDING` | 16 |
 
-Count IPv6 addresses by /64 and trust forwarded addresses only from the configured proxy. Check limits before accepting work. Return HTTP 429 with `Retry-After` on refusal. Opening a new workspace does not reset the hourly counts. The notice limits are proposed starting values. Check them with the selected model on the deployment host.
+Count IPv6 addresses by /64 and trust forwarded addresses only from the configured proxy. Check limits before accepting work. Return HTTP 429 with `Retry-After` on refusal. Opening a new workspace does not reset the hourly counts. People behind one router share an address. The submission default allows a class of 30 four notices each per hour. Step 2 adds the two `SMARTNOTICE_DEMO_` settings, so the operator can raise the limits before a demonstration. Their defaults are starting values. Check them with the selected model on the deployment host.
 
 ## Store application data
 
@@ -118,7 +118,18 @@ One SQLite file replaces the separate account and workspace files. Foreign keys 
 
 The service encrypts workspace snapshots, private notice text and private annotations with AES-256-GCM from the `cryptography` package. The row ID is authenticated with the ciphertext, so content moved to another row fails to decrypt. A keyed hash of the prepared text detects duplicates without letting a database reader test guessed texts. The calendar token is stored as a hash for lookup and in encrypted form for display.
 
-`SMARTNOTICE_DATA_KEY_FILE` names the key file. The key stays outside the database and its backups. Each row names its key so the operator can rotate keys. The service refuses to start with accounts and no key. A lost key makes the private data unreadable, so the operator needs a separate backup of it.
+`SMARTNOTICE_DATA_KEY_FILE` names the key file. The key stays outside the database and its backups. Each row names its key so the operator can rotate keys. A lost key makes the private data unreadable, so the operator needs a separate backup of it.
+
+The key file also enables accounts:
+
+| Key file setting | Database | Behavior |
+|---|---|---|
+| Not set | No accounts | The service offers only the demo. Login returns `storage_unavailable`, and the CLI refuses to create an account. |
+| Not set | Contains accounts | The service refuses to start, so a missing setting cannot hide stored accounts. |
+| Set, but the file is missing or invalid | Any | The service refuses to start. |
+| Set and valid | Any | Accounts and the demo are available. |
+
+The local quick start needs no key file, because it runs the demo.
 
 This protects a stolen database or backup. It does not protect against the operator or an attacker who controls the running service, because extraction needs readable text. Usernames, times, states and school notices are not encrypted.
 
@@ -127,7 +138,7 @@ This protects a stolen database or backup. It does not protect against the opera
 | Data | Kept until |
 |---|---|
 | Raw `.eml` upload | The request ends; it is processed in memory only |
-| Private text in the queue | Processing succeeds, or 30 days after a failure |
+| Private text in the queue | The result reaches the timeline, or 30 days after a failed extraction |
 | Private queue record without text | 90 days, to detect repeated uploads and show recent results |
 | Task and its history | 90 days after its last date, or after its last change when it has no date |
 | School notice text | 90 days after it leaves the listing |
@@ -137,7 +148,7 @@ A task keeps the full prepared text of its current notice as evidence, so that t
 
 In the 30 days before workspace deletion, the agent's regular connection check and `status` show the deletion date and ask the student to log in. The subscribed calendar shows a single reminder with the same date, even when there are no tasks. Logging in moves the deadline and clears the warning. Calendar refreshes and agent checks never extend retention. Deleting the workspace also revokes the calendar link and agent tokens.
 
-A workspace holds up to 500 tasks. When it is full, deliveries wait in the state `workspace_full` and the dashboard asks the user to remove tasks. Change numbers come from a stored counter, so removing old history never reuses a number. A client whose last number precedes the retained history reloads the timeline.
+A workspace holds up to 500 tasks. When it is full, deliveries wait in the state `workspace_full` and the dashboard asks the user to remove tasks. A waiting private delivery keeps its text and annotation, because the task needs them as evidence. Change numbers come from a stored counter, so removing old history never reuses a number. A client whose last number precedes the retained history reloads the timeline.
 
 ## Process notices in the queue
 
@@ -179,7 +190,7 @@ A new subscription delivers the notices currently held for that source. Unsubscr
 
 Publication dates from these pages are unverified, so they do not become reference dates. A deadline without a year stays unresolved and the user can correct it. The task links to the original page.
 
-The dashboard accepts a URL only when it belongs to an enabled source, and reads it with that source's adapter. Fetching arbitrary addresses would let a user direct the server at internal machines and would bypass the reviewed selectors. For other pages, the user pastes the text.
+The dashboard accepts a URL only when it belongs to an enabled source, and reads it with that source's adapter. Fetching arbitrary addresses would let a user direct the server at internal machines and would bypass the reviewed selectors. For other pages, the user pastes the text. A submitted URL follows the same robots rules and request spacing as the poller, and its notice belongs to the workspace that submitted it.
 
 ## Read mail on the student's computer
 
@@ -254,7 +265,7 @@ Removing sessions breaks existing clients. The dashboard and the watcher are the
 | `GET /v1/me`, `DELETE /v1/me` | Return the account; delete it after the password is entered again |
 | `PUT /v1/workspace`, `DELETE /v1/workspace` | Accept the storage notice; delete all stored content and keep the account |
 | `POST /v1/demo` | Return a temporary token under the [demo limits](#limit-the-public-demo) |
-| `POST /v1/notices` | Accept a notice and return 202 with its ID and state |
+| `POST /v1/notices` | Accept text, an `.eml` file or the URL of a page from an enabled source; from step 3, return 202 with the notice ID and state |
 | `GET /v1/notices`, `POST /v1/notices/{id}/retry`, `DELETE /v1/notices/{id}` | List private notices, retry a failure or remove a record |
 | `GET /v1/sources`, `PUT` and `DELETE /v1/subscriptions/{source_id}` | List sources, which stays public, and change subscriptions |
 | `POST /v1/agents/pairing-codes`, `POST /v1/agents` | Create a pairing code; exchange it for an agent token |
@@ -264,7 +275,7 @@ Removing sessions breaks existing clients. The dashboard and the watcher are the
 | `GET /v1/sources/{source_id}/notices` | List public notice titles and links, as today |
 | Timeline, event, profile and calendar routes | Keep their behavior and use the account's workspace |
 
-`POST /v1/sessions`, `DELETE /v1/session`, the workspace key and `SMARTNOTICE_REQUIRE_LOGIN` are removed. Another account's object returns 404, which does not reveal that it exists.
+`POST /v1/sessions`, `DELETE /v1/session`, the workspace key and `SMARTNOTICE_REQUIRE_LOGIN` are removed. The watcher CLI changes to a [login token](#move-existing-data) in the same step. Another account's object returns 404, which does not reveal that it exists.
 
 The dashboard has these views:
 
@@ -288,7 +299,7 @@ The dashboard asks for new changes every 30 seconds while it is visible. A task 
 | Stolen agent token | Access limited to uploads and connection status, revocation on password reset | False notices can appear until revocation |
 | Missed identifiers | Two filter passes and a preview | Unusual names and personal circumstances can pass |
 | Malicious notice text | Escaped output and validated model results | A false notice can still state a false deadline |
-| Login guessing | Per-username limit and proxy limits | Someone who knows a username can pause its login |
+| Login guessing | Limits per username and client address, and proxy limits | Someone who knows a username can pause its login |
 
 Redacted text remains linked to an account and is not anonymous. Logs contain no notice text, usernames or tokens.
 
@@ -296,15 +307,15 @@ Application mail is separate from the research corpus. Accepting the storage not
 
 ## Move existing data
 
-The accounts branch has not been merged, so its schema can change without a migration if step 1 lands before a deployment. Saved workspaces can exist from earlier versions. After login, a user with an empty workspace can enter an old key once. The service moves the profile, tasks and calendar path to the account and deletes the old row. The import route and the old file are removed 90 days after the release, when every old workspace has expired.
+The account schema from #36 can change without a migration if step 1 lands before the first deployment. Saved workspaces can exist from earlier versions. After login, a user with an empty workspace can enter an old key once. The service moves the profile, tasks and calendar path to the account and deletes the old row. The import route and the old file are removed 90 days after the release, when every old workspace has expired.
 
-`tools/watch.py` is removed after the agent supports `.eml` folders. `WebFeed` replaces its web poller.
+Step 2 removes the session token and workspace key that `tools/watch.py` uses, so the same step changes its hidden prompt to a login token. It stops when the login ends after 12 hours, and the user starts it with a new token. It still sends only to a service on the same computer, because it uploads raw mail. School subscriptions replace its web poller in step 4. The agent replaces its mail folder in step 5, which then removes the script.
 
 ## Build in steps
 
-The course target is steps 1 and 2 plus the public deployment, following the [storage decision](#settle-the-team-decisions). Steps 3 to 7 are extensions.
+The course target is steps 1 and 2 plus the public deployment, following the [team decisions](#settle-the-team-decisions). Steps 3 to 7 are extensions. In the course submission, users paste text, upload an `.eml` file or enter a supported URL. The watcher CLI can poll a folder or page on the service machine. School notices create no tasks on their own, and automatic mail from other computers waits for the agent.
 
-Before step 3, submissions run within the request. Apply the [demo limits](#limit-the-public-demo) and [extraction timeout](#process-notices-in-the-queue) from the first public deployment. Step 3 adds the queue, scheduled retries and the 202 response.
+Before step 3, submissions run within the request. Step 2 moves extraction into the two supervised model processes, because the service cannot stop a call that runs in its own process. It also applies the [demo limits](#limit-the-public-demo) and the [extraction timeout](#process-notices-in-the-queue), so both are in place for the first public deployment. A timeout returns 503 with `extraction_timeout`, and the user can submit the notice again. A submission that finds no free process returns `busy`. Step 3 adds the queue, scheduled retries and the 202 response.
 
 [#10](https://github.com/NgTHung/smartnotice/issues/10) requires the selected models behind FastAPI for text, `.eml` and supported URLs. Verify highlights, confidence, editing, confirmation, `UNCLEAR` and calendar export at the public URL for [#11](https://github.com/NgTHung/smartnotice/issues/11). The synthetic demo alone cannot establish that the models work there.
 
@@ -312,15 +323,15 @@ Each step leaves the application usable and updates the tracker guide.
 
 | Step | Result | Done when |
 |---|---|---|
-| 1. Account storage | One encrypted database with account-owned workspaces | Tests show that one account cannot read or change another account's data, and that deletion removes every private row |
-| 2. Account API and dashboard | Login, storage notice, demo and import of old workspaces | A timeline survives a restart and opens on a second device. Opening new demo tokens cannot bypass address limits. |
-| 3. Notice queue | Submissions return at once and show their state | A hung model times out, another stream progresses and a restart preserves the retry budget. Demo traffic cannot occupy both workers. |
+| 1. Account storage | One encrypted database with account-owned workspaces | Tests show that one account cannot read or change another account's data, and that deletion removes every private row. The local quick start runs the demo without a key file. |
+| 2. Account API and dashboard | Login, storage notice, demo, URL input, supervised model processes, watcher login and import of old workspaces | A timeline survives a restart and opens on a second device. Opening new demo tokens cannot bypass address limits. A hung model times out and is replaced while the API and the other process continue. Demo traffic cannot occupy both processes. A URL from an enabled source creates a task, and any other URL is refused. The watcher CLI submits with a login token. |
+| 3. Notice queue | Submissions return at once and show their state | After a timeout, the notice waits for its retry while another stream progresses. A restart preserves the retry budget. Queued demo notices cannot occupy both workers. |
 | 4. School subscriptions | School notices create tasks for subscribers | Two profiles receive different assessments from one extraction. A change after restart advances revision 3 to 4. A new extractor recovers listed failures and empty results once without changing existing tasks. |
 | 5. Mail agent with `.eml` folder | Pairing, preview, redaction and upload | An inspected upload contains no header identity, raw bytes or attachment. The agent warns before expiry and cannot upload after a password reset. |
 | 6. Google connector | Mail from one label | A real Workspace account completes a login and an upload |
 | 7. Microsoft connector | Mail from one folder | A real school account obtains delegated access under its tenant policy and completes an upload |
 
-Merge [#36](https://github.com/NgTHung/smartnotice/pull/36) first, because step 1 builds on its accounts. Step 4 extends the source routes from [#35](https://github.com/NgTHung/smartnotice/pull/35). Steps 6 and 7 depend on the schools and must not delay the course deployment.
+Step 1 builds on the accounts from [#36](https://github.com/NgTHung/smartnotice/pull/36). Step 4 extends the source routes from [#35](https://github.com/NgTHung/smartnotice/pull/35). Steps 6 and 7 depend on the schools and must not delay the course deployment.
 
 Model selection and evaluation run in parallel through issues [#5](https://github.com/NgTHung/smartnotice/issues/5) to [#8](https://github.com/NgTHung/smartnotice/issues/8). Steps 4 to 7 can use synthetic notices for tests. Ordinary prose needs a packaged extractor. [School notices rejected before installation](#recover-notices-after-an-extractor-change) get another attempt while listed.
 
@@ -328,12 +339,13 @@ Automated tests use synthetic notices, mocked HTTP and a fake mail server. A tes
 
 ## Settle the team decisions
 
-On 2026-12-23 the team agreed to follow the solutions proposed in this design. The project owner will host the service on their own server. That server and each school's mail policy still need the checks below. Record the deployment checks in [#11](https://github.com/NgTHung/smartnotice/issues/11).
+On 2026-12-23 the team agreed to follow the solutions proposed in this design. The project owner plans to host the service on their own server. The [course brief](reference/ml-project-3.pdf) asks for deployment on a public cloud platform (Bước 7), so ask the instructor whether a public URL on this server meets it. The server and each school's mail policy also need the checks below. Record the deployment checks in [#11](https://github.com/NgTHung/smartnotice/issues/11).
 
 | Question | Agreed solution | Remaining work |
 |---|---|---|
 | May the service store notices, timelines and profiles after a session? The [course proposal](assignment.md#apply-the-proposal) and [issue #10](https://github.com/NgTHung/smartnotice/issues/10) exclude it. | Allow it after the user accepts the storage notice. Keep the demo temporary. | The mail watcher's owner updates issue #10 to match |
-| Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Self-host it on the project owner's server. Require an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both workers active before enabling the queue. | Check the server against these requirements before step 1 |
+| Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Self-host it on the project owner's server if the instructor accepts this. Otherwise choose a public cloud host. Either host needs an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both processes active before the public deployment. | Before step 1, ask the instructor and check HTTPS, the disk and key storage. Measure memory in step 2. |
+| May the course submission go without automatic school tasks and the mail agent? | Yes. Pasted text, `.eml` upload, supported URLs and the local watcher CLI cover the course target. | None |
 | Does the public deployment need a login? | Require it for stored data and keep the demo open. | None |
 | How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | None |
 | May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | None |
