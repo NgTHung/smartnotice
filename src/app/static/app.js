@@ -437,23 +437,26 @@ modal.onclose = () => {
 };
 
 async function boot() {
-  const key = savedKey();
-  if (!key) return reset(true);
-  let missing = false;
-  const opened = await run(() => startSession(false, key).catch(error => {
-    missing = error.status === 404;
+  if (busy) return;
+  let key = savedKey();
+  let failure = {message: ''};
+  const open = () => run(() => startSession(!key, key).catch(error => {
+    failure = error;
     throw error;
   }));
-  if (opened) return;
+  let opened = await open();
   // Forget the key only when the server no longer has the workspace, not on a temporary failure.
-  if (missing) {
-    rememberKey(null);
-    await reset(true);
-    notify('The saved workspace expired or was deleted. A new demo opened.');
-  } else {
-    $('#timeline').replaceChildren(
-      el('p', 'muted', 'Your saved timeline could not be opened. This browser still remembers its key.'),
-      button('Try again', boot, 'primary'));
+  if (!opened && key && failure.status === 404) {
+    rememberKey(key = null);
+    opened = await open();
+    if (opened) notify('The saved workspace expired or was deleted. A new demo opened.');
   }
+  for (const id of ['#profile', '#import', '#session']) $(id).disabled = !opened;
+  if (opened) return;
+  $('#timeline').replaceChildren(
+    el('p', 'muted', key ? 'Your saved timeline could not be opened. This browser still remembers its key.'
+      : 'No timeline could be opened.'),
+    el('p', 'muted', failure.message),
+    button('Try again', boot, 'primary'));
 }
 boot();

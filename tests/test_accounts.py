@@ -14,7 +14,7 @@ from smartnotice.app import accounts as module
 from smartnotice.app import api as service
 from smartnotice.app.accounts import LOGIN_SECONDS, Accounts, LoginThrottle, login_required_from_env
 from smartnotice.app.api import create_app
-from smartnotice.app.clients import client_key
+from smartnotice.app.clients import ClientLimit, client_key
 from smartnotice.app.store import Store
 from smartnotice.cli import main
 
@@ -339,6 +339,30 @@ def test_one_account_cannot_take_every_session(client, accounts, monkeypatch):
     _start(client, _bearer(_login(client, username="student-02")))
     assert client.delete("/v1/session", headers=session).status_code == 204
     _start(client, logins[1])
+
+
+def test_an_account_at_its_limit_can_replace_its_session(client, monkeypatch):
+    monkeypatch.setattr(service, "MAX_ACCOUNT_SESSIONS", 1)
+    login = _bearer(_login(client))
+    old = client.post("/v1/sessions", json={}, headers=login)
+    _refused(client.post("/v1/sessions", json={}, headers=login), 503, "busy")
+    body = {"replaces": old.json()["token"]}
+    new = client.post("/v1/sessions", json=body, headers=login)
+    assert client.get("/v1/timeline", headers=_bearer(new)).status_code == 200
+    _refused(client.get("/v1/timeline", headers=_bearer(old)), 401, "session_required")
+
+
+def test_refused_logins_and_full_accounts_do_not_use_up_session_starts(accounts, monkeypatch):
+    monkeypatch.setattr(service, "MAX_ACCOUNT_SESSIONS", 1)
+    limit = ClientLimit(starts=2)
+    with TestClient(create_app(accounts=accounts, require_login=True, clients=limit)) as api:
+        login = _bearer(_login(api))
+        session = _start(api, login)
+        for _ in range(3):
+            _refused(api.post("/v1/sessions", json={}), 401, "login_required")
+            _refused(api.post("/v1/sessions", json={}, headers=login), 503, "busy")
+        assert api.delete("/v1/session", headers=session).status_code == 204
+        _start(api, login)
 
 
 def test_open_sessions_without_login_have_no_account_limit(accounts, monkeypatch):
