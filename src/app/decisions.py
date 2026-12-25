@@ -1,4 +1,4 @@
-"""Score event/profile pairs and request only supported missing information."""
+"""Decide whether a task applies and ask when the decision stays open."""
 
 import math
 import re
@@ -7,8 +7,9 @@ from collections.abc import Callable, Sequence
 from smartnotice.labeling.applicability import match_profile
 from smartnotice.schemas import AudienceConstraint, Profile
 
-from .contracts import Decision, Evidence, Question, Student, Task
+from .contracts import Decision, Evidence, Student, Task
 from .errors import model_errors
+from .questions import choose_question
 
 Predictor = Callable[[dict], Decision]
 LABELS = ("APPLIES", "NOT_APPLIES", "UNCLEAR")
@@ -19,10 +20,12 @@ class LightGBMAdapter:
 
     The injected scorer accepts one allowlisted row. Invalid scores raise ValueError.
     Supply the fitted text transforms with the booster, including its class mapping.
+    A firm label whose probability is below `threshold` becomes `UNCLEAR` with `lean`.
     """
 
-    def __init__(self, score: Callable[[dict], Sequence[float]]):
+    def __init__(self, score: Callable[[dict], Sequence[float]], threshold: float = 0.0):
         self.score = score
+        self.threshold = threshold
 
     def __call__(self, row: dict) -> Decision:
         values = list(self.score(row))
@@ -34,7 +37,10 @@ class LightGBMAdapter:
             raise ValueError("Invalid probability vector")
         best = max(values)
         label = LABELS[values.index(best)] if values.count(best) == 1 else "UNCLEAR"
-        return Decision(label=label, provider="lightgbm", confidence=best)
+        lean = None
+        if label != "UNCLEAR" and best < self.threshold:
+            label, lean = "UNCLEAR", label
+        return Decision(label=label, provider="lightgbm", confidence=best, lean=lean)
 
 
 def _cohorts(audience: list[str]) -> list[int]:
@@ -59,9 +65,12 @@ def demo_decision(row: dict) -> Decision:
 
 
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
-    """Rescore the task and offer a cohort question if the model abstained.
+    """Decide the task again and attach a question when the decision stays open.
 
-    A failing predictor raises ModelInvalidOutput or ModelUnavailable.
+    Mail normally reaches only the students it concerns, so mail that names no
+    audience applies unless it states a condition. The student's own yes or no
+    replaces the automatic decision, which moves to `prediction`. A failing
+    predictor raises ModelInvalidOutput or ModelUnavailable.
     """
     row = dict(
         doc_id=task.doc_id,
@@ -74,13 +83,24 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         source_type=task.source,
         **profile.model_dump(),
     )
-    with model_errors():
-        decision = predict(row)
-        if not isinstance(decision, Decision):
-            raise TypeError("Expected a Decision")
-    question = None
-    if decision.label == "UNCLEAR" and profile.cohort is None and _cohorts(task.audience):
-        question = Question(prompt="Bạn nhập học năm nào?")
+    if task.source == "email" and not task.audience:
+        label = "UNCLEAR" if task.conditions else "APPLIES"
+        decision = Decision(label=label, provider="mail-recipient")
+    else:
+        with model_errors():
+            decision = predict(row)
+            if not isinstance(decision, Decision):
+                raise TypeError("Expected a Decision")
+    prediction = question = None
+    if task.confirmation in ("yes", "no"):
+        prediction = decision
+        label = "APPLIES" if task.confirmation == "yes" else "NOT_APPLIES"
+        decision = Decision(label=label, provider="student")
+    elif decision.label == "UNCLEAR" and task.confirmation is None:
+        question = choose_question(task, row)
     return Task(
-        **task.model_dump(include=set(Evidence.model_fields)), decision=decision, question=question
+        **task.model_dump(include=set(Evidence.model_fields)),
+        decision=decision,
+        question=question,
+        prediction=prediction,
     )
