@@ -55,7 +55,10 @@ mark.TIME{background:#ffe3ab;color:#734514}
 .question{background:#fff6e6;margin-top:16px}
 .question .actions{margin-top:10px}
 .question p{margin-top:6px}
-.question input{width:120px;flex:1;min-width:80px}
+.question input,.question select{width:120px;flex:1;min-width:80px}
+.question strong{display:block;white-space:pre-line}
+.question .actions{flex-wrap:wrap}
+.question>button{margin-top:10px}
 .badge.postponed,.alert.postponed,.notice.postponed{color:#895212;background:#fcf0d9}
 .badge.cancelled,.alert.cancelled,.alert.earlier,.alert.edit_overridden{color:#9b2c1f;background:#fde4e1}
 .alerts{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}

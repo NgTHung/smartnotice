@@ -13,6 +13,9 @@ const titles = {created: 'Added', revised: 'Source updated', edited: 'Edited', r
   ignored: 'Older notice ignored', merged: 'Merged update'};
 const schoolStates = {starting: 'First check in progress', ok: 'Up to date', error: 'Unavailable',
   stale: 'Last check failed, earlier notices shown', blocked: 'The site does not allow automated reading'};
+const answers = {yes: 'Có', no: 'Không', unsure: 'Chưa chắc'};
+const profileNames = {degree_level: 'Degree level', major: 'Major', program: 'Program', status: 'Study status'};
+let profileOptions;
 let board, selected, filter = 'All', timer, busy = false;
 // The opened task and the alerts it had, shown until the user leaves it.
 let viewed;
@@ -169,11 +172,72 @@ function entry(change) {
   return item;
 }
 
+function pick(name, options, empty, value) {
+  const node = el('select', '', new Option(empty, ''), ...options.map(o => new Option(o.label, o.value)));
+  // Keep a stored value that the list does not offer.
+  if (value && !options.some(o => o.value === value)) node.append(new Option(value, value));
+  return Object.assign(node, {name, value: value || ''});
+}
+
+function sendAnswer(task, field, value) {
+  return run(() => request('events/' + task.id + '/answer', 'POST', {version: task.version, field, value}),
+    'Answer saved').then(done => done && $('#detail').focus({preventScroll: true}));
+}
+
+function confirmation(task) {
+  const lean = task.decision.lean || task.prediction?.lean;
+  return el('div', '', lean ? el('p', '', 'Gợi ý của mô hình: ' +
+      (lean === 'APPLIES' ? 'có thể áp dụng' : 'có thể không áp dụng')) : '',
+    el('div', 'actions', ...Object.entries(answers).map(([value, label]) =>
+      button(label, () => sendAnswer(task, 'applies', value)))));
+}
+
+// Return the question or recorded answer of an open task, or nothing when it is decided.
+function eligibility(task) {
+  const {question} = task;
+  const node = el('div', 'question');
+  const confirm = () => {
+    node.replaceChildren(el('strong', '', 'Việc này có áp dụng cho bạn không?'), confirmation(task));
+    node.querySelector('button').focus();
+  };
+  if (task.confirmation) {
+    node.append(el('strong', '', 'Bạn đã trả lời: ' + answers[task.confirmation]),
+      el('div', 'actions', button('Đổi câu trả lời', confirm)));
+  } else if (question && question.field !== 'applies') {
+    const typed = question.field === 'cohort';
+    const input = typed ? year() : pick(question.field, question.options, 'Chọn');
+    Object.assign(input, {required: true, ariaLabel: question.prompt});
+    node.append(el('strong', '', question.prompt),
+      el('p', '', 'Câu trả lời được lưu vào hồ sơ và dùng cho mọi việc.'),
+      form(() => sendAnswer(task, question.field, typed ? Number(input.value) : input.value),
+        el('div', 'actions', input, el('button', 'primary', 'Trả lời'))),
+      button('Chỉ trả lời cho việc này', confirm));
+  } else if (task.decision.label === 'UNCLEAR') {
+    node.append(el('strong', '', question ? question.prompt : 'Việc này có áp dụng cho bạn không?'),
+      confirmation(task));
+  } else {
+    return null;
+  }
+  return node;
+}
+
+function decidedBy(task) {
+  const automatic = ({provider, label, confidence}, named) => {
+    if (provider === 'mail-recipient') {
+      return label === 'UNCLEAR' ? 'Thư không nêu đối tượng nhưng có điều kiện'
+        : 'Áp dụng vì thư được gửi cho bạn; thư không nêu đối tượng';
+    }
+    return provider + (named ? ' · ' + labels[label] : '')
+      + (confidence == null ? '' : ' · ' + (confidence * 100).toFixed(1) + '%');
+  };
+  if (task.decision.provider !== 'student') return automatic(task.decision);
+  return 'Bạn đã xác nhận' + (task.prediction ? ' · ' + automatic(task.prediction, true) : '');
+}
+
 function details(task) {
   const pane = $('#detail');
   pane.replaceChildren();
   if (!task) return;
-  const confidence = task.decision.confidence;
   const dates = Object.entries(dateNames).filter(([key]) => task[key]).map(([key, name]) =>
     el('div', '', el('span', 'muted', name + ' · '), el('strong', '', dateLabel(task[key])),
       task.edited.includes(key) ? el('small', '', ' · Edited') : ''));
@@ -205,22 +269,11 @@ function details(task) {
       el('div', 'actions', button('Merge', merge, 'primary'),
         button('Keep separate', () => run(() => request(path + '/separate', 'POST', {version: task.version}))))));
   }
-  if (task.question && task.status === 'open') {
-    const input = year();
-    input.required = true;
-    pane.append(el('div','question', el('strong','',task.question.prompt),
-      el('p','','Your admission year updates eligibility across this session.'),
-      form(data => run(() => request(path + '/answer','POST',
-        {version:task.version,field:task.question.field,value:Number(data.get('cohort'))}),
-        'Eligibility updated'), el('div','actions',input,el('button','primary','Answer')))));
-  } else if (task.decision.label === 'UNCLEAR' && task.status === 'open') {
-    pane.append(el('div', 'question', 'Review the notice before acting. ',
-      task.conditions.join(' · ') || 'Eligibility is unresolved.'));
-  }
+  const asked = task.status === 'open' && eligibility(task);
+  if (asked) pane.append(asked);
   pane.append(el('div','block', el('div','eyebrow', sources[task.source] + ' evidence'),
     highlight(task.text, task.spans),
-    el('small','',task.decision.provider + (confidence == null ? '' : ' · ' + (confidence*100).toFixed(1) + '%')
-      + (task.synthetic ? ' · Synthetic notice' : ' · Privacy review required'))));
+    el('small','',decidedBy(task) + (task.synthetic ? ' · Synthetic notice' : ' · Privacy review required'))));
   if (task.basis) {
     pane.append(el('div', 'block', el('div', 'eyebrow', 'Earlier notice'), highlight(task.basis.text, task.basis.spans),
       el('small', '', 'Audience, channel or conditions missing from the latest notice come from here.')));
@@ -332,7 +385,7 @@ function calendarSection() {
     return el('div', 'block', el('h3', '', 'Calendar link'),
       el('p', 'muted', 'Save this timeline on the server to get a link that calendar apps subscribe to. ' +
         'Date changes then reach your calendar without another import. The server keeps your notices, ' +
-        'history and admission year until you stop saving, or for 90 days without use.'),
+        'history and profile until you stop saving, or for 90 days without use.'),
       el('div', 'actions', button('Save and create link', create, 'primary')));
   }
   const {http, webcal} = feedLinks(board.calendar);
@@ -353,10 +406,19 @@ function calendarSection() {
       }, 'Saved copy deleted'))));
 }
 
-$('#profile').onclick = () => dialog('Student profile',
-  el('p','muted','Your admission year applies to every notice in this session. Clear it to reset eligibility.'),
-  form(data => run(() => request('profile','PUT',{...board.profile,cohort:Number(data.get('cohort')) || null})),
-    el('label','','Admission year',year(board.profile.cohort)),el('button','primary','Save profile')));
+$('#profile').onclick = () => run(async () => {
+  profileOptions ??= await request('profile-options');
+  const {profile} = board;
+  const picks = Object.entries(profileNames).map(([name, label]) =>
+    el('label', '', label, pick(name, profileOptions[name], 'Chưa cung cấp', profile[name])));
+  dialog('Student profile',
+    el('p', 'muted', 'Your profile helps decide which tasks apply. Every field is optional, and an empty one is not used.'),
+    form(data => run(() => request('profile', 'PUT', {
+      cohort: Number(data.get('cohort')) || null,
+      ...Object.fromEntries(Object.keys(profileNames).map(name => [name, data.get(name) || null])),
+    }), 'Profile saved'),
+    el('label', '', 'Admission year', year(profile.cohort)), ...picks, el('button', 'primary', 'Save profile')));
+});
 
 $('#import').onclick = () => {
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});

@@ -19,18 +19,41 @@
       },
       "Answer": {
         "additionalProperties": false,
-        "description": "Answer a pending question on the displayed event version.",
+        "description": "Answer a question on the displayed event version.\n\n`applies` takes yes, no or unsure. Every other field takes a value that the\nprofile accepts for it.",
         "properties": {
           "field": {
-            "const": "cohort",
-            "title": "Field",
-            "type": "string"
+            "anyOf": [
+              {
+                "enum": [
+                  "cohort",
+                  "degree_level",
+                  "major",
+                  "program",
+                  "status"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "applies",
+                "type": "string"
+              }
+            ],
+            "title": "Field"
           },
           "value": {
-            "maximum": 2100.0,
-            "minimum": 1900.0,
-            "title": "Value",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1900.0,
+                "type": "integer"
+              },
+              {
+                "maxLength": 60,
+                "minLength": 1,
+                "type": "string"
+              }
+            ],
+            "title": "Value"
           },
           "version": {
             "minimum": 1.0,
@@ -278,7 +301,7 @@
       },
       "Decision": {
         "additionalProperties": false,
-        "description": "Identify the decision provider and its optional winning probability.",
+        "description": "Identify the decision provider and its optional winning probability.\n\n`lean` names the more likely firm label when the model abstained because its\nconfidence was below the threshold.",
         "properties": {
           "confidence": {
             "anyOf": [
@@ -301,6 +324,21 @@
             ],
             "title": "Label",
             "type": "string"
+          },
+          "lean": {
+            "anyOf": [
+              {
+                "enum": [
+                  "APPLIES",
+                  "NOT_APPLIES"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lean"
           },
           "provider": {
             "title": "Provider",
@@ -523,15 +561,56 @@
         "title": "Merge",
         "type": "object"
       },
+      "Option": {
+        "additionalProperties": false,
+        "description": "Offer one selectable value with its display text.",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "label"
+        ],
+        "title": "Option",
+        "type": "object"
+      },
       "Question": {
         "additionalProperties": false,
-        "description": "Ask for an admission year only when the event mentions a cohort.",
+        "description": "Ask for one missing profile field, or whether the task applies.\n\nAn empty `options` list means that the answer is typed.",
         "properties": {
           "field": {
-            "const": "cohort",
-            "default": "cohort",
-            "title": "Field",
-            "type": "string"
+            "anyOf": [
+              {
+                "enum": [
+                  "cohort",
+                  "degree_level",
+                  "major",
+                  "program",
+                  "status"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "applies",
+                "type": "string"
+              }
+            ],
+            "title": "Field"
+          },
+          "options": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Option"
+            },
+            "title": "Options",
+            "type": "array"
           },
           "prompt": {
             "title": "Prompt",
@@ -539,6 +618,7 @@
           }
         },
         "required": [
+          "field",
           "prompt"
         ],
         "title": "Question",
@@ -1089,7 +1169,7 @@
       },
       "Task": {
         "additionalProperties": false,
-        "description": "Show the current assessment separately from the source evidence.",
+        "description": "Show the current assessment separately from the source evidence.\n\n`prediction` keeps the automatic decision when the student's answer replaced it.",
         "properties": {
           "action": {
             "title": "Action",
@@ -1149,6 +1229,22 @@
             },
             "title": "Conditions",
             "type": "array"
+          },
+          "confirmation": {
+            "anyOf": [
+              {
+                "enum": [
+                  "yes",
+                  "no",
+                  "unsure"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmation"
           },
           "decision": {
             "$ref": "#/components/schemas/Decision"
@@ -1233,6 +1329,16 @@
             },
             "title": "Merged Streams",
             "type": "array"
+          },
+          "prediction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decision"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "privacy_review_required": {
             "title": "Privacy Review Required",
@@ -1439,7 +1545,7 @@
   "info": {
     "description": "Academic task timeline. Default predictions use demo rules.",
     "title": "SmartNotice",
-    "version": "1.3.0"
+    "version": "1.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2531,7 +2637,7 @@
     },
     "/v1/events/{event_id}/answer": {
       "post": {
-        "description": "Apply a pending follow-up answer and rescore the entire profile.",
+        "description": "Store a profile value and rescore every task, or decide this task only.\n\n`applies` takes yes, no or unsure for an unclear or already answered task.\nOther fields must match the pending question.",
         "operationId": "answer_v1_events__event_id__answer_post",
         "parameters": [
           {
@@ -3477,6 +3583,134 @@
           }
         ],
         "summary": "Profile",
+        "tags": [
+          "applicability"
+        ]
+      }
+    },
+    "/v1/profile-options": {
+      "get": {
+        "description": "List the values offered for each profile field except the admission year.",
+        "operationId": "profile_options_v1_profile_options_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "items": {
+                      "$ref": "#/components/schemas/Option"
+                    },
+                    "type": "array"
+                  },
+                  "propertyNames": {
+                    "enum": [
+                      "cohort",
+                      "degree_level",
+                      "major",
+                      "program",
+                      "status"
+                    ]
+                  },
+                  "title": "Response Profile Options V1 Profile Options Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Profile Options",
         "tags": [
           "applicability"
         ]

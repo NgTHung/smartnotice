@@ -97,7 +97,7 @@ def test_lightgbm_abstention_can_survive_an_answer():
             json={"version": 1, "field": "cohort", "value": 2024},
         ).json()["events"][0]
         assert after["decision"]["label"] == "UNCLEAR"
-        assert after["question"] is None
+        assert after["question"]["field"] == "applies"
     with pytest.raises(ValueError):
         LightGBMAdapter(lambda row: [0.1, 0.2, 0.3])({})
 
@@ -117,7 +117,11 @@ def test_follow_up_rescores_session_and_preserves_uncertainty(client):
         "APPLIES",
         "UNCLEAR",
     ]
-    assert all(e["question"] is None for e in result["events"])
+    assert [e["question"] and e["question"]["field"] for e in result["events"]] == [
+        None,
+        None,
+        "applies",
+    ]
     assert client.post(url, json=answer).status_code == 409
     assert client.put("/v1/profile", json={}).json()["events"][1]["question"]
 
