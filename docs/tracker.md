@@ -124,6 +124,7 @@ A revision updates the event as follows:
 | The new date follows a postponement word, as in `Dời đến 30/12/2026` | The event stays `scheduled`. The date moves the only date field the event had, or `event_date` otherwise. `Gia hạn` always moves the deadline. |
 | A date disappears without a status word | The field becomes empty, with the alert `removed`. |
 | The notice has no audience, channel, condition or document spans | The task keeps those values from the previous notice. `basis` holds that notice's text and spans as evidence. |
+| A follow-up mail gives a channel, condition or document but no audience | The task keeps the earlier audience, and the earlier condition if the mail gives none. `basis` holds their source. A web page states its full text, so an audience missing there is removed. |
 | The reference date is older than the current version's | The tracker records an `ignored` change with the older values and leaves the task unchanged. Web text without a publication date applies in arrival order. |
 | The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
 | Another line on the page changes | The task keeps its version. Omission never cancels a task. |

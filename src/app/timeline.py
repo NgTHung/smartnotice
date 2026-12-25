@@ -39,6 +39,7 @@ from .questions import normalize_profile
 DATE_ROLES: dict[str, DateField] = {"DEADLINE": "due", "START": "start", "EVENT_TIME": "event_date"}
 DATE_FIELDS: tuple[DateField, ...] = ("due", "start", "event_date")
 CONTEXT_LABELS = {"AUDIENCE", "CHANNEL", "CONDITION", "DOCUMENT"}
+REQUIREMENTS = {"AUDIENCE": "audience", "CONDITION": "conditions"}
 ALERT_ORDER: tuple[Alert, ...] = (
     "cancelled",
     "postponed",
@@ -81,6 +82,31 @@ def _source_values(task: Evidence) -> tuple:
 def _requirements(task: Fields) -> tuple[list[str], list[str]]:
     """Return the audience and condition text that an applicability answer refers to."""
     return [fold_text(s) for s in task.audience], [fold_text(s) for s in task.conditions]
+
+
+def _earlier_requirements(old: Evidence, new: Evidence) -> dict:
+    """Return the audience and conditions that a follow-up mail leaves out.
+
+    Follow-up mail often repeats only what changed. Without the earlier audience it
+    would look like mail that concerns every recipient. All kept values come from
+    one earlier notice, which becomes `basis`. A web page states its full text, so
+    a missing audience there is a change.
+    """
+    if new.source != "email" or new.audience:
+        return {}
+    missing = {"AUDIENCE": "audience"} if new.conditions else REQUIREMENTS
+    notices = [Basis(doc_id=old.doc_id, text=old.text, spans=old.spans)]
+    notices += [old.basis] if old.basis else []
+    for label in missing:
+        for notice in notices:
+            if any(span.label == label for span in notice.spans):
+                kept = [span for span in notice.spans if span.label in missing]
+                values = {
+                    name: [span.text for span in kept if span.label == key]
+                    for key, name in missing.items()
+                }
+                return values | {"basis": notice.model_copy(update={"spans": kept})}
+    return {}
 
 
 def _anchor(task: Fields) -> date | None:
@@ -281,7 +307,8 @@ class Timeline:
 
         An older reference date than the current version produces an `ignored`
         change. A notice without audience, channel, condition or document spans
-        keeps those values from the previous notice in `basis`. A user-corrected
+        keeps those values from the previous notice in `basis`. Mail that gives other
+        details but no audience keeps the earlier audience and condition. A user-corrected
         date stays until the source changes that date. A cancellation without a date
         keeps the known dates, so calendars can mark the event cancelled. A new date
         after a word such as `dời` moves the event's only known date field. The
@@ -320,6 +347,8 @@ class Timeline:
                     "conditions": old.conditions,
                     "documents": old.documents,
                 }
+        else:
+            values |= _earlier_requirements(old, new)
         before, after = old.source_dates, new.source_dates
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.

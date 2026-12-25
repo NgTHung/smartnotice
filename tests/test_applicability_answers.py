@@ -241,6 +241,44 @@ def test_follow_up_mail_keeps_the_thread_audience(api):
     assert (task["audience"], task["decision"]["provider"]) == (["K24"], "lightgbm")
 
 
+@pytest.mark.parametrize("extra", ["Nộp qua cổng", "Hồ sơ gồm đơn", "Nếu đủ tín chỉ"])
+def test_follow_up_mail_with_other_details_keeps_the_thread_audience(open_api, extra):
+    api = open_api(fixed(0.01, 0.98, 0.01))
+    api.mail("Nộp đơn | K24 | Hạn 18/12/2026", "Tue, 1 Dec 2026")
+    for day, due in (("Wed, 2 Dec 2026", "22"), ("Thu, 3 Dec 2026", "23")):
+        (task,) = api.mail(f"Nộp đơn | Hạn {due}/12/2026 | {extra}", day)
+        assert task["due"] == f"2026-12-{due}"
+        assert (task["audience"], task["decision"]["label"]) == (["K24"], "NOT_APPLIES")
+        assert [span["text"] for span in task["basis"]["spans"]] == ["K24"]
+        assert task["basis"]["text"].startswith("Nộp đơn | K24")
+
+
+def test_follow_up_mail_keeps_the_condition_and_the_answer(api):
+    (task,) = api.mail("Nộp đơn | Hạn 18/12/2026 | Nếu đủ tín chỉ", "Tue, 1 Dec 2026")
+    api.answer(task, "applies", "no")
+    (task,) = api.mail("Nộp đơn | Hạn 22/12/2026 | Nộp qua cổng", "Wed, 2 Dec 2026")
+    assert task["conditions"] == ["Nếu đủ tín chỉ"]
+    assert task["channel"] == ["Nộp qua cổng"]
+    assert (task["decision"]["label"], task["decision"]["provider"]) == ("NOT_APPLIES", "student")
+
+
+def test_mail_merged_into_a_web_task_keeps_its_audience(open_api):
+    api = open_api(fixed(0.01, 0.98, 0.01))
+    (web,) = api.post("Nộp đơn | K24 | Hạn 18/12/2026")
+    events = api.mail("Nộp đơn | Hạn 22/12/2026 | Nộp qua cổng", "Wed, 2 Dec 2026")
+    mail = next(e for e in events if e["source"] == "email")
+    body = {"version": mail["version"], "into": web["id"]}
+    (merged,) = api.send("POST", f"/v1/events/{mail['id']}/merge", body).json()["events"]
+    assert (merged["audience"], merged["channel"]) == (["K24"], ["Nộp qua cổng"])
+    assert merged["decision"]["label"] == "NOT_APPLIES"
+
+
+def test_web_revision_can_remove_the_audience(api):
+    api.post("Nộp đơn | K24 | Hạn 18/12/2026")
+    (task,) = api.post("Nộp đơn | Hạn 18/12/2026 | Nộp qua cổng")
+    assert task["audience"] == []
+
+
 def test_failed_rescoring_keeps_profile_answer_and_labels(open_api):
     def scores(row):
         if row["cohort"]:
