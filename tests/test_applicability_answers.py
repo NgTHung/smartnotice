@@ -1,0 +1,272 @@
+"""Check how the timeline records, keeps and drops a student's answers.
+
+Every notice here is invented and uses the pipe-delimited demo format.
+"""
+
+import base64
+
+import pytest
+from fastapi.testclient import TestClient
+from smartnotice.app.api import create_app
+from smartnotice.app.contracts import Answer, Snapshot, Student, Task, WebInput
+from smartnotice.app.decisions import LightGBMAdapter
+from smartnotice.app.ical import subscribed
+from smartnotice.app.timeline import Timeline
+
+MATH = "Nộp đơn | Sinh viên Khoa Toán | Hạn 18/12/2026"
+
+
+def fixed(*scores):
+    return LightGBMAdapter(lambda row: scores, threshold=0.9608)
+
+
+UNSURE = fixed(0.1, 0.1, 0.8)
+
+
+class Api:
+    """Hold one open session and post notices, answers and profiles to it."""
+
+    def __init__(self, client):
+        self.client = client
+        token = client.post("/v1/sessions", json={}).json()["token"]
+        self.headers = {"Authorization": "Bearer " + token}
+
+    def send(self, method, path, body=None):
+        return self.client.request(method, path, json=body, headers=self.headers)
+
+    def board(self):
+        return self.send("GET", "/v1/timeline").json()
+
+    def post(self, text, stream="course"):
+        body = {"kind": "web", "stream": stream, "text": text}
+        response = self.send("POST", "/v1/notices", body)
+        assert response.status_code == 200, response.text
+        return response.json()["events"]
+
+    def mail(self, text, day):
+        raw = f"Date: {day} 09:00:00 +0700\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}"
+        eml = base64.b64encode(raw.encode()).decode()
+        body = {"kind": "email", "stream": "thread", "consent_ref": "synthetic", "eml": eml}
+        response = self.send("POST", "/v1/notices", body)
+        assert response.status_code == 200, response.text
+        return response.json()["events"]
+
+    def try_answer(self, event, field, value):
+        body = {"version": event["version"], "field": field, "value": value}
+        return self.send("POST", f"/v1/events/{event['id']}/answer", body)
+
+    def answer(self, event, field, value):
+        response = self.try_answer(event, field, value)
+        assert response.status_code == 200, response.text
+        return next(e for e in response.json()["events"] if e["id"] == event["id"])
+
+
+@pytest.fixture
+def open_api():
+    clients = []
+
+    def start(predict=UNSURE):
+        client = TestClient(create_app(predict=predict))
+        clients.append(client)
+        client.__enter__()
+        return Api(client)
+
+    yield start
+    for client in clients:
+        client.__exit__(None, None, None)
+
+
+@pytest.fixture
+def api(open_api):
+    return open_api()
+
+
+def test_confirmation_decides_one_task_and_can_be_changed(api):
+    event, other = api.post(MATH + "\nGửi bài | Sinh viên Khoa Toán | Hạn 20/12/2026")
+    first = api.answer(event, "applies", "yes")
+    assert first["decision"] == {
+        "label": "APPLIES",
+        "provider": "student",
+        "confidence": None,
+        "lean": None,
+    }
+    assert first["prediction"]["label"] == "UNCLEAR"
+    board = api.board()
+    assert next(e for e in board["events"] if e["id"] == other["id"]) == other
+    assert board["changes"][-1]["kind"] == "reassessed"
+    second = api.answer(first, "applies", "no")
+    assert second["decision"]["label"] == "NOT_APPLIES"
+    third = api.answer(second, "applies", "unsure")
+    assert (third["decision"]["provider"], third["question"]) == ("lightgbm", None)
+    assert third["prediction"] is None
+    assert api.answer(third, "applies", "yes")["decision"]["label"] == "APPLIES"
+
+
+def test_repeated_answer_changes_nothing(api):
+    (event,) = api.post(MATH)
+    first = api.answer(event, "applies", "yes")
+    before = api.board()
+    assert api.answer(first, "applies", "yes") == first
+    assert api.board() == before
+
+
+def test_answers_are_refused_when_stale_or_not_asked(open_api):
+    api = open_api()
+    (event,) = api.post("Nộp đơn | K24")
+    assert event["question"]["field"] == "cohort"
+    before = api.board()
+    assert api.try_answer(event | {"version": 2}, "applies", "yes").status_code == 409
+    assert api.try_answer(event, "major", "CNTT").status_code == 409
+    assert api.board() == before
+
+    firm = open_api(fixed(0.98, 0.01, 0.01))
+    (event,) = firm.post("Nộp đơn | K24")
+    before = firm.board()
+    assert firm.try_answer(event, "applies", "no").status_code == 409
+    assert firm.board() == before
+
+
+def test_profile_question_can_be_answered_for_one_task_only(api):
+    (event,) = api.post("Nộp đơn | K24")
+    assert event["question"]["field"] == "cohort"
+    assert api.answer(event, "applies", "yes")["decision"]["provider"] == "student"
+    assert api.board()["profile"]["cohort"] is None
+
+
+@pytest.mark.parametrize(
+    ("revision", "kept"),
+    [
+        ("Nộp đơn | Sinh viên Khoa Toán | Hạn 22/12/2026", True),
+        ("Nộp đơn | sinh viên  khoa toán | Hạn 22/12/2026", True),
+        ("Nộp đơn | Sinh viên Khoa Lý | Hạn 18/12/2026", False),
+        ("Nộp đơn | Sinh viên Khoa Toán | Hạn 18/12/2026 | Nếu đủ tín chỉ", False),
+    ],
+)
+def test_answer_survives_a_date_change_but_not_new_wording(api, revision, kept):
+    (event,) = api.post(MATH)
+    api.answer(event, "applies", "yes")
+    (revised,) = api.post(revision)
+    assert revised["version"] == 3
+    if kept:
+        assert (revised["confirmation"], revised["decision"]["provider"]) == ("yes", "student")
+    else:
+        assert revised["confirmation"] is None
+        assert revised["question"]["field"] == "applies"
+
+
+def test_merge_keeps_the_target_answer_only(api):
+    def merge(target, folded):
+        body = {"version": folded["version"], "into": target["id"]}
+        response = api.send("POST", f"/v1/events/{folded['id']}/merge", body)
+        assert response.status_code == 200, response.text
+        return next(e for e in response.json()["events"] if e["id"] == target["id"])
+
+    (target,) = api.post(MATH, "faculty")
+    folded = next(
+        e for e in api.post(MATH.replace("18/", "22/"), "office") if e["due"][-2:] == "22"
+    )
+    target = api.answer(target, "applies", "yes")
+    folded = api.answer(folded, "applies", "no")
+    merged = merge(target, folded)
+    assert merged["due"] == "2026-12-22"
+    assert (merged["decision"]["label"], merged["decision"]["provider"]) == ("APPLIES", "student")
+
+    target = next(e for e in api.post("Thi thử | Lớp A", "exam") if e["action"] == "Thi thử")
+    folded = next(
+        e for e in api.post("Thi thử | Lớp A | Hạn 23/12/2026", "hall") if e["stream"] == "hall"
+    )
+    folded = api.answer(folded, "applies", "yes")
+    merged = merge(target, folded)
+    assert merged["confirmation"] is None
+    assert merged["question"]["field"] == "applies"
+
+
+def test_profile_change_leaves_a_confirmed_task_decided(api):
+    (event,) = api.post("Nộp đơn | K24")
+    answered = api.answer(event, "applies", "no")
+    (after,) = api.send("PUT", "/v1/profile", {"cohort": 2024}).json()["events"]
+    assert after["decision"] == answered["decision"]
+
+
+def test_rescoring_records_label_changes_only(open_api):
+    def scores(row):
+        unsure = 0.5 + ((row["cohort"] or 2000) - 2000) / 100
+        return (1 - unsure) / 2, (1 - unsure) / 2, unsure
+
+    api = open_api(LightGBMAdapter(scores, threshold=0.9608))
+    api.post("\n".join(f"Việc số {n} | Sinh viên Khoa Toán" for n in range(20)))
+    for cohort in range(2000, 2030):
+        assert api.send("PUT", "/v1/profile", {"cohort": cohort}).status_code == 200
+    board = api.board()
+    assert len(board["changes"]) == len(board["events"]) == 20
+    assert {e["version"] for e in board["events"]} == {1}
+    for event in board["events"]:
+        assert event["decision"]["confidence"] == pytest.approx(0.79)
+
+
+def test_workspace_saved_before_answers_existed_still_loads():
+    tracker = Timeline(UNSURE)
+    tracker.replay(WebInput(kind="web", stream="course", text=MATH))
+    old = tracker.snapshot().model_dump(mode="json")
+    (task,) = old["events"]
+    del task["confirmation"], task["prediction"], task["decision"]["lean"]
+    task["question"] = None
+    for change in old["changes"]:
+        del change["after"]["decision"]["lean"]
+    tracker = Timeline.restore(Snapshot.model_validate(old), UNSURE)
+    tracker.answer(task["id"], Answer(version=1, field="applies", value="yes"))
+    assert tracker.events[task["id"]].decision.provider == "student"
+
+
+def test_saved_cohort_question_still_loads():
+    tracker = Timeline(UNSURE)
+    tracker.replay(WebInput(kind="web", stream="course", text="Nộp đơn | K24"))
+    old = tracker.snapshot().model_dump(mode="json")
+    del old["events"][0]["question"]["options"]
+    tracker = Timeline.restore(Snapshot.model_validate(old), UNSURE)
+    (event_id,) = tracker.events
+    tracker.answer(event_id, Answer(version=1, field="cohort", value=2024))
+    assert tracker.profile.cohort == 2024
+
+
+def test_profile_names_become_codes(api):
+    board = api.send("PUT", "/v1/profile", {"major": "Công nghệ thông tin"}).json()
+    assert board["profile"]["major"] == "CNTT"
+
+
+def test_follow_up_mail_keeps_the_thread_audience(api):
+    api.mail("Nộp đơn | K24 | Hạn 18/12/2026", "Tue, 1 Dec 2026")
+    (task,) = api.mail("Nộp đơn | Hạn 22/12/2026", "Wed, 2 Dec 2026")
+    assert task["due"] == "2026-12-22"
+    assert (task["audience"], task["decision"]["provider"]) == (["K24"], "lightgbm")
+
+
+def test_failed_rescoring_keeps_profile_answer_and_labels(open_api):
+    def scores(row):
+        if row["cohort"]:
+            raise RuntimeError("synthetic failure")
+        return 0.1, 0.1, 0.8
+
+    api = open_api(LightGBMAdapter(scores))
+    first, second = api.post("Nộp đơn | K24 | Hạn 18/12/2026\nGửi bài | K24 | Hạn 20/12/2026")
+    api.answer(first, "applies", "yes")
+    before = api.board()
+    assert api.send("PUT", "/v1/profile", {"cohort": 2024}).status_code == 503
+    assert api.try_answer(second, "cohort", 2024).status_code == 503
+    assert api.board() == before
+
+
+def test_confirmed_task_reaches_the_calendar(api):
+    event, _ = api.post(MATH + "\nGửi bài | Sinh viên Khoa Toán | Hạn 20/12/2026")
+    api.answer(event, "applies", "yes")
+    tasks = [Task.model_validate(e) for e in api.board()["events"]]
+    assert [t.id for t in subscribed(tasks)] == [event["id"]]
+
+
+def test_profile_options_are_public():
+    with TestClient(create_app()) as client:
+        response = client.get("/v1/profile-options")
+    assert response.status_code == 200
+    options = response.json()
+    assert set(options) == set(Student.model_fields) - {"cohort"}
+    assert options["major"][-1] == {"value": "OTHER", "label": "Khác"}

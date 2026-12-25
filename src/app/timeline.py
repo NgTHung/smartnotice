@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
 from hashlib import sha256
 
+from smartnotice.modeling.lexicon import fold_text
 from smartnotice.schemas import Annotation, Argument, Notice, Span
 
 from .contracts import (
@@ -33,6 +34,7 @@ from .decisions import Predictor, assess
 from .errors import Conflict, InvalidInput, SessionFull, UnknownEvent
 from .extraction import CANCELLED, POSTPONED, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
+from .questions import normalize_profile
 
 DATE_ROLES: dict[str, DateField] = {"DEADLINE": "due", "START": "start", "EVENT_TIME": "event_date"}
 DATE_FIELDS: tuple[DateField, ...] = ("due", "start", "event_date")
@@ -74,6 +76,11 @@ def _source_values(task: Evidence) -> tuple:
         [(span.label, span.text) for span in task.spans],
         [(arg.role, arg.normalized_date, arg.inferred) for arg in task.arguments],
     )
+
+
+def _requirements(task: Fields) -> tuple[list[str], list[str]]:
+    """Return the audience and condition text that an applicability answer refers to."""
+    return [fold_text(s) for s in task.audience], [fold_text(s) for s in task.conditions]
 
 
 def _anchor(task: Fields) -> date | None:
@@ -277,7 +284,8 @@ class Timeline:
         keeps those values from the previous notice in `basis`. A user-corrected
         date stays until the source changes that date. A cancellation without a date
         keeps the known dates, so calendars can mark the event cancelled. A new date
-        after a word such as `dời` moves the event's only known date field.
+        after a word such as `dời` moves the event's only known date field. The
+        student's answer stays while the audience and condition text is unchanged.
         """
         if old.reference_date and new.reference_date and new.reference_date < old.reference_date:
             stale = new.model_copy(update={"version": old.version})
@@ -330,6 +338,8 @@ class Timeline:
         values["edited"] = [name for name in DATE_FIELDS if name in edited]
         values["inferred"] = any(s.inferred for n, s in after.items() if n not in edited)
         candidate = new.model_copy(update=values)
+        if _requirements(candidate) == _requirements(old):
+            candidate = candidate.model_copy(update={"confirmation": old.confirmation})
         unchanged = _source_values(candidate) == _source_values(old)
         if unchanged and candidate.basis == old.basis and not new.edited:
             return None
@@ -461,7 +471,8 @@ class Timeline:
 
         The target keeps its identity, action name and user status. The folded
         event's history stays under its own ID, listed in the target's `merged`.
-        An older folded notice leaves the target's source values unchanged. Events
+        An older folded notice leaves the target's source values unchanged. The
+        student's answer to the folded event is dropped. Events
         that share a stream stay separate, because one page or thread can list both.
         """
         source = self._current(event_id, merge.version)
@@ -484,6 +495,7 @@ class Timeline:
                 "stream": target.stream,
                 "attention": [],
                 "suggestion": None,
+                "confirmation": None,
                 "basis": None,
                 "merged": [],
                 "merged_streams": [],
@@ -499,20 +511,44 @@ class Timeline:
         self.aliases |= dict.fromkeys([event_id] + source.merged, target.id)
 
     def answer(self, event_id: str, answer: Answer) -> None:
-        """Reject stale questions before replacing the missing profile value."""
+        """Store a profile value, or the student's own decision about one task.
+
+        A profile value needs a matching pending question. `applies` needs an
+        unclear task or an earlier answer to change. Raise Conflict otherwise.
+        """
         task = self._current(event_id, answer.version)
-        if not task.question or task.question.field != answer.field:
-            raise Conflict("No matching question is pending")
-        self.replace_profile(self.profile.model_copy(update={answer.field: answer.value}))
+        if answer.field != "applies":
+            if not task.question or task.question.field != answer.field:
+                raise Conflict("No matching question is pending")
+            self.replace_profile(self.profile.model_copy(update={answer.field: answer.value}))
+            return
+        if task.decision.label != "UNCLEAR" and task.confirmation is None:
+            raise Conflict("This task already has a decision")
+        if task.confirmation == answer.value:
+            return
+        answered = task.model_copy(
+            update={"confirmation": answer.value, "version": task.version + 1}
+        )
+        self._commit([_Update(assess(answered, self.profile, self.predict), "reassessed")])
 
     def replace_profile(self, profile: Student) -> None:
-        """Rescore every task atomically and record changed assessments only."""
-        tasks = []
+        """Rescore every task atomically and record changed decisions only.
+
+        A new confidence, hint or question replaces the old one without a new
+        version, so repeated profile edits do not fill the change history.
+        """
+        profile = normalize_profile(profile)
+        updates, silent = [], []
         for old in self.events.values():
             new = assess(old, profile, self.predict)
-            if new != old:
-                tasks.append(
-                    _Update(new.model_copy(update={"version": old.version + 1}), "reassessed")
-                )
-        self._commit(tasks)
+            if (new.decision.label, new.decision.provider) != (
+                old.decision.label,
+                old.decision.provider,
+            ):
+                revised = new.model_copy(update={"version": old.version + 1})
+                updates.append(_Update(revised, "reassessed"))
+            elif new != old:
+                silent.append(new)
+        self._commit(updates)
+        self.events |= {task.id: task for task in silent}
         self.profile = profile

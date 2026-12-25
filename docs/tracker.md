@@ -10,7 +10,7 @@ Start the app using the [root instructions](../README.md#run-the-student-tracker
 
 1. Select `Đăng ký học phần`. The task has a K24 audience and a deadline of 18 December 2026. Enter `2025` as the admission year. The task moves out of eligibility.
 2. Select `Web +2`. The revised notice includes K25 and extends the deadline to 22 December. The card shows `Rescheduled` with the old and new dates until you open it and move to another task. Compare the highlighted evidence and the timeline of changes.
-3. Select `Web +1`. The school postpones `Nộp hồ sơ học bổng`. The task drops its old date, moves to the end of the list and keeps its audience from the earlier notice. The credit requirement stays unresolved because the profile cannot verify it.
+3. Select `Web +1`. The school postpones `Nộp hồ sơ học bổng`. The task drops its old date, moves to the end of the list and keeps its audience from the earlier notice. The credit requirement stays unresolved because the profile cannot verify it, so the task asks whether it applies to you.
 4. Select `Mail +2` to see a change in submission channel and deadline. Select `Mail +1`. A mail in a new thread mentions `Đánh giá môn học kỳ 1` with an earlier deadline. The tracker asks whether it updates `Đánh giá môn học`. Choose `Merge` to apply it as a revision marked `Moved earlier`.
 5. Choose `Edit task` to correct a date, complete, cancel or reopen a task. Use the session menu to restart the demo, start empty or create a calendar link.
 
@@ -53,8 +53,9 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `POST /v1/events/{event_id}/merge` | Send `{"version":1,"into":"<event_id>"}` to apply a suggested follow-up to the event it updates. |
 | `POST /v1/events/{event_id}/separate` | Send the displayed version to dismiss a merge suggestion. |
 | `GET /v1/events/{event_id}/calendar` | Download the event's dates as an `.ics` file. An undated event returns 422. |
-| `POST /v1/events/{event_id}/answer` | Send the displayed version, field and answer, for example `{"version":1,"field":"cohort","value":2025}`. |
-| `PUT /v1/profile` | Replace the whole profile and reassess all events. Send `{}` to clear it. |
+| `POST /v1/events/{event_id}/answer` | Send the displayed version, field and answer. `{"version":1,"field":"cohort","value":2025}` fills in the profile, and `{"version":1,"field":"applies","value":"yes"}` decides that task only. See [Ask about unclear tasks](#ask-about-unclear-tasks). |
+| `GET /v1/profile-options` | Return the values and Vietnamese labels for each profile field except the admission year. It needs no session. |
+| `PUT /v1/profile` | Replace the whole profile and reassess all events. Known major and program names become codes, such as `CNTT`. Send `{}` to clear it. |
 | `DELETE /v1/session` | Drop the session. An unsaved workspace loses its profile and history; a saved one stays on the server. |
 | `POST /v1/calendar` | Save the workspace and return its calendar path and workspace key. The key appears only once. |
 | `POST /v1/calendar/rotate` | Replace the calendar path. The previous URL returns 404. |
@@ -203,7 +204,31 @@ Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extra
 
 The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this demo.
 
-For `UNCLEAR`, the first question policy recognizes an explicit list such as `K24, K25` and asks for a missing admission year. The answer updates the session profile and runs inference again. It never forces an eligibility label. Unsupported requirements stay available for manual review. Rule outputs and synthetic test scores provide no estimate of model accuracy.
+Pass the abstention threshold as `LightGBMAdapter(score, threshold)`. A firm label with a lower probability becomes `UNCLEAR`, and `lean` keeps the firm label as a hint. Rule outputs and synthetic test scores provide no estimate of model accuracy.
+
+## Ask about unclear tasks
+
+The first matching row decides a task. `provider` names its source.
+
+| Task | Label | `provider` |
+|---|---|---|
+| The student answered yes or no | `APPLIES` or `NOT_APPLIES` | `student` |
+| Mail that names no audience and no condition | `APPLIES` | `mail-recipient` |
+| Mail that names a condition but no audience | `UNCLEAR` | `mail-recipient` |
+| Any other task | The scorer's label | `lightgbm` or `demo-rules` |
+
+The mail rows assume that the school sent the message to this student. A forwarded message can break that assumption.
+
+An unclear task asks one question:
+
+1. If the audience names a cohort, degree level, major, program or status that the profile lacks, it asks for that field. The answer updates the profile and rescores every task.
+2. Otherwise it quotes the audience and conditions and asks whether the task applies. This also happens when the profile already conflicts with the audience, or when the notice gives a study year without a date to convert it.
+
+`yes` and `no` decide that task only and stay in force after a profile change. `prediction` then keeps the automatic decision. `unsure` keeps the automatic decision and hides the question. An unclear task accepts an `applies` answer even while it asks for a profile field, and an answered task accepts a new one. Other tasks return 409.
+
+A revision keeps the answer while the audience and condition text is the same, ignoring case and spacing. New wording drops it, and the task is assessed again. A merge keeps the answer of the target task and drops the answer of the folded one.
+
+A profile change adds a history entry and a new version only when a label or provider changes. A new confidence, hint or question appears without either.
 
 ## Poll local sources
 
