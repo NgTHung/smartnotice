@@ -55,7 +55,7 @@ from .contracts import (
     Source,
     Student,
 )
-from .decisions import Predictor, demo_decision
+from .decisions import Predictor, demo_decision, predictor_from_env
 from .errors import (
     Busy,
     Conflict,
@@ -693,6 +693,7 @@ def create_app(
 
 
 app = create_app(
+    predict=predictor_from_env(),
     store=Store.from_env(),
     accounts=Accounts.from_env(),
     schools=WebFeed.from_env(),

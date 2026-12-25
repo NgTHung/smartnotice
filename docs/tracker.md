@@ -194,7 +194,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 
 ## Connect the selected models
 
-Call `create_app(extract=extractor, predict=LightGBMAdapter(score))` at service startup. The default `app` uses `extract_demo` and `demo_decision`. Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
+Call `create_app(extract=extractor, predict=LightGBMAdapter(score))` at service startup. The default `app` uses `extract_demo`, and `demo_decision` unless you [load the applicability model](#load-the-applicability-model). Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
 
 The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The timeline rejects a notice with two deadlines in one event and uses the earliest of repeated start or event dates. A missing reference year remains unresolved. Inferred years appear in the UI.
 
@@ -202,9 +202,29 @@ Extraction runs outside the workspace lock, so the timeline stays readable while
 
 Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extractor cannot accept a notice, for example because of its length. `ValueError`, `LookupError` and `TypeError` count as invalid model output. Other exceptions count as an unavailable model.
 
-The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this demo.
+The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this repository.
 
 Pass the abstention threshold as `LightGBMAdapter(score, threshold)`. A firm label with a lower probability becomes `UNCLEAR`, and `lean` keeps the firm label as a hint. Rule outputs and synthetic test scores provide no estimate of model accuracy.
+
+## Load the applicability model
+
+`SMARTNOTICE_APPLICABILITY_MODEL` names a directory written by the [packaging tool](../tools/package_applicability_model.py). Without it, the demo rules decide. The service refuses to start when a file is missing or changed, when the lexicon differs from the one used in training, or when the `ml` extra is not installed.
+
+```powershell
+$env:SMARTNOTICE_APPLICABILITY_MODEL = "data/processed/applicability-model"
+uv run --extra ml uvicorn smartnotice.app.api:app --no-access-log
+```
+
+The image includes the `ml` extra but no model. The second Compose file mounts the directory read-only:
+
+```powershell
+$env:SMARTNOTICE_MODEL_DIR = "./data/processed/applicability-model"
+docker compose -f compose.yaml -f compose.model.yaml up --build
+```
+
+The [packaging record](../reports/validation-2026-12-25-applicability-model.md) lists the inputs and hashes of the current model. Its vocabulary comes from participant mail and web notices. Do not commit or share the directory before a person has reviewed that vocabulary for personal information.
+
+A saved workspace keeps its stored decisions when the setting changes. The next profile change rescores all of them, and a revised notice rescores its own task.
 
 ## Ask about unclear tasks
 
@@ -266,6 +286,7 @@ Login is off by default, so anyone who can reach the service can create a sessio
 | `SMARTNOTICE_ACCOUNTS` | `/data/accounts.sqlite3` | File for accounts and login hashes |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
 | `SMARTNOTICE_CLIENT_STARTS` | `600` | Sessions that one client address can start in an hour, from 1 to 10000 |
+| `SMARTNOTICE_APPLICABILITY_MODEL` | empty | Directory of the [applicability model](#load-the-applicability-model). Empty uses the demo rules. |
 | `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File for saved workspaces. The user of the container needs write access to its directory. |
 
 Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.

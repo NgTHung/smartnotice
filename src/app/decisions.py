@@ -1,8 +1,10 @@
 """Decide whether a task applies and ask when the decision stays open."""
 
 import math
+import os
 import re
 from collections.abc import Callable, Sequence
+from pathlib import Path
 
 from smartnotice.labeling.applicability import match_profile
 from smartnotice.schemas import AudienceConstraint, Profile
@@ -13,6 +15,7 @@ from .questions import choose_question
 
 Predictor = Callable[[dict], Decision]
 LABELS = ("APPLIES", "NOT_APPLIES", "UNCLEAR")
+MODEL_SETTING = "SMARTNOTICE_APPLICABILITY_MODEL"
 
 
 class LightGBMAdapter:
@@ -62,6 +65,27 @@ def demo_decision(row: dict) -> Decision:
     if label == "APPLIES" and row["condition_texts"]:
         label = "UNCLEAR"
     return Decision(label=label, provider="demo-rules")
+
+
+def predictor_from_env() -> Predictor:
+    """Load the model directory named by SMARTNOTICE_APPLICABILITY_MODEL.
+
+    Return the demo rules when the variable is empty. Raise ValueError when the
+    directory or the `ml` extra is unusable, so that the service does not start
+    with other rules than the operator asked for.
+    """
+    value = os.environ.get(MODEL_SETTING, "").strip()
+    if not value:
+        return demo_decision
+    try:
+        from smartnotice.modeling.applicability_model import ApplicabilityModel
+    except ImportError as exc:
+        raise ValueError(f"{MODEL_SETTING} needs the ml extra: uv sync --extra ml") from exc
+    try:
+        model = ApplicabilityModel.load(Path(value))
+    except ValueError as exc:
+        raise ValueError(f"{MODEL_SETTING}: {exc}") from exc
+    return LightGBMAdapter(model.score, model.threshold)
 
 
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:

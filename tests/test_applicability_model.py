@@ -2,23 +2,19 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 pytest.importorskip("sklearn")
 lightgbm = pytest.importorskip("lightgbm")
 
-from applicability_fixture import make_corpus  # noqa: E402
+from applicability_fixture import LABELS, fitted, make_corpus, make_run  # noqa: E402
 from smartnotice.io import write_jsonl  # noqa: E402
-from smartnotice.modeling.applicability_features import FeatureBuilder, build_inputs  # noqa: E402
 from smartnotice.modeling.applicability_model import (  # noqa: E402
     ApplicabilityModel,
     package_run,
 )
-from smartnotice.modeling.lexicon import load_lexicon  # noqa: E402
 
-LABELS = ["APPLIES", "NOT_APPLIES", "UNCLEAR"]
 TOOL = Path(__file__).parents[1] / "tools" / "package_applicability_model.py"
 
 
@@ -32,52 +28,19 @@ def corpus():
     return make_corpus()
 
 
-@pytest.fixture(scope="module")
-def items(corpus):
-    notices, annotations, _, pairs, _ = corpus
-    return build_inputs(pairs, notices, annotations, "human")
-
-
-@pytest.fixture(scope="module")
-def fitted(corpus, items):
-    lexicon, digest = load_lexicon()
-    builder = FeatureBuilder(lexicon).fit(items)
-    estimator = lightgbm.LGBMClassifier(
-        n_estimators=5, n_jobs=1, min_child_samples=1, random_state=42, verbose=-1
-    )
-    matrix = builder.transform(items)
-    estimator.fit(matrix, [LABELS.index(pair["label"]) for pair in corpus[3]])
-    return builder, estimator.booster_, estimator.booster_.predict(matrix, num_threads=1), digest
+@pytest.fixture
+def items():
+    return fitted().items
 
 
 @pytest.fixture
-def expected(fitted):
-    return fitted[2]
+def expected():
+    return fitted().expected
 
 
 @pytest.fixture
-def run(fitted, tmp_path):
-    builder, booster, _, digest = fitted
-    path = tmp_path / "run"
-    path.mkdir()
-    booster.save_model(path / "model.txt")
-    documents = {
-        "tfidf.json": builder.tfidf_state(),
-        "feature_names.json": {"experiments": {}, "final": builder.feature_names},
-        "record.json": {
-            "run_id": "synthetic-run",
-            "git_commit": "0" * 40,
-            "git_dirty": False,
-            "lexicon_sha256": digest,
-            "library_versions": {"lightgbm": lightgbm.__version__},
-            "final_fit": {"model_class_order": LABELS},
-        },
-    }
-    for name, value in documents.items():
-        (path / name).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    tau = tmp_path / "tau.json"
-    tau.write_text(json.dumps({"models": {"lightgbm": {"tau": 0.9608}}}), encoding="utf-8")
-    return SimpleNamespace(path=path, tau=tau)
+def run(tmp_path):
+    return make_run(tmp_path)
 
 
 @pytest.fixture

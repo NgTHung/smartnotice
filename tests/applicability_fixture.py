@@ -1,8 +1,12 @@
 """Construct small, traceable synthetic applicability examples."""
 
+import json
 from datetime import date
+from functools import lru_cache
 from hashlib import sha256
+from pathlib import Path
 from random import Random
+from types import SimpleNamespace
 
 from smartnotice.labeling.pairs import build_pairs
 from smartnotice.schemas import (
@@ -15,6 +19,8 @@ from smartnotice.schemas import (
     Sentence,
     Span,
 )
+
+LABELS = ["APPLIES", "NOT_APPLIES", "UNCLEAR"]
 
 
 def make_corpus(
@@ -95,3 +101,68 @@ def make_corpus(
         )
     pairs = build_pairs(notices, annotations, profiles)
     return notices, annotations, profiles, pairs, assignments
+
+
+@lru_cache(maxsize=1)
+def fitted() -> SimpleNamespace:
+    """Fit five trees on the synthetic corpus. Needs the `ml` extra.
+
+    Return the feature builder, booster, lexicon hash, inputs and their expected
+    probabilities. The imports stay local so that other tests run without the extra.
+    """
+    import lightgbm
+    from smartnotice.modeling.applicability_features import FeatureBuilder, build_inputs
+    from smartnotice.modeling.lexicon import load_lexicon
+
+    notices, annotations, _, pairs, _ = make_corpus()
+    items = build_inputs(pairs, notices, annotations, "human")
+    lexicon, digest = load_lexicon()
+    builder = FeatureBuilder(lexicon).fit(items)
+    estimator = lightgbm.LGBMClassifier(
+        n_estimators=5, n_jobs=1, min_child_samples=1, random_state=42, verbose=-1
+    )
+    matrix = builder.transform(items)
+    estimator.fit(matrix, [LABELS.index(pair["label"]) for pair in pairs])
+    return SimpleNamespace(
+        builder=builder,
+        booster=estimator.booster_,
+        digest=digest,
+        items=items,
+        expected=estimator.booster_.predict(matrix, num_threads=1),
+    )
+
+
+def make_run(root: Path) -> SimpleNamespace:
+    """Write a synthetic training run and threshold file below `root`."""
+    import lightgbm
+
+    model = fitted()
+    path = root / "run"
+    path.mkdir()
+    model.booster.save_model(path / "model.txt")
+    documents = {
+        "tfidf.json": model.builder.tfidf_state(),
+        "feature_names.json": {"experiments": {}, "final": model.builder.feature_names},
+        "record.json": {
+            "run_id": "synthetic-run",
+            "git_commit": "0" * 40,
+            "git_dirty": False,
+            "lexicon_sha256": model.digest,
+            "library_versions": {"lightgbm": lightgbm.__version__},
+            "final_fit": {"model_class_order": LABELS},
+        },
+    }
+    for name, value in documents.items():
+        (path / name).write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    tau = root / "tau.json"
+    tau.write_text(json.dumps({"models": {"lightgbm": {"tau": 0.9608}}}), encoding="utf-8")
+    return SimpleNamespace(path=path, tau=tau)
+
+
+def make_package(root: Path) -> Path:
+    """Package a synthetic run below `root` and return the model directory."""
+    from smartnotice.modeling.applicability_model import package_run
+
+    run = make_run(root)
+    package_run(run.path, run.tau, root / "model")
+    return root / "model"
