@@ -112,6 +112,7 @@ Add `--tune-thresholds-on-validation` to `train` to select the thresholds that m
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |
 | `src/labeling/` | Annotation validation, Label Studio exchange, and audience rules |
+| `src/modeling/` | Audience cues, applicability features, and packaged model loading |
 | `src/app/` | Tracker API, dashboard, timeline, accounts, and source polling |
 | `notebooks/01_data_quality.ipynb` | Missing dates, privacy review, duplicates, and split checks |
 | `notebooks/02_eda.ipynb` | Email/web lengths, sentence counts, and date expressions |

@@ -146,18 +146,21 @@ Expected: all tests pass, and the wheel lists `smartnotice/modeling/applicabilit
 ```python
 class Manifest(Record):
     format_version: Literal[1] = 1
-    threshold: float            # > 0 and <= 1
+    threshold: float  # > 0 and <= 1
     class_order: list[Applicability]
     lexicon_sha256: str
     run_id: str
     training_commit: str
     library_versions: dict[str, str]
-    files: dict[str, str]       # name to SHA-256
+    files: dict[str, str]  # name to SHA-256
+
 
 def package_run(run: Path, tau: Path, output: Path) -> Manifest: ...
 
+
 class ApplicabilityModel:
     threshold: float
+
     @classmethod
     def load(cls, directory: Path) -> "ApplicabilityModel": ...
     def score(self, row: dict) -> tuple[float, float, float]: ...
@@ -290,14 +293,33 @@ Write the date, commits, input and artifact hashes, library versions, pair count
 ProfileField = Literal["cohort", "degree_level", "major", "program", "status"]
 Confirmation = Literal["yes", "no", "unsure"]
 
-class Option(Record):      value: str; label: str
-class Decision(Record):    # adds
+
+class Option(Record):
+    value: str
+    label: str
+
+
+class Decision(Record):  # adds
     lean: Literal["APPLIES", "NOT_APPLIES"] | None = None
-class Question(Record):    field: ProfileField | Literal["applies"]; prompt: str; options: list[Option] = []
-class Answer(Record):      version: int; field: ProfileField | Literal["applies"]; value: Year | Code
-class Evidence(Fields):    # adds
+
+
+class Question(Record):
+    field: ProfileField | Literal["applies"]
+    prompt: str
+    options: list[Option] = []
+
+
+class Answer(Record):
+    version: int
+    field: ProfileField | Literal["applies"]
+    value: Year | Code
+
+
+class Evidence(Fields):  # adds
     confirmation: Confirmation | None = None
-class Task(Evidence):      # adds
+
+
+class Task(Evidence):  # adds
     prediction: Decision | None = None
 ```
 
@@ -329,6 +351,7 @@ def test_threshold_and_lean(scores, label, lean):
 def test_mail_without_audience_skips_the_model():
     def fail(row):
         raise AssertionError
+
     task = assess(evidence(source="email", audience=[]), Student(), fail)
     assert (task.decision.label, task.decision.provider) == ("APPLIES", "mail-recipient")
     assert task.question is None
@@ -375,7 +398,9 @@ def test_confirmation_copy():
         "Thông báo không nêu đối tượng.\nViệc này có áp dụng cho bạn không?"
     )
     assert [(o.value, o.label) for o in quoted.options] == [
-        ("yes", "Có"), ("no", "Không"), ("unsure", "Chưa chắc"),
+        ("yes", "Có"),
+        ("no", "Không"),
+        ("unsure", "Chưa chắc"),
     ]
 
 
@@ -400,8 +425,16 @@ def test_options_cover_the_lexicon_and_normalize_names():
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("cohort", 24), ("cohort", "2024"), ("degree_level", "phd"), ("status", "yes"),
-     ("applies", "maybe"), ("applies", 2024), ("major", 2024), ("major", " ")],
+    [
+        ("cohort", 24),
+        ("cohort", "2024"),
+        ("degree_level", "phd"),
+        ("status", "yes"),
+        ("applies", "maybe"),
+        ("applies", 2024),
+        ("major", 2024),
+        ("major", " "),
+    ],
 )
 def test_answer_value_must_fit_its_field(field, value):
     with pytest.raises(ValidationError):
