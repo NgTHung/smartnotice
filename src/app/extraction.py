@@ -4,7 +4,9 @@ import base64
 import hashlib
 import re
 from collections.abc import Callable
+from datetime import date
 
+from smartnotice.labeling.validation import validate_annotation
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.preprocessing.dates import normalize_date
 from smartnotice.preprocessing.pipeline import prepare_text
@@ -13,12 +15,42 @@ from smartnotice.preprocessing.text import segment_sentences
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .contracts import MailInput, NoticeInput
+from .errors import InvalidInput, NoEvents, model_errors
 
 Extractor = Callable[[Notice], Annotation]
+MAX_EVENTS = 60
+MAX_TEXT = 16000
+TIME_FIELDS = {"hạn": "DEADLINE", "bắt đầu": "START", "diễn ra": "EVENT_TIME"}
+TIME_FIELD = re.compile(r"(Hạn|Bắt đầu|Diễn ra)\s+(.+)", re.I)
+# The parser and the timeline share these words, so a field skipped as a status note
+# always changes the event status or moves its date.
+CANCEL_WORDS = "hủy|huỷ|bãi bỏ"
+POSTPONE_WORDS = "tạm hoãn|hoãn|tạm dừng|dừng|dời|lùi|gia hạn|thông báo sau"
+CANCELLED = re.compile(rf"\b(?:{CANCEL_WORDS})\b", re.I)
+POSTPONED = re.compile(rf"\b(?:{POSTPONE_WORDS})\b", re.I)
+STATUS_FIELD = re.compile(
+    rf"(?:(?:sẽ|đã|bị|được|tạm) )*(?:{CANCEL_WORDS}|{POSTPONE_WORDS})\b.*|.*\bthông báo sau\b.*",
+    re.I,
+)
+# An audience such as `Sinh viên đã hủy học phần` is not a status, so this wider
+# form applies after the audience field only.
+STATUS_NOTE = re.compile(rf".*\b(?:đã|bị|được|tạm) (?:{CANCEL_WORDS}|{POSTPONE_WORDS})\b.*", re.I)
+DEADLINE_WORD = re.compile(r"\bhạn\b", re.I)
+# A date is new only after wording such as `sang`, `Dời lịch:` or `Gia hạn`. Without
+# it, as in `Hoãn buổi ngày 20/12/2026`, the field may name the old date.
+NEW_DATE = re.compile(
+    r"(?:\b(?:sang|đến|tới|qua|vào)\b|\b(?:dời|lùi)\b[^\d:]*:|\bgia hạn\b).{0,25}?"
+    r"(?<![\d.])(\d{1,2}[/-]\d{1,2}(?:[/-]\d{4})?|\d{1,2}\.\d{1,2}\.\d{4})(?!\d)",
+    re.I,
+)
+
+
+class NoticeTooLong(ValueError):
+    """Report prepared text above MAX_TEXT code points. Redaction can lengthen a text."""
 
 
 def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
-    """Normalize one transient input and reject empty or oversized prepared bodies.
+    """Normalize one transient input. Raise ValueError for an empty or oversized body.
 
     Web hashes cover submitted UTF-8 text. Email hashes cover original MIME bytes.
     Header identities and consent references stay outside the resulting Notice.
@@ -36,8 +68,10 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
         raw = body.encode()
         origin = "published"
     text, count, links = prepare_text(body, privacy)
-    if not text or len(text) > 16000:
-        raise ValueError("Invalid prepared notice length")
+    if not text:
+        raise ValueError("Empty prepared notice")
+    if len(text) > MAX_TEXT:
+        raise NoticeTooLong("The prepared notice is too long")
     digest = hashlib.sha256(raw).hexdigest()
     return Notice(
         doc_id=digest[:20],
@@ -56,17 +90,59 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     )
 
 
-def extract_demo(notice: Notice) -> Annotation:
-    """Read one action per line with optional audience, deadline and channel fields.
+def run_extractor(extract: Extractor, notice: Notice) -> Annotation:
+    """Return validated events, or raise a tracker error naming the failure.
 
-    Each line must fit a single prepared sentence. Reject malformed fields instead
-    of silently treating arbitrary prose as a model prediction.
+    Offsets, evidence links and time metadata follow the data contract. A notice
+    without events raises NoEvents. More than MAX_EVENTS raises InvalidInput.
+    """
+    with model_errors():
+        annotation = extract(notice)
+        if not isinstance(annotation, Annotation):
+            raise TypeError("Expected an Annotation")
+        validate_annotation(annotation, notice)
+    if not annotation.events:
+        raise NoEvents("No task was found in this notice")
+    if len(annotation.events) > MAX_EVENTS:
+        raise InvalidInput(f"A notice can hold at most {MAX_EVENTS} tasks")
+    return annotation
+
+
+def _parse_day(value: str, reference: date | None) -> tuple[date | None, bool]:
+    # The shared parser reads `/` and `-`; notices also write 15.01.2027.
+    return normalize_date(re.sub(r"(?<=\d)\.(?=\d)", "/", value), reference)
+
+
+def _is_status(value: str, index: int) -> bool:
+    if STATUS_FIELD.fullmatch(value):
+        return True
+    if TIME_FIELD.fullmatch(value):
+        # `Hạn nộp được gia hạn đến 30/12/2026` moves a date that `Hạn` alone cannot read.
+        return bool(POSTPONED.search(value) and NEW_DATE.search(value))
+    return (
+        index > 1
+        and not value.casefold().startswith(("nếu ", "hồ sơ "))
+        and STATUS_NOTE.fullmatch(value) is not None
+    )
+
+
+def extract_demo(notice: Notice) -> Annotation:
+    """Read one action per line with optional audience, date, status and channel fields.
+
+    `Hạn`, `Bắt đầu` and `Diễn ra` fields become `DEADLINE`, `START` and
+    `EVENT_TIME` arguments. A field such as `Tạm hoãn` or `Hủy` stays in the
+    sentence without a span. A status field that names its new date becomes an
+    argument instead: `DEADLINE` for wording such as `Gia hạn đến 27/12/2026`, and
+    `EVENT_TIME` for wording such as `Hoãn sang 27/12/2026`. Each line must fit a single
+    prepared sentence. Reject malformed fields instead of silently treating arbitrary
+    prose as a model prediction. Raise InvalidInput when a line does not follow the
+    format.
     """
     spans, events = [], []
     for sentence in notice.sentences:
         fields = sentence.text.split("|")
         if len(fields) < 2 or any(not f.strip() for f in fields):
-            raise ValueError("Expected a pipe-delimited action")
+            raise InvalidInput
         offset = sentence.start
         args = []
         action = f"s{len(spans)}"
@@ -75,17 +151,30 @@ def extract_demo(notice: Notice) -> Annotation:
             start = offset + field.index(value)
             offset += len(field) + 1
             span_id = f"s{len(spans)}"
+            time = TIME_FIELD.fullmatch(value)
             if index == 0:
                 label = "ACTION"
-            elif re.fullmatch(r"Hạn\s+.+", value, re.I):
+            elif _is_status(value, index):
+                moved = None if CANCELLED.search(value) else NEW_DATE.search(value)
+                if moved is None:
+                    continue
                 label = "TIME"
-                value = value.split(maxsplit=1)[1]
-                start += field.strip().index(value)
-                day, inferred = normalize_date(value, notice.reference_date)
+                start += moved.start(1)
+                # `Gia hạn` and `dời hạn` name a deadline; the timeline places other dates.
+                role = "DEADLINE" if DEADLINE_WORD.search(value) else "EVENT_TIME"
+                value = moved.group(1)
+                day, inferred = _parse_day(value, notice.reference_date)
                 args.append(
-                    Argument(
-                        span_id=span_id, role="DEADLINE", normalized_date=day, inferred=inferred
-                    )
+                    Argument(span_id=span_id, role=role, normalized_date=day, inferred=inferred)
+                )
+            elif time:
+                label = "TIME"
+                role = TIME_FIELDS[time.group(1).casefold()]
+                start += time.start(2)
+                value = time.group(2)
+                day, inferred = _parse_day(value, notice.reference_date)
+                args.append(
+                    Argument(span_id=span_id, role=role, normalized_date=day, inferred=inferred)
                 )
             else:
                 label = (

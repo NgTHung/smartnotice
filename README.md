@@ -1,6 +1,6 @@
 # SmartNotice
 
-SmartNotice prepares Vietnamese academic notices for extracting tasks, dates, and the students they apply to. The data workflow turns voluntarily supplied email and public web notices into redacted text, evidence spans, and event/profile examples for annotation and analysis.
+SmartNotice extracts tasks, dates, and the students they apply to from Vietnamese academic notices. The student tracker shows tasks in a timeline and follows later changes. The data workflow turns voluntarily supplied email and public web notices into redacted text, evidence spans, and event/profile examples for annotation and analysis.
 
 ## Install and run
 
@@ -18,13 +18,15 @@ The demo reads synthetic Vietnamese notices from `data/raw/examples/`. Its corpu
 
 ## Run the student tracker
 
-Start the session-only dashboard and FastAPI service from the repository root.
+Start the dashboard and FastAPI service from the repository root.
 
 ```powershell
 uv run uvicorn smartnotice.app.api:app --no-access-log
 ```
 
-Open [the timeline](http://127.0.0.1:8000/) and enter `2025` for the admission year. Select `Web +1` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, local watchers, model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
+Open [the timeline](http://127.0.0.1:8000/) and enter `2025` for the admission year. Select `Web +2` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, event changes, calendar subscriptions, local watchers, accounts and login, model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
+
+A timeline belongs to a temporary session unless you save it under a workspace key. The [application design](docs/system-design-2026-12-22.md) plans account-owned timelines, school subscriptions and a mail agent that redacts mail on the student's computer.
 
 Open the three notebooks with:
 
@@ -88,7 +90,7 @@ Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/ll
 
 ## Train span candidate filters
 
-Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It tunes Logistic Regression and Random Forest with grouped cross-validation inside train, refits both on train, and records validation predictions and metrics at the selected thresholds. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
+Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It tunes Logistic Regression, Random Forest and LightGBM with grouped cross-validation inside train, refits them on train, and records validation predictions and metrics at the selected thresholds. Add `--development-folds 5` to tune with grouped K-fold on train plus validation and refit on both. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
 
 ```sh
 uv run --extra ml smartnotice-candidates train --snapshot data/interim/frozen-snapshot --reviews data/annotations/span-reviews.jsonl --output reports/generated/candidate-run
@@ -96,7 +98,7 @@ uv run --extra ml smartnotice-candidates evaluate --models reports/generated/can
 uv run --extra ml smartnotice-candidates predict --models reports/generated/candidate-run/models.pkl --notices data/interim/notices.jsonl --output reports/generated/candidate-predictions.jsonl
 ```
 
-Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for both classifiers without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
+Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for Logistic Regression, Random Forest and LightGBM without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
 
 ## Find the files
 
@@ -106,10 +108,11 @@ Add `--tune-thresholds-on-validation` to `train` to select the thresholds that m
 | `data/interim/` | Redacted notices, reference dates, and sentence offsets |
 | `data/processed/` | Grouped split assignments and silver applicability pairs |
 | `data/annotations/` | Label Studio configuration and canonical annotation examples |
-| `src/collectors/` | Consented local email import and robots-aware HTML collection |
+| `src/collectors/` | Consented local email import, robots-aware HTML collection, and university page adapters |
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |
 | `src/labeling/` | Annotation validation, Label Studio exchange, and audience rules |
+| `src/app/` | Tracker API, dashboard, timeline, accounts, and source polling |
 | `notebooks/01_data_quality.ipynb` | Missing dates, privacy review, duplicates, and split checks |
 | `notebooks/02_eda.ipynb` | Email/web lengths, sentence counts, and date expressions |
 | `notebooks/03_label_analysis.ipynb` | Span/role balance, argument distance, and applicability labels |
@@ -124,6 +127,7 @@ The installed Python package is `smartnotice`. The package mapping in `pyproject
 - [Data and annotation contract](docs/interface.md)
 - [Course requirements](docs/assignment.md) and [original source documents](docs/reference/)
 - [Evaluation protocol](docs/evaluation.md)
+- [Tracker guide](docs/tracker.md) and [application design](docs/system-design-2026-12-22.md)
 - [Dated implementation plan](docs/project-plan-2026-10-20.md)
 - [Validation record](reports/validation-2026-10-20.md) and [preparation handoff check](reports/validation-2026-11-04.md)
 - [Writing guide](docs/WRITING_GUIDE.md)

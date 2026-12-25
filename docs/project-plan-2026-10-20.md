@@ -16,6 +16,12 @@ No trained model, model-quality measurement, or human agreement result is suppli
 
 ## Application and submission
 
-Add the FastAPI service and web UI around the selected models. Preserve evidence highlighting, editable predictions, confidence handling, and session-only input/profile processing. Implement calendar export, deploy to a public cloud, verify the public interaction, and prepare the source ZIP, weights, slides, and PDF report.
+The application needs selected models behind FastAPI, highlighted evidence, editable predictions, confidence handling, calendar export and a public cloud deployment. Verify the public interaction and prepare the source ZIP, weights, slides, and PDF report.
 
 Add team identity, repository/submission links, ownership, and course calendar dates when supplied. The source documents state course weeks rather than calendar deadlines.
+
+## Scope update, 2026-12-22
+
+The [tracker guide](tracker.md#manage-accounts-and-login) describes the service's login rules. Authentication alone does not change the [proposal's storage rule](assignment.md#apply-the-proposal). On 2026-12-23 the team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to keep notices, timelines and profiles after a session for users who accept the storage notice.
+
+The [application design](system-design-2026-12-22.md#build-in-steps) separates the course deployment from later work on the notice queue, school subscriptions and mail agent.

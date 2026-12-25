@@ -1,14 +1,37 @@
 services:
   tracker:
     build: .
-    environment:
-      - SMARTNOTICE_HF_TOKEN
     ports:
       - "127.0.0.1:8000:8000"
+    environment:
+      SMARTNOTICE_HF_TOKEN: ${SMARTNOTICE_HF_TOKEN:-}
+      SMARTNOTICE_REQUIRE_LOGIN: ${SMARTNOTICE_REQUIRE_LOGIN:-0}
+      SMARTNOTICE_SOURCES: ${SMARTNOTICE_SOURCES:-}
+      SMARTNOTICE_POLL_MINUTES: ${SMARTNOTICE_POLL_MINUTES:-30}
+      SMARTNOTICE_CLIENT_SESSIONS: ${SMARTNOTICE_CLIENT_SESSIONS:-32}
+      SMARTNOTICE_CLIENT_STARTS: ${SMARTNOTICE_CLIENT_STARTS:-600}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+    init: true
     read_only: true
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges:true
     tmpfs:
-      - /tmp
+      - /tmp:size=16m
+    mem_limit: 512m
+    pids_limit: 128
+    # A bad setting stops the service at startup, so do not restart it forever.
+    restart: on-failure:3
+    # Uvicorn waits 5 seconds for requests and the school feed up to 5 more.
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: 1m
+        max-file: "3"
+    volumes:
+      - saved-workspaces:/data
+
+volumes:
+  saved-workspaces:

@@ -9,6 +9,8 @@ from time import monotonic
 import httpx
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
+from .errors import InvalidInput
+
 _ENDPOINT = "https://phattruong344-smartnotice.hf.space/gradio_api/call/extract"
 
 
@@ -55,14 +57,14 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
                 or type(end) is not int
                 or not 0 <= start < end <= len(notice.text)
             ):
-                raise SpaceError
+                raise ValueError("Invalid BamiBERT evidence")
             if notice.text[start:end] != item["text"] or (index == 0) != (label == "ACTION"):
-                raise SpaceError
+                raise ValueError("Invalid BamiBERT evidence")
             sentence = next(
                 (s for s in notice.sentences if s.start <= start and end <= s.end), None
             )
             if sentence is None:
-                raise SpaceError
+                raise ValueError("Invalid BamiBERT evidence")
             evidence.add(sentence.sentence_id)
             key = start, end, label
             if key not in spans:
@@ -85,7 +87,7 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
             elif item["role"] == label:
                 arguments.append(Argument(span_id=sid))
             else:
-                raise SpaceError
+                raise ValueError("Invalid BamiBERT evidence")
         events.append(
             Event(
                 event_id=f"e{len(events)}",
@@ -107,15 +109,15 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
 def extract_bamibert(notice: Notice) -> Annotation:
     """Submit prepared web text and reference date. Reject email and invalid offsets.
 
-    Raise ValueError for unsupported inputs and SpaceError on upstream failures.
+    Raise InvalidInput for unsupported inputs and SpaceError on upstream failures.
     """
     if notice.source_type != "web" or len(notice.text) > 12000:
-        raise ValueError("Expected web text up to 12000 characters")
+        raise InvalidInput("Expected web text up to 12000 characters")
     token = os.getenv("SMARTNOTICE_HF_TOKEN")
     if not token:
         raise SpaceError
     try:
         with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
             return _annotation(notice, _request(client, notice))
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError) as exc:
+    except httpx.HTTPError as exc:
         raise SpaceError from exc

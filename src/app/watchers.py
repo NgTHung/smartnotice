@@ -1,6 +1,7 @@
 """Poll explicit operator-selected sources from a local client."""
 
 import base64
+import time
 from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
@@ -10,7 +11,7 @@ from smartnotice.collectors.web import WebCollector
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.parsers.html import parse_html
 
-from .contracts import MailInput, WebInput
+from .contracts import MailInput, NoticeInput, WebInput
 
 
 class WebWatcher(WebCollector):
@@ -18,18 +19,13 @@ class WebWatcher(WebCollector):
 
     def __init__(self, client: httpx.Client, url: str, selector: str):
         super().__init__(client)
+        self.origin(url)  # Reject an invalid URL before the first poll.
         self.url = url
         self.selector = selector
-        self.allowed_origin = self.origin(url)
-
-    def _allowed(self, url: str) -> None:
-        if self.origin(url) != self.allowed_origin:
-            raise ValueError("Redirect left the selected origin")
-        super()._allowed(url)
 
     def snapshot(self) -> WebInput:
         """Fetch selected text without inferring publication time from polling time."""
-        raw, _ = self.fetch(self.url)
+        raw, _ = self.fetch(self.url, allowed_origin=self.url)
         stream = sha256((self.url + "|" + self.selector).encode()).hexdigest()[:20]
         return WebInput(kind="web", stream=stream, text=parse_html(raw, self.selector))
 
@@ -55,3 +51,28 @@ def mail_snapshots(directory: Path, consent_ref: str) -> Iterator[MailInput]:
         yield MailInput(
             kind="email", stream=stream, eml=base64.b64encode(raw).decode(), consent_ref=consent_ref
         )
+
+
+def _is_busy(response: httpx.Response) -> bool:
+    if response.status_code != 503:
+        return False
+    try:
+        return response.json().get("code") == "busy"
+    except ValueError:
+        return True  # Uvicorn and proxies refuse excess connections without a JSON body.
+
+
+def submit(client: httpx.Client, item: NoticeInput, *, attempts: int = 60) -> None:
+    """Send one snapshot, waiting and resending it while the service is busy.
+
+    A 503 without a JSON body also counts as busy.
+    Wait for Retry-After seconds, five by default and at most one minute. Other
+    failures, and a service busy on every attempt, raise HTTPStatusError.
+    """
+    for attempt in range(1, attempts + 1):
+        response = client.post("/v1/notices", json=item.model_dump(mode="json"))
+        if not _is_busy(response) or attempt == attempts:
+            break
+        delay = response.headers.get("retry-after", "")
+        time.sleep(min(int(delay), 60) if delay.isdecimal() else 5)
+    response.raise_for_status()

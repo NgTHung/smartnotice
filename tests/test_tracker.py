@@ -189,8 +189,11 @@ def test_demo_web_and_mail_feeds_finish_without_duplicates(client):
         url = f"/v1/watchers/{source}/poll"
         result = client.post(url).json()
         assert result["changes"][-1]["kind"] == "revised"
+        while source in result["pending_feeds"]:
+            result = client.post(url).json()
         assert client.post(url).json() == result
-    assert len(result["events"]) == len(initial["events"])
+    # The last mail arrives in a new thread and waits as a suggested merge.
+    assert len(result["events"]) == len(initial["events"]) + 1
 
 
 def test_openapi_matches_export_and_static_assets(client):
@@ -256,5 +259,39 @@ def test_space_opt_in(client, monkeypatch):
         assert task["extractor"] == "bamibert-space"
     assert calls == ["POST", "GET"]
     event["action"]["end"] = 2
-    assert client.post("/v1/notices", json=dict(data, stream="other")).status_code == 503
+    assert client.post("/v1/notices", json=dict(data, stream="other")).status_code == 502
     assert len(client.get("/v1/timeline").json()["events"]) == 1
+
+
+def test_bamibert_replay_is_separate_from_demo(client, monkeypatch):
+    from smartnotice.app import api
+    from smartnotice.app.extraction import extract_demo
+
+    calls = []
+
+    def remote(notice):
+        calls.append(notice.doc_id)
+        return extract_demo(notice).model_copy(update={"annotator_id": "bamibert-space"})
+
+    monkeypatch.setattr(api, "extract_bamibert", remote)
+    data = dict(kind="web", stream="course", text=TEXT)
+    for enabled in (False, True, True):
+        response = client.post("/v1/notices", json=dict(data, use_bamibert=enabled))
+        assert response.status_code == 200
+    assert len(calls) == 1
+
+
+def test_bamibert_rejects_email_and_oversized_text(client, monkeypatch):
+    from smartnotice.app import bamibert
+
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    monkeypatch.setattr(bamibert.httpx, "Client", lambda **kw: pytest.fail("unexpected request"))
+    mail = dict(
+        kind="email",
+        stream="test",
+        eml=base64.b64encode(b"Subject: demo\r\n\r\nTest").decode(),
+        consent_ref="synthetic",
+    )
+    web = dict(kind="web", stream="test", text="a" * 12001)
+    for data in (mail, web):
+        assert client.post("/v1/notices", json=dict(data, use_bamibert=True)).status_code == 422

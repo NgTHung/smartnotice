@@ -1,8 +1,11 @@
 """Verify local feed boundaries with synthetic MIME and mocked HTTP."""
 
+import gzip
+
 import httpx
 import pytest
-from smartnotice.app.watchers import WebWatcher, mail_snapshots
+from smartnotice.app.contracts import WebInput
+from smartnotice.app.watchers import WebWatcher, mail_snapshots, submit
 
 
 def test_mail_threads_use_private_stable_keys(tmp_path):
@@ -15,6 +18,65 @@ def test_mail_threads_use_private_stable_keys(tmp_path):
     assert "example" not in first.stream
     with pytest.raises(ValueError):
         list(mail_snapshots(tmp_path, " "))
+
+
+def test_submit_waits_for_a_busy_service_and_resends_the_same_item(monkeypatch):
+    delays, bodies = [], []
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", delays.append)
+
+    def respond(request):
+        bodies.append(request.content)
+        if len(bodies) < 3:
+            return httpx.Response(503, headers={"Retry-After": "7"}, json={"code": "busy"})
+        return httpx.Response(200, json={})
+
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    transport = httpx.MockTransport(respond)
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        submit(client, item)
+    assert delays == [7, 7]
+    assert len(bodies) == 3 and len(set(bodies)) == 1
+
+
+def test_submit_retries_a_plain_text_503(monkeypatch):
+    # Uvicorn sends this body when it reaches its connection limit.
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", lambda _: None)
+    replies = [httpx.Response(503, text="Service Unavailable"), httpx.Response(200, json={})]
+    transport = httpx.MockTransport(lambda request: replies.pop(0))
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        submit(client, item)
+    assert not replies
+
+
+def test_submit_does_not_retry_other_plain_text_errors(monkeypatch):
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", lambda _: None)
+    replies = [httpx.Response(502, text="Bad Gateway")]
+    transport = httpx.MockTransport(lambda request: replies.pop(0))
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            submit(client, item)
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "attempts"),
+    [(503, "busy", 4), (503, "model_unavailable", 1), (422, "no_events", 1)],
+)
+def test_submit_stops_on_permanent_or_repeated_failures(monkeypatch, status, code, attempts):
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", lambda _: None)
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(status, json={"code": code})
+
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    transport = httpx.MockTransport(respond)
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            submit(client, item, attempts=4)
+    assert len(calls) == attempts
 
 
 def test_watcher_applies_robots_selector_and_origin(monkeypatch):
@@ -41,3 +103,42 @@ def test_watcher_applies_robots_selector_and_origin(monkeypatch):
         with pytest.raises(ValueError, match="origin"):
             WebWatcher(client, root + "/redirect", "article").snapshot()
         assert hits == ["/robots.txt", "/notice", "/robots.txt", "/robots.txt", "/redirect"]
+
+
+def test_watcher_rejects_an_invalid_url_at_construction():
+    with httpx.Client() as client:
+        with pytest.raises(ValueError):
+            WebWatcher(client, "ftp://web.invalid/notice", "article")
+
+
+def test_watcher_reads_compressed_vietnamese_pages(monkeypatch):
+    monkeypatch.setattr("smartnotice.collectors.web.time.sleep", lambda _: None)
+    page = "<article>Nộp hồ sơ học bổng trước ngày 23/12/2026.</article>"
+
+    def respond(request):
+        body = "User-agent: *\nAllow: /" if request.url.path == "/robots.txt" else page
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8", "content-encoding": "gzip"},
+            stream=httpx.ByteStream(gzip.compress(body.encode())),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        snapshot = WebWatcher(client, "https://web.invalid/notice", "article").snapshot()
+    assert snapshot.text == "Nộp hồ sơ học bổng trước ngày 23/12/2026."
+
+
+def test_watcher_accepts_an_explicit_default_port(monkeypatch):
+    monkeypatch.setattr("smartnotice.collectors.web.time.sleep", lambda _: None)
+
+    def respond(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.url.path == "/old":
+            return httpx.Response(301, headers={"location": "https://web.invalid:443/new"})
+        return httpx.Response(
+            200, headers={"content-type": "text/html"}, text="<article>Test</article>"
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert WebWatcher(client, "https://web.invalid/old", "article").snapshot().text == "Test"

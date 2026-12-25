@@ -48,7 +48,7 @@ A `SpanReview` records a human check of all six span labels for the document, in
 
 `build_candidate_targets` rejects stale input hashes, invalid offsets, duplicate candidate pairs, and mixed generator versions. With a matching review, `target=1` requires exact boundaries and the same label as the annotation. All other candidates receive `0`. Diagnostic precedence is `exact`, `wrong_label` at identical boundaries, `boundary` for a same-label overlap at different boundaries, `overlap_other_label`, then `no_overlap`. Without a supplied review, `target` is null and `match_status` is `unverified`. Target rows and annotation-derived fields stay outside model features.
 
-The candidate experiment writes private UTF-8 JSONL predictions. Training and evaluation rows extend the target record with `system`, `score`, `threshold`, and the binary `prediction`. Inference uses candidate keys and rule IDs in place of gold fields and reports both combined model decisions. Neither export stores span text. Resolve each row against its document ID, text hash, and half-open offsets. Training and evaluation reports record split and input provenance. Checkpoints and reports record `threshold_source` as `train_group_cv`, `fixed_default`, or `validation`. The training report describes cross-validation in `group_cv`. A prepared source group must map to a single frozen group within each evaluated split. Inference writes `<output>.report.json` with the checkpoint and input hashes, run mode, document count, and prediction row count. Each input notice's `synthetic` flag must match the checkpoint. Commands reject existing outputs.
+The candidate experiment writes private UTF-8 JSONL predictions. Training and evaluation rows extend the target record with `system`, `score`, `threshold`, and the binary `prediction`. Inference uses candidate keys and rule IDs in place of gold fields and reports every combined model decision. Neither export stores span text. Resolve each row against its document ID, text hash, and half-open offsets. Training and evaluation reports record split and input provenance. Checkpoints and reports record `threshold_source` as `train_group_cv`, `fixed_default`, `validation`, or `development_group_cv`. The training report describes cross-validation in `group_cv`. A prepared source group must map to a single frozen group within each evaluated split. Inference writes `<output>.report.json` with the checkpoint and input hashes, run mode, document count, and prediction row count. Each input notice's `synthetic` flag must match the checkpoint. Commands reject existing outputs.
 
 ## Describe an event
 
@@ -103,15 +103,27 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 
 ### Optional BamiBERT web imports
 
-Set SMARTNOTICE_HF_TOKEN on the backend to a read token scoped to the private
-phattruong344/SmartNotice Space. Restart the server or recreate the Compose service.
-Keep the tracker on localhost. Session creation is open and does not enforce a GPU quota.
-Never place the token in browser code or commit it.
+Set `SMARTNOTICE_HF_TOKEN` on the backend to a read token scoped to the private
+`phattruong344/SmartNotice` Space. Restart the server or recreate the Compose service.
+Keep the token out of browser code and version control. Anyone with import access can
+consume the server account's GPU quota. Require login before exposing this service.
 
-In Add notice, select Use BamiBERT and enter authorized synthetic or reviewed web text.
-POST /v1/notices accepts the boolean use_bamibert on web inputs only (default false).
-Only prepared text (up to 12,000 characters) and publication date go to the Space.
-Email and demo feeds stay local. The backend checks offsets against prepared text.
-A missing token or unavailable Space returns 503. Existing tracker rules reject empty
-event lists and ambiguous deadlines. The extractor field identifies bamibert-space.
-The eligibility decision remains separate. The Space currently returns no confidence scores.
+In **Add notice**, select **Use BamiBERT** for synthetic text or reviewed web content
+approved for this provider. The equivalent `POST /v1/notices` request is
+
+```json
+{
+  "kind": "web",
+  "stream": "sample",
+  "text": "Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.",
+  "reference_date": "2026-12-01",
+  "use_bamibert": true
+}
+```
+
+Only prepared text (up to 12,000 characters) and the optional publication date go to
+the Space. The flag defaults to false. Email, background polling and demo feeds do
+not call the Space. Local and BamiBERT imports use separate replay keys and share
+the same concurrency limits. Invalid evidence returns 502. Missing credentials or an
+unavailable Space return 503. The tracker identifies predictions with
+`extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.
