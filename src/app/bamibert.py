@@ -9,7 +9,7 @@ from time import monotonic
 import httpx
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
-from .errors import InvalidInput
+from .errors import InvalidInput, ModelUnavailable
 
 _ENDPOINT = "https://phattruong344-smartnotice.hf.space/gradio_api/call/extract"
 
@@ -106,6 +106,11 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
     )
 
 
+def configured() -> bool:
+    """Return whether the server has a nonempty Space credential."""
+    return bool(os.getenv("SMARTNOTICE_HF_TOKEN", "").strip())
+
+
 def extract_bamibert(notice: Notice) -> Annotation:
     """Submit prepared web text and reference date. Reject email and invalid offsets.
 
@@ -113,9 +118,9 @@ def extract_bamibert(notice: Notice) -> Annotation:
     """
     if notice.source_type != "web" or len(notice.text) > 12000:
         raise InvalidInput("Expected web text up to 12000 characters")
-    token = os.getenv("SMARTNOTICE_HF_TOKEN")
+    token = os.getenv("SMARTNOTICE_HF_TOKEN", "").strip()
     if not token:
-        raise SpaceError
+        raise ModelUnavailable("BamiBERT is not configured on this server.")
     try:
         with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
             return _annotation(notice, _request(client, notice))

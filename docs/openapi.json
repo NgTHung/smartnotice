@@ -125,6 +125,11 @@
         "additionalProperties": false,
         "description": "Return the current profile, dated then undated tasks, and ordered history.\n\n`calendar` holds the subscription path after the user saves the workspace.",
         "properties": {
+          "bamibert_available": {
+            "default": false,
+            "title": "Bamibert Available",
+            "type": "boolean"
+          },
           "calendar": {
             "anyOf": [
               {
@@ -247,6 +252,7 @@
             "enum": [
               "created",
               "revised",
+              "reextracted",
               "edited",
               "reassessed",
               "ignored",
@@ -1204,6 +1210,11 @@
           "event_text": {
             "title": "Event Text",
             "type": "string"
+          },
+          "extraction_review": {
+            "default": false,
+            "title": "Extraction Review",
+            "type": "boolean"
           },
           "extractor": {
             "title": "Extractor",

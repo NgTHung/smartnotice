@@ -294,3 +294,35 @@ def test_full_session_and_service_report_distinct_codes():
             _open(client)
         response = client.post("/v1/sessions", json={})
         assert (response.status_code, response.json()["code"]) == (503, "busy")
+
+
+def test_remote_slots_and_budget_are_independent_of_local_imports(pool, monkeypatch):
+    remote = HeldExtractor(TEXT)
+    monkeypatch.setattr(service, "extract_bamibert", remote)
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    data = dict(kind="web", stream="course", text=TEXT, use_bamibert=True)
+    with TestClient(create_app(max_extractions=1)) as client:
+        first, second = _open(client), _open(client)
+        pending = pool.submit(client.post, "/v1/notices", headers=first, json=data)
+        try:
+            assert remote.started[TEXT].wait(WAIT)
+            assert _import(client, second).status_code == 200
+            assert client.post("/v1/notices", headers=second, json=data).status_code == 503
+        finally:
+            remote.release[TEXT].set()
+            assert pending.result(WAIT).status_code == 200
+
+
+def test_remote_quota_is_shared_across_sessions(monkeypatch):
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    monkeypatch.setattr(service, "extract_bamibert", extract_demo)
+    monkeypatch.setattr(service, "REMOTE_IMPORTS_PER_HOUR", 1, raising=False)
+    data = dict(kind="web", stream="course", text=TEXT, use_bamibert=True)
+    with TestClient(create_app()) as client:
+        first, second = _open(client), _open(client)
+        for _ in range(2):
+            assert client.post("/v1/notices", headers=first, json=data).status_code == 200
+        limited = client.post("/v1/notices", headers=second, json=data)
+        assert limited.status_code == 429
+        assert int(limited.headers["retry-after"]) > 0
+        assert _import(client, second).status_code == 200

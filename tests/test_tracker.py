@@ -242,7 +242,9 @@ def test_space_opt_in(client, monkeypatch):
         kind="web", stream="test", text=text, reference_date="2026-12-01", use_bamibert=True
     )
     monkeypatch.delenv("SMARTNOTICE_HF_TOKEN", raising=False)
-    assert client.post("/v1/notices", json=data).status_code == 503
+    assert client.get("/v1/timeline").json()["bamibert_available"] is False
+    missing = client.post("/v1/notices", json=data)
+    assert missing.status_code == 503 and "not configured" in missing.json()["detail"]
     constructor = httpx.Client
     monkeypatch.setattr(
         bamibert.httpx,
@@ -250,6 +252,7 @@ def test_space_opt_in(client, monkeypatch):
         lambda **kw: constructor(transport=httpx.MockTransport(serve), **kw),
     )
     monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    assert client.get("/v1/timeline").json()["bamibert_available"] is True
     assert client.post("/v1/notices", json=dict(data, use_bamibert=False)).status_code == 422
     assert not calls
     for _ in range(2):
@@ -273,6 +276,7 @@ def test_bamibert_replay_is_separate_from_demo(client, monkeypatch):
         calls.append(notice.doc_id)
         return extract_demo(notice).model_copy(update={"annotator_id": "bamibert-space"})
 
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
     monkeypatch.setattr(api, "extract_bamibert", remote)
     data = dict(kind="web", stream="course", text=TEXT)
     for enabled in (False, True, True):
@@ -295,3 +299,79 @@ def test_bamibert_rejects_email_and_oversized_text(client, monkeypatch):
     web = dict(kind="web", stream="test", text="a" * 12001)
     for data in (mail, web):
         assert client.post("/v1/notices", json=dict(data, use_bamibert=True)).status_code == 422
+
+
+@pytest.fixture
+def remote_import(client, monkeypatch):
+    from smartnotice.app import bamibert
+
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+
+    def submit(text, rows):
+        def span(value, label, offset=0):
+            i = text.index(value, offset)
+            return dict(start=i, end=i + len(value), label=label, text=value)
+
+        events = []
+        pos = 0
+        for action, dates in rows:
+            anchor = span(action, "ACTION", pos)
+            pos = anchor["end"]
+            args = [
+                dict(**span(value, "TIME", pos), role="DEADLINE", date=day, inferred_year=False)
+                for value, day in dates
+            ]
+            events.append(dict(action=anchor, arguments=args))
+        monkeypatch.setattr(bamibert, "_request", lambda *_: {"events": events})
+        result = client.post(
+            "/v1/notices", json=dict(kind="web", stream="course", text=text, use_bamibert=True)
+        )
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    return submit
+
+
+def test_penalty_does_not_cancel_remote_task(remote_import):
+    text = "Sinh viên nộp học phí trước ngày 25/12/2026, quá hạn sẽ bị hủy kết quả đăng ký."
+    task = remote_import(text, [("nộp học phí", [("25/12/2026", "2026-12-25")])])["events"][0]
+    assert task["source_status"] == "scheduled" and task["due"] == "2026-12-25"
+
+
+def test_switch_preserves_edit_and_allows_switch_back(client, remote_import):
+    task = _post(client)["events"][0]
+    assert (
+        client.patch(
+            "/v1/events/" + task["id"], json={"version": 1, "due": "2026-12-24"}
+        ).status_code
+        == 200
+    )
+    remote = remote_import(TEXT, [("Đăng ký học phần", [])])
+    local = _post(client)
+    for board in (remote, local):
+        assert board["events"][0]["due"] == "2026-12-24"
+        assert board["events"][0]["edited"] == ["due"]
+        assert not board["changes"][-1]["alerts"]
+        assert board["changes"][-1]["kind"] == "reextracted"
+    assert local["events"][0]["extractor"] == task["extractor"]
+
+
+@pytest.mark.parametrize("repeat_action", [False, True])
+def test_ambiguous_remote_tasks_keep_other_events(remote_import, repeat_action):
+    dates = [("20/12/2026", "2026-12-20"), ("25/12/2026", "2026-12-25")]
+    text = (
+        "Nộp hồ sơ trước 20/12/2026, "
+        + ("Nộp hồ sơ " if repeat_action else "")
+        + "bản giấy trước 25/12/2026. Đăng ký ngay."
+    )
+    rows = (
+        [("Nộp hồ sơ", dates[:1]), ("Nộp hồ sơ", dates[1:])]
+        if repeat_action
+        else [("Nộp hồ sơ", dates)]
+    )
+    board = remote_import(text, rows + [("Đăng ký", [])])
+    tasks = {t["action"]: t for t in board["events"]}
+    assert tasks["Nộp hồ sơ"]["due"] is None
+    assert tasks["Nộp hồ sơ"]["extraction_review"]
+    assert not tasks["Đăng ký"]["extraction_review"]
+    assert len(tasks["Nộp hồ sơ"]["arguments"]) == 2

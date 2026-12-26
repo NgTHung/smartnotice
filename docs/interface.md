@@ -106,7 +106,7 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 Set `SMARTNOTICE_HF_TOKEN` on the backend to a read token scoped to the private
 `phattruong344/SmartNotice` Space. Restart the server or recreate the Compose service.
 Keep the token out of browser code and version control. Anyone with import access can
-consume the server account's GPU quota. Require login before exposing this service.
+consume the server account's GPU quota. Keep the dashboard local or behind an authenticated proxy. Its UI has no login form.
 
 In **Add notice**, select **Use BamiBERT** for synthetic text or reviewed web content
 approved for this provider. The equivalent `POST /v1/notices` request is
@@ -123,7 +123,16 @@ approved for this provider. The equivalent `POST /v1/notices` request is
 
 Only prepared text (up to 12,000 characters) and the optional publication date go to
 the Space. The flag defaults to false. Email, background polling and demo feeds do
-not call the Space. Local and BamiBERT imports use separate replay keys and share
-the same concurrency limits. Invalid evidence returns 502. Missing credentials or an
+not call the Space. The board exposes availability as `bamibert_available` without returning credentials.
+Local and remote imports have independent concurrency limits. A process accepts up to
+12 remote attempts per rolling hour across sessions, including failed outbound calls.
+Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
+The counter resets on restart. Use a shared proxy limit for multiple workers.
+
+Switching extractors on the same document and reference date records `reextracted`
+for matched tasks and keeps user corrections. Repeated deadlines stay in the evidence
+with no automatic deadline. Repeated actions share one task with no automatic dates.
+Both cases set `extraction_review`. The Space does not predict school status, so
+the tracker skips the demo cancellation and postponement rules for its prose. Invalid evidence returns 502. Missing credentials or an
 unavailable Space return 503. The tracker identifies predictions with
 `extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.
