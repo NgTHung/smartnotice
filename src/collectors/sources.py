@@ -82,6 +82,24 @@ SOURCES = {
 }
 
 
+def page_url(url: str, source: Source) -> str | None:
+    """Return the normalized address of a page on the source's site.
+
+    Remove the fragment, normalize the default port and keep the query, which can
+    identify an article. Return None for the listing itself, another origin, embedded
+    credentials, a malformed address or a file.
+    """
+    origin = WebCollector.origin(source.listing_url)
+    try:
+        target = urlsplit(urldefrag(url.strip())[0])
+        if WebCollector.origin(target.geturl()) != origin or FILE_PATH.search(target.path):
+            return None
+    except ValueError:
+        return None
+    page = urlunsplit((*urlsplit(origin)[:2], target.path or "/", target.query, ""))
+    return page if page != source.listing_url else None
+
+
 def _listed_date(anchor: Tag, selector: str | None) -> date | None:
     entry = anchor.css.closest(selector) if selector else None
     if entry is None:
@@ -100,23 +118,14 @@ def discover_links(raw: bytes, url: str, source: Source) -> list[ArticleLink]:
     look like a listing without news.
     """
     soup = BeautifulSoup(raw, "html.parser")
-    origin = WebCollector.origin(source.listing_url)
     found: dict[str, ArticleLink] = {}
     for anchor in soup.select(source.link_selector):
         try:
-            target = urlsplit(urldefrag(urljoin(url, anchor["href"].strip()))[0])
-            if WebCollector.origin(target.geturl()) != origin:
-                continue
+            link = page_url(urljoin(url, anchor["href"].strip()), source)
         except ValueError:
             continue
-        link = urlunsplit((*urlsplit(origin)[:2], target.path or "/", target.query, ""))
         title = unicodedata.normalize("NFC", anchor.get_text(" ", strip=True))
-        if (
-            not title
-            or FILE_PATH.search(target.path)
-            or link in found
-            or link in {url, source.listing_url}
-        ):
+        if link is None or not title or link in found or link == url:
             continue
         found[link] = ArticleLink(
             link, title, title_reason(title), _listed_date(anchor, source.entry_selector)

@@ -44,7 +44,6 @@ from .contracts import (
     Login,
     LoginRequest,
     Merge,
-    NoticeInput,
     SchoolNotice,
     SchoolSource,
     Session,
@@ -52,6 +51,7 @@ from .contracts import (
     Snapshot,
     Source,
     Student,
+    Submission,
 )
 from .decisions import Predictor, demo_decision
 from .errors import (
@@ -187,7 +187,7 @@ def create_app(
 
     With schools, the app starts and stops the polling threads and lists the public
     notices. A feed starts once, so the app then supports a single lifespan. These
-    notices reach neither the extractor nor a workspace.
+    notices reach neither the extractor nor a workspace unless a user submits the URL.
 
     clients bounds the sessions of each network address, by default with ClientLimit().
     """
@@ -294,6 +294,16 @@ def create_app(
                 session.workspace.importing = False
                 session.touched = monotonic()
 
+    def prepare(data: Submission) -> tuple[str, Notice]:
+        if data.kind == "url":
+            if schools is None:
+                raise InvalidInput("This server follows no school site")
+            return schools.read_page(data.url)
+        try:
+            return data.stream, prepare_input(data)
+        except (ValueError, LookupError) as exc:
+            raise InvalidInput from exc
+
     def run_limited(notice: Notice) -> Annotation:
         if not slots.acquire(blocking=False):
             raise Busy("The extractor is busy. Retry shortly.")
@@ -325,7 +335,7 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="1.3.0",
+        version="1.4.0",
         lifespan=lifespan,
         description="Academic task timeline. Default predictions use demo rules.",
         responses={
@@ -539,19 +549,16 @@ def create_app(
             return space.tracker.changes[after:]
 
     @app.post("/v1/notices", tags=["ingestion"])
-    def ingest(data: NoticeInput, session: Current) -> Board:
-        """Process web text or a consent-referenced MIME snapshot idempotently."""
+    def ingest(data: Submission, session: Current) -> Board:
+        """Process web text, a school page or a consent-referenced MIME snapshot idempotently."""
         with one_import(session):
-            try:
-                notice = prepare_input(data)
-            except (ValueError, LookupError) as exc:
-                raise InvalidInput from exc
+            stream, notice = prepare(data)
             with session.use() as space:
-                if not space.tracker.accepts(data.stream, notice):
+                if not space.tracker.accepts(stream, notice):
                     return publish(space)  # A retry also repeats a failed save.
             annotation = run_limited(notice)
             with session.use() as space:
-                space.tracker.commit(data.stream, notice, annotation)
+                space.tracker.commit(stream, notice, annotation)
                 return publish(space)
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])

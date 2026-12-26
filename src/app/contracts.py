@@ -19,6 +19,8 @@ ErrorCode = Literal[
     "too_large",
     "rate_limited",
     "invalid_input",
+    "page_rejected",
+    "page_unavailable",
     "no_events",
     "model_invalid_output",
     "model_unavailable",
@@ -90,7 +92,19 @@ class MailInput(Record):
     consent_ref: Code
 
 
+class UrlInput(Record):
+    """Submit the address of a page from a source that this server follows.
+
+    The server reads the page and derives the stream from its address, so submitting
+    a changed page again revises its tasks.
+    """
+
+    kind: Literal["url"]
+    url: str = Field(min_length=1, max_length=2000)
+
+
 NoticeInput = Annotated[WebInput | MailInput, Field(discriminator="kind")]
+Submission = Annotated[WebInput | MailInput | UrlInput, Field(discriminator="kind")]
 
 
 class Student(Record):

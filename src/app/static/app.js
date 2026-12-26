@@ -394,13 +394,35 @@ function schoolSection(source, notices) {
     notices.length ? el('ul', 'schools', ...notices.map(schoolNotice)) : el('p', 'muted', 'No notice to show yet.'));
 }
 
+function pageForm() {
+  const url = Object.assign(el('input', ''), {type: 'url', required: true, maxLength: 2000, placeholder: 'https://'});
+  const submit = el('button', 'primary', 'Read page');
+  const progress = el('p', 'muted');
+  progress.setAttribute('role', 'status');
+  return form(() => run(async () => {
+    submit.disabled = true;
+    $('.error').textContent = '';
+    progress.textContent = 'Reading the page. This can take half a minute…';
+    try {
+      const next = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
+      filter = 'All';
+      selected = next.changes.at(-1)?.event_id;
+      return next;
+    } finally {
+      submit.disabled = false;
+      progress.textContent = '';
+    }
+  }), el('label', '', 'Add tasks from a page of these schools', url), progress, submit);
+}
+
 const showSchools = () => run(async () => {
   const list = await request('sources');
   const notices = await Promise.all(list.map(source => request('sources/' + source.id + '/notices')));
   dialog('School notices', el('p', 'muted', list.length
     ? 'Collected automatically from public pages. Open the original before acting: dates are not verified, ' +
-      'and these notices do not change your timeline.'
+      'and these notices change your timeline only when you add their address here.'
     : 'This server does not follow any school page.'),
+    ...(list.length ? [pageForm()] : []),
     el('div', 'school-list', ...list.map((source, i) => schoolSection(source, notices[i]))));
 });
 

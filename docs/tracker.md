@@ -45,7 +45,7 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `POST /v1/auth/login` | Exchange a username and password for a login token. |
 | `POST /v1/auth/logout` | End the login sent as the bearer token and the sessions opened with it. |
 | `GET /v1/timeline` | Return the profile, current events, ordered changes, remaining demo snapshots and the saved calendar path. Undated events sort last. |
-| `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each input needs a non-identifying stream ID. |
+| `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each of these needs a non-identifying stream ID. Send `{"kind":"url","url":"<address>"}` for a [page of a followed school](#add-a-school-page). |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
 | `GET /v1/changes?after=2` | Return transitions with a session sequence above 2. Use the last received sequence as the next cursor. |
 | `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
@@ -153,7 +153,17 @@ Compose passes both variables to the container. An unknown source or an invalid 
 
 All sessions share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
 
-The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline on their own, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+
+### Add a school page
+
+Open `School notices` and enter the address of a notice to read its tasks into the current timeline. The service accepts pages on the site of an enabled source only, and refuses any other address before sending a request. Paste the text of other pages instead.
+
+The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks. The date on the page is unverified, so a deadline without a year stays unresolved.
+
+A copy that the service read in the last 10 minutes answers without a request. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. The service reads four submitted pages at a time and requests at most 60 an hour from one source. When a site asks for a pause, submissions wait too.
+
+The default extractor reads only the pipe-delimited format. An ordinary school page therefore returns `invalid_input` until the service runs with a [selected model](#connect-the-selected-models).
 
 ## Subscribe to a calendar
 
@@ -182,13 +192,15 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 409 | `session_full` | Start a new session. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
+| 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `rate_limited` | Wait for the `Retry-After` seconds before starting a session. This network holds or starts too many. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network holds or starts too many sessions, or too many pages of one school were submitted. |
 | 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. The username or the client address made too many attempts. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
+| 502 | `page_unavailable` | Retry later, after the `Retry-After` seconds if given. The school site failed or asked for a pause. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, or the extractor, session pool or login check is full. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, the school site is slow, or the extractor, page readers, session pool or login check is full. |
 | 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
