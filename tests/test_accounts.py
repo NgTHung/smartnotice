@@ -16,6 +16,7 @@ from smartnotice.app.accounts import LOGIN_SECONDS, Accounts, LoginThrottle, log
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit, client_key
 from smartnotice.app.store import Store
+from smartnotice.app.vault import create_key_file
 from smartnotice.cli import main
 
 USER = "student-01"
@@ -442,7 +443,9 @@ def test_unclear_login_setting_stops_startup(monkeypatch):
 
 @pytest.fixture
 def cli(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("SMARTNOTICE_ACCOUNTS", str(tmp_path / "cli.sqlite3"))
+    create_key_file(tmp_path / "data.key")
+    monkeypatch.setenv("SMARTNOTICE_DATA_KEY_FILE", str(tmp_path / "data.key"))
+    monkeypatch.setenv("SMARTNOTICE_DATABASE", str(tmp_path / "cli.sqlite3"))
 
     def run(*args, password=None):
         if password is not None:

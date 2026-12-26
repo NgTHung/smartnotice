@@ -1,0 +1,373 @@
+"""Check encrypted, account-owned storage with invented credentials and text."""
+
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+from smartnotice.app import accounts as module
+from smartnotice.app.accounts import Accounts
+from smartnotice.app.database import RETENTION_SECONDS, connect, open_from_env
+from smartnotice.app.vault import DecryptionError, Vault, create_key_file, key_id
+from smartnotice.app.workspaces import AccountWorkspaces
+from smartnotice.cli import main
+
+ANN, BINH = "student-01", "student-02"
+PASSWORD = "mật khẩu thử nghiệm"
+STATE, OTHER_STATE = '{"events":["Nộp hồ sơ học bổng"]}', '{"events":["Đóng học phí"]}'
+TOKEN, OTHER_TOKEN = "a" * 32, "b" * 32
+DAY = 24 * 3600
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def cheap_hashes(monkeypatch):
+    monkeypatch.setattr(module, "SCRYPT", (2**4, 8, 1))
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def key_file(tmp_path):
+    path = tmp_path / "keys" / "data.key"
+    create_key_file(path)
+    return path
+
+
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "smartnotice.sqlite3"
+
+
+@pytest.fixture
+def accounts(path, clock):
+    return Accounts(path, clock=clock)
+
+
+@pytest.fixture
+def workspaces(path, key_file, clock):
+    return AccountWorkspaces(path, Vault.read(key_file), clock=clock)
+
+
+def identify(accounts, username):
+    """Return the ID that a login of this account resolves to."""
+    return accounts.owner(module.token_hash(accounts.login(username, PASSWORD)))
+
+
+@pytest.fixture
+def owners(accounts, workspaces):
+    """Give two accounts a workspace with a calendar."""
+    result = []
+    for name, state, token in ((ANN, STATE, TOKEN), (BINH, OTHER_STATE, OTHER_TOKEN)):
+        accounts.add(name, PASSWORD)
+        owner = identify(accounts, name)
+        workspaces.create(owner, state, 1)
+        assert workspaces.set_calendar(owner, token)
+        result.append(owner)
+    return result
+
+
+def rows(path, table):
+    with connect(path) as db:
+        return db.execute(f"SELECT * FROM {table}").fetchall()
+
+
+def test_each_account_reads_only_its_own_workspace(workspaces, owners):
+    ann, binh = owners
+    assert (workspaces.load(ann), workspaces.calendar(ann)) == (STATE, TOKEN)
+    assert (workspaces.load(binh), workspaces.calendar(binh)) == (OTHER_STATE, OTHER_TOKEN)
+    assert workspaces.by_calendar(TOKEN) == STATE
+    assert workspaces.by_calendar(OTHER_TOKEN) == OTHER_STATE
+
+
+def test_changes_of_one_account_leave_the_other_untouched(path, workspaces, owners):
+    ann, binh = owners
+    before = [row for row in rows(path, "workspaces") if row[0] == binh]
+    assert workspaces.save(ann, '{"events":[]}')
+    assert workspaces.set_calendar(ann, "c" * 32)
+    workspaces.delete(ann)
+    assert [row for row in rows(path, "workspaces")] == before
+    assert workspaces.load(ann) is None and workspaces.by_calendar("c" * 32) is None
+
+
+@pytest.mark.parametrize("name", ["", "%", ANN, "0" * 32, "' OR 1=1 --"])
+def test_an_unknown_id_reaches_no_workspace(path, workspaces, owners, name):
+    before = rows(path, "workspaces")
+    assert workspaces.load(name) is None and workspaces.calendar(name) is None
+    assert not workspaces.save(name, "{}") and not workspaces.set_calendar(name, "d" * 32)
+    workspaces.delete(name)
+    with pytest.raises(ValueError):
+        workspaces.create(name, "{}", 1)
+    assert rows(path, "workspaces") == before
+
+
+def test_two_accounts_cannot_share_a_calendar_token(workspaces, owners):
+    with pytest.raises(Exception, match="UNIQUE"):
+        workspaces.set_calendar(owners[1], TOKEN)
+    assert workspaces.by_calendar(TOKEN) == STATE
+
+
+def test_a_second_workspace_does_not_replace_the_first(workspaces, owners):
+    with pytest.raises(ValueError):
+        workspaces.create(owners[0], "{}", 2)
+    assert workspaces.load(owners[0]) == STATE
+
+
+def test_a_new_calendar_token_disables_the_old_one(workspaces, owners):
+    assert workspaces.set_calendar(owners[0], "c" * 32)
+    assert workspaces.by_calendar(TOKEN) is None and workspaces.by_calendar("c" * 32) == STATE
+    assert workspaces.set_calendar(owners[0], None)
+    assert workspaces.calendar(owners[0]) is None and workspaces.by_calendar("c" * 32) is None
+
+
+def test_deleting_an_account_removes_every_private_row(path, accounts, workspaces, owners):
+    ann, binh = owners
+    accounts.delete(ANN)
+    with connect(path) as db:
+        tables = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        assert set(tables) == {"accounts", "logins", "workspaces"}
+        for table in tables:
+            found = db.execute(f"SELECT * FROM {table}").fetchall()
+            assert found and not any(ann in row for row in found)
+    assert workspaces.by_calendar(TOKEN) is None and workspaces.load(binh) == OTHER_STATE
+
+
+def test_a_reused_username_inherits_nothing(accounts, workspaces, owners):
+    accounts.delete(ANN)
+    accounts.add(ANN, PASSWORD)
+    again = identify(accounts, ANN)
+    assert again != owners[0] and workspaces.load(again) is None
+
+
+def test_a_password_reset_or_disabled_account_keeps_the_workspace(accounts, workspaces, owners):
+    accounts.set_password(ANN, "another invented phrase")
+    accounts.set_disabled(ANN, True)
+    assert workspaces.load(owners[0]) == STATE
+
+
+def test_the_file_holds_no_private_text_or_token(path, workspaces, owners, key_file):
+    raw = path.read_bytes()
+    for secret in ("học bổng", "Đóng học phí", "events", TOKEN, OTHER_TOKEN, PASSWORD):
+        assert secret.encode() not in raw
+    assert key_file.read_bytes().split(b":")[1].strip() not in raw
+
+
+def test_deleted_values_leave_the_file(path, workspaces, owners):
+    sealed = next(row[1] for row in rows(path, "workspaces") if row[0] == owners[0])
+    assert sealed in path.read_bytes()
+    workspaces.delete(owners[0])
+    assert sealed not in path.read_bytes()
+
+
+@pytest.mark.parametrize("column", ["state", "calendar"])
+def test_a_value_moved_to_another_account_does_not_open(path, workspaces, owners, column):
+    ann, binh = owners
+    with connect(path) as db:
+        db.execute(
+            f"UPDATE workspaces SET {column} ="
+            f" (SELECT {column} FROM workspaces WHERE account_id = ?) WHERE account_id = ?",
+            (ann, binh),
+        )
+    read = workspaces.load if column == "state" else workspaces.calendar
+    assert read(ann) in (STATE, TOKEN)
+    with pytest.raises(DecryptionError):
+        read(binh)
+
+
+def test_a_value_moved_to_another_column_does_not_open(path, workspaces, owners):
+    with connect(path) as db:
+        db.execute("UPDATE workspaces SET state = calendar")
+    with pytest.raises(DecryptionError):
+        workspaces.load(owners[0])
+
+
+def test_a_workspace_ends_180_days_after_the_last_login(accounts, workspaces, owners, clock):
+    clock.now += 100 * DAY
+    accounts.login(ANN, PASSWORD)
+    clock.now += RETENTION_SECONDS - 100 * DAY
+    assert workspaces.load(owners[1]) is None and workspaces.by_calendar(OTHER_TOKEN) is None
+    assert workspaces.load(owners[0]) == STATE
+    # Reading the calendar and saving are not logins.
+    workspaces.by_calendar(TOKEN)
+    workspaces.save(owners[0], STATE)
+    clock.now += 100 * DAY
+    assert workspaces.load(owners[0]) is None
+    assert {row["username"] for row in accounts.list()} == {ANN, BINH}
+
+
+def test_a_late_login_does_not_revive_an_expired_workspace(accounts, workspaces, owners, clock):
+    clock.now += RETENTION_SECONDS
+    assert identify(accounts, ANN) == owners[0]
+    assert workspaces.load(owners[0]) is None
+
+
+def test_a_failed_login_does_not_extend_the_workspace(accounts, workspaces, owners, clock):
+    clock.now += RETENTION_SECONDS - DAY
+    assert accounts.login(ANN, "a wrong invented phrase") is None
+    clock.now += DAY
+    assert workspaces.load(owners[0]) is None
+
+
+def test_sealing_twice_gives_different_values(key_file):
+    vault = Vault.read(key_file)
+    first, second = vault.seal(STATE, "row"), vault.seal(STATE, "row")
+    assert first != second and vault.open(first, "row") == vault.open(second, "row") == STATE
+
+
+@pytest.mark.parametrize("position", [0, 10, -1])
+def test_a_changed_byte_is_detected(key_file, position):
+    vault = Vault.read(key_file)
+    sealed = bytearray(vault.seal(STATE, "row"))
+    sealed[position] ^= 1
+    with pytest.raises(DecryptionError):
+        vault.open(bytes(sealed), "row")
+    with pytest.raises(DecryptionError):
+        vault.open(b"", "row")
+
+
+def test_a_new_first_key_keeps_older_values_readable(tmp_path, key_file):
+    old = Vault.read(key_file).seal(STATE, "row")
+    create_key_file(tmp_path / "new.key")
+    rotated = tmp_path / "rotated.key"
+    rotated.write_text((tmp_path / "new.key").read_text() + key_file.read_text())
+    vault = Vault.read(rotated)
+    assert vault.open(old, "row") == STATE
+    fresh = vault.seal(STATE, "row")
+    assert key_id(fresh) != key_id(old)
+    assert Vault.read(tmp_path / "new.key").open(fresh, "row") == STATE
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["", "secret", "0a0a0a0a:c2hvcnQ=", "0a0a0a0a:" + "A" * 43 + "=\nsecret", "học"],
+)
+def test_an_invalid_key_file_is_refused_without_quoting_it(tmp_path, content):
+    path = tmp_path / "bad.key"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="data key file") as error:
+        Vault.read(path)
+    assert not content or content not in str(error.value)
+
+
+def test_a_repeated_key_id_is_refused(tmp_path, key_file):
+    path = tmp_path / "twice.key"
+    path.write_text(key_file.read_text() * 2)
+    with pytest.raises(ValueError, match="repeats"):
+        Vault.read(path)
+
+
+def test_an_existing_key_file_is_never_replaced(key_file):
+    before = key_file.read_bytes()
+    with pytest.raises(FileExistsError):
+        create_key_file(key_file)
+    assert key_file.read_bytes() == before
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not use POSIX modes")
+def test_only_the_owner_can_read_the_key_and_the_database(path, key_file, owners):
+    assert {file.stat().st_mode & 0o777 for file in (path, key_file)} == {0o600}
+
+
+@pytest.fixture
+def settings(monkeypatch, path):
+    monkeypatch.setenv("SMARTNOTICE_DATABASE", str(path))
+    monkeypatch.delenv("SMARTNOTICE_DATA_KEY_FILE", raising=False)
+    return monkeypatch
+
+
+def test_without_a_key_there_are_no_accounts_and_no_file(settings, path):
+    assert open_from_env() is None and Accounts.from_env() is None
+    assert not path.exists()
+
+
+def test_a_missing_setting_cannot_hide_stored_accounts(settings, owners):
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATA_KEY_FILE"):
+        open_from_env()
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_an_unusable_key_file_is_an_error(settings, tmp_path, present):
+    key = tmp_path / "wrong.key"
+    if present:
+        key.write_text("wrong")
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key))
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATA_KEY_FILE"):
+        open_from_env()
+
+
+@pytest.mark.usefixtures("owners")
+def test_the_key_must_match_the_database(settings, tmp_path, path, key_file):
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key_file))
+    assert open_from_env()[0] == path
+    create_key_file(tmp_path / "other.key")
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(tmp_path / "other.key"))
+    with pytest.raises(ValueError, match="lacks a key"):
+        open_from_env()
+
+
+def start_service(tmp_path, **settings):
+    """Import the default service in a new process and try to log in."""
+    code = (
+        "from fastapi.testclient import TestClient; from smartnotice.app.api import app; "
+        "api = TestClient(app); "
+        "print(api.post('/v1/sessions', json={'demo': True}).status_code, "
+        "api.post('/v1/auth/login', json={'username': 'nobody', 'password': 'x'}).status_code)"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SMARTNOTICE_")}
+    env |= {"SMARTNOTICE_STORE": str(tmp_path / "old.sqlite3")} | settings
+    return subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+    )
+
+
+def test_the_default_service_runs_the_demo_without_a_key(tmp_path, path):
+    result = start_service(tmp_path, SMARTNOTICE_DATABASE=str(path))
+    assert result.stdout.split() == ["201", "503"], result.stderr
+    assert not path.exists()
+
+
+def test_the_default_service_offers_logins_with_a_key(tmp_path, path, key_file):
+    result = start_service(
+        tmp_path, SMARTNOTICE_DATABASE=str(path), SMARTNOTICE_DATA_KEY_FILE=str(key_file)
+    )
+    assert result.stdout.split() == ["201", "401"], result.stderr
+
+
+def test_the_default_service_stops_when_accounts_have_no_key(tmp_path, path, owners):
+    result = start_service(tmp_path, SMARTNOTICE_DATABASE=str(path))
+    assert result.returncode == 1
+    assert "SMARTNOTICE_DATA_KEY_FILE" in result.stderr.splitlines()[-1]
+
+
+def test_requiring_login_without_a_key_stops_the_service(tmp_path, path):
+    result = start_service(tmp_path, SMARTNOTICE_DATABASE=str(path), SMARTNOTICE_REQUIRE_LOGIN="1")
+    assert result.returncode == 1
+    assert "SMARTNOTICE_DATA_KEY_FILE" in result.stderr.splitlines()[-1]
+
+
+def test_the_cli_creates_a_key_and_needs_it_for_accounts(settings, tmp_path, path, capsys):
+    with pytest.raises(SystemExit):
+        main(["account", "add", ANN, "--password-stdin"])
+    assert "SMARTNOTICE_DATA_KEY_FILE" in capsys.readouterr().err
+    assert not path.exists()
+
+    key = tmp_path / "cli" / "data.key"
+    main(["account", "create-key", str(key)])
+    assert key.read_text().split(":")[1].strip() not in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        main(["account", "create-key", str(key)])
+    capsys.readouterr()
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key))
+    main(["account", "list"])
+    assert json.loads(capsys.readouterr().out) == []

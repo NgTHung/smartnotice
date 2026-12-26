@@ -32,7 +32,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [account database](../src/app/database.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
 
 ## Use the API without the dashboard
 
@@ -74,6 +74,15 @@ uv run pytest tests/test_tracker.py tests/test_watchers.py
 
 Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
 
+Accounts need a data key file, which encrypts what the service stores for them. Create it once, outside the repository and apart from the database:
+
+```powershell
+$env:SMARTNOTICE_DATA_KEY_FILE = "$HOME\.smartnotice\data.key"
+uv run smartnotice account create-key $env:SMARTNOTICE_DATA_KEY_FILE
+```
+
+Set the same variable for the service and the commands below. Without it, the service offers the demo and sessions without a login, and `POST /v1/auth/login` returns `storage_unavailable`. See [Protect stored account data](#protect-stored-account-data) for the backup and for errors at startup.
+
 ```powershell
 uv run smartnotice account add student-01
 uv run smartnotice account list
@@ -85,13 +94,16 @@ uv run smartnotice account delete student-01
 
 `add` and `reset-password` prompt for the password twice without showing it. Scripts can send one UTF-8 line with `--password-stdin`. A username has 3 to 32 characters from `a-z`, `0-9`, `.`, `_` and `-`. Choose names that do not identify a student. A password has 12 to 128 characters.
 
-With Docker, run the same commands in the container:
+With Docker, add `compose.accounts.yaml`, which mounts the key file from the path in `SMARTNOTICE_DATA_KEY_FILE`, and run the account commands in the container:
 
 ```powershell
-docker compose exec tracker /app/.venv/bin/smartnotice account add student-01
+docker compose -f compose.yaml -f compose.accounts.yaml up --build -d
+docker compose -f compose.yaml -f compose.accounts.yaml exec tracker /app/.venv/bin/smartnotice account add student-01
 ```
 
-Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
+On a Linux host, the container user 10001 must be able to read the key file: `sudo chown 10001 <key file>`.
+
+Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. It needs a data key file. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
 
 1. Send `POST /v1/auth/login` with `{"username":"student-01","password":"..."}`. The response holds a `token` and `expires_in`, in seconds.
 2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
@@ -105,7 +117,25 @@ Each client address can send 100 logins in 15 minutes, right or wrong, before it
 
 Behind a proxy, set `FORWARDED_ALLOW_IPS` to the [exact address of the proxy](#prepare-a-public-deployment). Otherwise all visitors share the limit of the proxy's address, and one of them can block every login. Do not use `*`, because clients could then forge their address. These limits do not stop an attacker with many addresses, so a public deployment also needs request limits at its proxy.
 
-Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted scrypt password hashes and SHA-256 hashes of login tokens. The scrypt parameters N=2^14, r=8 and p=5 follow the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Each check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row.
+### Protect stored account data
+
+Accounts live in a SQLite file at `SMARTNOTICE_DATABASE`, by default `data/tracker/smartnotice.sqlite3`. Each account has a random ID that is never reused. The [schema](../src/app/database.py) links every private row to that ID, so deleting an account deletes its logins, workspace and calendar token, and a later account with the same username inherits nothing.
+
+| Data | Stored form |
+|---|---|
+| Usernames, creation and login times, disabled states | Readable |
+| Passwords | Salted scrypt hashes with N=2^14, r=8 and p=5 from the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) |
+| Login tokens | SHA-256 hashes |
+| Workspace of an account | Encrypted with AES-256-GCM |
+| Calendar token of an account | Encrypted, with a SHA-256 hash for lookup |
+
+Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row. An account workspace ends 180 days after the last login.
+
+**No route uses account workspaces yet.** They are the storage for step 2 of the [application design](system-design-2026-12-22.md#build-in-steps). Until then, [saved workspaces](#subscribe-to-a-calendar) stay in their own unencrypted file.
+
+Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it.
+
+The service refuses to start, and the account commands stop, when the key file is missing or invalid, when it lacks a key that the database uses, or when the database holds accounts but `SMARTNOTICE_DATA_KEY_FILE` is not set. Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read; create its accounts again and delete it.
 
 ## Follow changes to an event
 
@@ -189,7 +219,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
 | 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, or the extractor, session pool or login check is full. |
-| 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
+| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, accounts have no data key, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
 
@@ -238,7 +268,8 @@ Login is off by default, so anyone who can reach the service can create a sessio
 | `PORT` | `8000` | Port inside the container. Compose does not pass it. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated addresses or networks of the proxies in front of the service |
 | `SMARTNOTICE_REQUIRE_LOGIN` | `0` | `1` requires a login for every new session |
-| `SMARTNOTICE_ACCOUNTS` | `/data/accounts.sqlite3` | File for accounts and login hashes |
+| `SMARTNOTICE_DATABASE` | `/data/smartnotice.sqlite3` | File for [accounts and their encrypted data](#protect-stored-account-data) |
+| `SMARTNOTICE_DATA_KEY_FILE` | empty | Data key file. Accounts are off without it. |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
 | `SMARTNOTICE_CLIENT_STARTS` | `600` | Sessions that one client address can start in an hour, from 1 to 10000 |
 | `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File for saved workspaces. The user of the container needs write access to its directory. |

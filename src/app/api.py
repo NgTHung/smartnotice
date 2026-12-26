@@ -193,7 +193,7 @@ def create_app(
     """
     limit = clients or ClientLimit()
     if require_login and accounts is None:
-        raise ValueError("require_login needs accounts")
+        raise ValueError("SMARTNOTICE_REQUIRE_LOGIN needs accounts and SMARTNOTICE_DATA_KEY_FILE")
     sessions: dict[str, _SessionState] = {}
     saved: dict[str, _Workspace] = {}
     guard = Lock()
@@ -395,7 +395,7 @@ def create_app(
     Current = Annotated[_SessionState, Depends(current)]
 
     def logged_in(credentials: Credentials) -> tuple[str, str]:
-        """Return the hash of a valid login token and its username."""
+        """Return the hash of a valid login token and its account ID."""
         login = token_hash(credentials.credentials) if credentials else ""
         account = accounts.owner(login) if accounts else None
         if account is None:
