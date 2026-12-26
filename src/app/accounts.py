@@ -1,4 +1,4 @@
-"""Store service accounts and login tokens in a SQLite file separate from workspaces."""
+"""Manage service accounts and login tokens."""
 
 import hashlib
 import hmac
@@ -9,31 +9,19 @@ import sqlite3
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 from threading import Lock
 
+from .database import connect, open_from_env, purge
+
 LOGIN_SECONDS = 12 * 3600
-DEFAULT_PATH = Path("data/tracker/accounts.sqlite3")
 USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
 MIN_PASSWORD, MAX_PASSWORD = 12, 128
 # N, r and p from the OWASP Password Storage Cheat Sheet. One check needs 16 MiB.
 SCRYPT = (2**14, 8, 5)
-SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS accounts (
-        username TEXT PRIMARY KEY,
-        password TEXT NOT NULL,
-        created REAL NOT NULL,
-        disabled INTEGER NOT NULL DEFAULT 0
-    )""",
-    """CREATE TABLE IF NOT EXISTS logins (
-        token_hash TEXT PRIMARY KEY,
-        username TEXT NOT NULL,
-        expires REAL NOT NULL
-    )""",
-)
 
 
 def token_hash(token: str) -> str:
@@ -85,8 +73,8 @@ def _matches(password: str, stored: str) -> bool:
 class Accounts:
     """Manage accounts and their login tokens.
 
-    The file holds usernames, salted scrypt password hashes, creation times and SHA-256
-    hashes of login tokens. It holds no notice, profile or workspace key. A login
+    An account has a random ID that is never reused, unlike its username. The database
+    holds salted scrypt password hashes and SHA-256 hashes of login tokens. A login
     ends after `LOGIN_SECONDS`, on logout, or when its account gets a new password,
     is disabled or is deleted. The service and the CLI can use one file at the same
     time. The first added account creates the file.
@@ -97,18 +85,17 @@ class Accounts:
         self.clock = clock
 
     @classmethod
-    def from_env(cls) -> "Accounts":
-        """Use `SMARTNOTICE_ACCOUNTS` as the file path, or `data/tracker/` under the cwd."""
-        return cls(Path(os.environ.get("SMARTNOTICE_ACCOUNTS", DEFAULT_PATH)))
+    def from_env(cls) -> "Accounts | None":
+        """Open the configured database, or return None without a data key file.
+
+        `open_from_env` defines the settings and the ValueError for unsafe ones.
+        """
+        opened = open_from_env()
+        return cls(opened[0]) if opened else None
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        if not self.path.exists():
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.touch(mode=0o600)
-        with closing(sqlite3.connect(self.path)) as db, db:
-            for statement in SCHEMA:
-                db.execute(statement)
+        with connect(self.path) as db:
             yield db
 
     def add(self, username: str, password: str) -> None:
@@ -120,8 +107,8 @@ class Accounts:
         with self._db() as db:
             try:
                 db.execute(
-                    "INSERT INTO accounts (username, password, created) VALUES (?, ?, ?)",
-                    (username, stored, self.clock()),
+                    "INSERT INTO accounts (id, username, password, created) VALUES (?, ?, ?, ?)",
+                    (secrets.token_hex(16), username, stored, self.clock()),
                 )
             except sqlite3.IntegrityError:
                 raise ValueError("Account already exists") from None
@@ -132,9 +119,13 @@ class Accounts:
         if not self.path.exists():
             raise ValueError("Unknown account")
         with self._db() as db:
+            db.execute(
+                "DELETE FROM logins WHERE account_id ="
+                " (SELECT id FROM accounts WHERE username = ?)",
+                (username,),
+            )
             if db.execute(statement, (*values, username)).rowcount != 1:
                 raise ValueError("Unknown account")
-            db.execute("DELETE FROM logins WHERE username = ?", (username,))
 
     def set_password(self, username: str, password: str) -> None:
         """Replace a password and end the account's logins."""
@@ -146,7 +137,7 @@ class Accounts:
         self._change(username, "UPDATE accounts SET disabled = ? WHERE username = ?", int(disabled))
 
     def delete(self, username: str) -> None:
-        """Remove the account row and its logins."""
+        """Remove the account with its logins, workspace and calendar token."""
         self._change(username, "DELETE FROM accounts WHERE username = ?")
 
     def list(self) -> list[dict[str, str | bool]]:
@@ -180,21 +171,24 @@ class Accounts:
             return None
         token, now = secrets.token_urlsafe(32), self.clock()
         with self._db() as db:
-            db.execute("DELETE FROM logins WHERE expires <= ?", (now,))
+            purge(db, now)  # A late login must not revive an expired workspace.
             # The CLI can reset or disable the account while the password is checked.
             cursor = db.execute(
-                "INSERT INTO logins SELECT ?, username, ? FROM accounts"
+                "INSERT INTO logins SELECT ?, id, ? FROM accounts"
                 " WHERE username = ? AND password = ? AND disabled = 0",
                 (token_hash(token), now + LOGIN_SECONDS, username, row[0]),
             )
-            return token if cursor.rowcount == 1 else None
+            if cursor.rowcount != 1:
+                return None
+            db.execute("UPDATE accounts SET last_login = ? WHERE username = ?", (now, username))
+            return token
 
     def owner(self, login: str) -> str | None:
-        """Return the username behind a token hash, or None if that login has ended."""
+        """Return the account ID behind a token hash, or None if that login has ended."""
         if not self.path.exists():
             return None
         with self._db() as db:
-            query = "SELECT username FROM logins WHERE token_hash = ? AND expires > ?"
+            query = "SELECT account_id FROM logins WHERE token_hash = ? AND expires > ?"
             row = db.execute(query, (login, self.clock())).fetchone()
         return row[0] if row else None
 

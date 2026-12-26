@@ -1,0 +1,11 @@
+# Enable accounts: docker compose -f compose.yaml -f compose.accounts.yaml up --build
+services:
+  tracker:
+    environment:
+      SMARTNOTICE_DATA_KEY_FILE: /run/secrets/data-key
+    secrets:
+      - data-key
+
+secrets:
+  data-key:
+    file: ${SMARTNOTICE_DATA_KEY_FILE:?Set the path of the data key file on this machine}
