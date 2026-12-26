@@ -76,6 +76,7 @@ class WebInput(Record):
     """Submit extracted page text and an optional verified publication date."""
 
     kind: Literal["web"]
+    use_bamibert: bool = Field(default=False, strict=True)
     stream: Stream
     text: str = Field(min_length=1, max_length=16000)
     reference_date: date | None = None
@@ -231,6 +232,7 @@ class Evidence(Fields):
     synthetic: bool
     privacy_review_required: bool
     extractor: str
+    extraction_review: bool = False
     edited: list[DateField] = []
     basis: Basis | None = None
     status_text: str | None = None
@@ -259,7 +261,7 @@ class Change(Record):
     at: datetime
     event_id: str
     version: int
-    kind: Literal["created", "revised", "edited", "reassessed", "ignored", "merged"]
+    kind: Literal["created", "revised", "reextracted", "edited", "reassessed", "ignored", "merged"]
     before: Summary | None
     after: Summary
     alerts: list[Alert] = []
@@ -275,6 +277,7 @@ class Board(Record):
     events: list[Task]
     changes: list[Change]
     pending_feeds: list[Source]
+    bamibert_available: bool = False
     calendar: str | None = None
 
 

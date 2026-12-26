@@ -4,10 +4,12 @@ import asyncio
 import logging
 import secrets
 import sqlite3
+from collections import deque
 from collections.abc import Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from hashlib import sha256
+from math import ceil
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
 from time import monotonic
@@ -31,6 +33,7 @@ from .accounts import (
     normalize_username,
     token_hash,
 )
+from .bamibert import configured, extract_bamibert
 from .clients import MAX_SESSIONS, ClientLimit, client_key
 from .contracts import (
     Ack,
@@ -63,6 +66,7 @@ from .errors import (
     ModelInvalidOutput,
     ModelUnavailable,
     NotFound,
+    RateLimited,
     SessionRequired,
     StorageUnavailable,
     TooManyAttempts,
@@ -77,6 +81,7 @@ from .timeline import Timeline
 from .web_feed import WebFeed
 
 IDLE_SECONDS = 1800
+REMOTE_IMPORTS_PER_HOUR = 12
 MAX_ACCOUNT_SESSIONS = 8
 MAX_PASSWORD_CHECKS = 4  # Each check holds 16 MiB and a worker thread.
 LOGIN_WAIT_SECONDS = 3
@@ -143,7 +148,9 @@ def _path(feed: str) -> str:
 
 def _view(space: _Workspace) -> Board:
     path = _path(space.feed) if space.feed else None
-    return space.tracker.board().model_copy(update={"calendar": path})
+    return space.tracker.board().model_copy(
+        update={"calendar": path, "bamibert_available": configured()}
+    )
 
 
 def _origin(exc: BaseException) -> str:
@@ -171,8 +178,8 @@ def create_app(
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
-    At most max_extractions submitted notices are extracted at once, one per
-    workspace. Further submissions receive a retryable error, which keeps worker
+    Local and remote extraction each get max_extractions slots. Each workspace
+    runs one import at a time. Further submissions receive a retryable error, which keeps worker
     threads available.
     Synthetic feeds always use the demo extractor.
 
@@ -197,7 +204,9 @@ def create_app(
     sessions: dict[str, _SessionState] = {}
     saved: dict[str, _Workspace] = {}
     guard = Lock()
-    slots = BoundedSemaphore(max_extractions)
+    local_slots = BoundedSemaphore(max_extractions)
+    remote_slots = BoundedSemaphore(max_extractions)
+    remote_calls: deque[float] = deque()
     checks = asyncio.BoundedSemaphore(MAX_PASSWORD_CHECKS)
     throttle = LoginThrottle()
     addresses = LoginThrottle(attempts=ADDRESS_ATTEMPTS)
@@ -294,11 +303,26 @@ def create_app(
                 session.workspace.importing = False
                 session.touched = monotonic()
 
-    def run_limited(notice: Notice) -> Annotation:
+    def run_limited(notice: Notice, remote: bool) -> Annotation:
+        slots = remote_slots if remote else local_slots
         if not slots.acquire(blocking=False):
             raise Busy("The extractor is busy. Retry shortly.")
         try:
-            return run_extractor(extract, notice)
+            if remote:
+                if not configured():
+                    raise ModelUnavailable("BamiBERT is not configured on this server.")
+                if len(notice.text) > 12000:
+                    raise InvalidInput("Expected web text up to 12000 characters")
+                with guard:
+                    now = monotonic()
+                    while remote_calls and remote_calls[0] <= now - 3600:
+                        remote_calls.popleft()
+                    if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
+                        raise RateLimited(
+                            "BamiBERT hourly limit reached.", ceil(remote_calls[0] + 3600 - now)
+                        )
+                    remote_calls.append(now)
+            return run_extractor(extract_bamibert if remote else extract, notice)
         finally:
             slots.release()
 
@@ -547,11 +571,12 @@ def create_app(
             except (ValueError, LookupError) as exc:
                 raise InvalidInput from exc
             with session.use() as space:
-                if not space.tracker.accepts(data.stream, notice):
+                remote = data.kind == "web" and data.use_bamibert
+                if not space.tracker.accepts(data.stream, notice, remote=remote):
                     return publish(space)  # A retry also repeats a failed save.
-            annotation = run_limited(notice)
+            annotation = run_limited(notice, remote)
             with session.use() as space:
-                space.tracker.commit(data.stream, notice, annotation)
+                space.tracker.commit(data.stream, notice, annotation, remote=remote)
                 return publish(space)
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])

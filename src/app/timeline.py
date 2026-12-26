@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
 from hashlib import sha256
 
-from smartnotice.schemas import Annotation, Argument, Notice, Span
+from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .contracts import (
     Ack,
@@ -57,7 +57,10 @@ class _Update:
     store: bool = True
 
 
-def _key(stream: str, notice: Notice) -> tuple:
+def _key(stream: str, notice: Notice, remote: bool) -> tuple:
+    # A colon cannot occur in a submitted stream. Keep existing local replay keys valid.
+    if remote:
+        stream = "bamibert:" + stream
     return (stream, notice.source_type, notice.raw_sha256, notice.reference_date)
 
 
@@ -288,6 +291,23 @@ class Timeline:
             "merged": old.merged,
             "merged_streams": old.merged_streams,
         }
+        if (
+            old.doc_id == new.doc_id
+            and old.reference_date == new.reference_date
+            and old.source == new.source
+            and old.extractor != new.extractor
+            and not new.edited
+        ):
+            values.update({name: getattr(old, name) for name in old.edited})
+            values.update(
+                edited=old.edited,
+                attention=old.attention,
+                inferred=any(
+                    s.inferred for n, s in new.source_dates.items() if n not in old.edited
+                ),
+            )
+            replacement = new.model_copy(update=values)
+            return _Update(assess(replacement, self.profile, self.predict), "reextracted")
         known = self._known_dates(old)
         if _states_new_date(new) and len(known) == 1 and known[0] != "event_date":
             (name,) = known
@@ -338,17 +358,19 @@ class Timeline:
         candidate = candidate.model_copy(update={"attention": _attention(current, alerts)})
         return _Update(assess(candidate, self.profile, self.predict), "revised", alerts)
 
-    def accepts(self, stream: str, notice: Notice) -> bool:
+    def accepts(self, stream: str, notice: Notice, *, remote: bool = False) -> bool:
         """Return False for a replay. Raise if this session cannot take the notice."""
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
-        if _key(stream, notice) in self.seen:
+        if _key(stream, notice, remote) in self.seen:
             return False
-        if len(self.seen) >= 300:
+        if len(self.seen) >= 300 and _key(stream, notice, not remote) not in self.seen:
             raise SessionFull("Snapshot limit reached. Start a new session.")
         return True
 
-    def commit(self, stream: str, notice: Notice, annotation: Annotation) -> None:
+    def commit(
+        self, stream: str, notice: Notice, annotation: Annotation, *, remote: bool = False
+    ) -> None:
         """Publish validated events from an accepted notice, or change nothing.
 
         Match exact case-folded actions within an explicit stream, following merge
@@ -358,25 +380,42 @@ class Timeline:
         """
         spans = {s.span_id: s for s in annotation.spans}
         sentences = {s.sentence_id: s.text for s in notice.sentences}
-        matched: set[str] = set()
+        groups: dict[str, list[Event]] = {}
         updates: list[_Update] = []
         for event in annotation.events:
             action = spans[event.action_span_id]
             identity = stream + "|" + action.text.casefold()
             event_id = sha256(identity.encode()).hexdigest()[:20]
             event_id = self.aliases.get(event_id, event_id)
-            if event_id in matched:
+            groups.setdefault(event_id, []).append(event)
+        for event_id, group in groups.items():
+            if len(group) > 1 and not remote:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
-            matched.add(event_id)
             old = self.events.get(event_id)
-            dates = _stated_dates(event.arguments)
-            status, status_text = _source_status(
-                notice,
-                event.evidence_sentence_ids,
-                annotation.spans,
-                any(stated.date for stated in dates.values()),
+            actions = [spans[e.action_span_id] for e in group]
+            action = actions[0]
+            arguments = [arg for e in group for arg in e.arguments]
+            sentence_ids = {sid for e in group for sid in e.evidence_sentence_ids}
+            repeated_due = remote and sum(a.role == "DEADLINE" for a in arguments) > 1
+            # Keep all evidence for review without choosing a date for distinct actions.
+            dates = (
+                {}
+                if len(group) > 1
+                else _stated_dates(
+                    [a for a in arguments if not repeated_due or a.role != "DEADLINE"]
+                )
             )
-            linked = [action] + [spans[a.span_id] for a in event.arguments]
+            status, status_text = ("scheduled", None)
+            if not remote:
+                status, status_text = _source_status(
+                    notice,
+                    group[0].evidence_sentence_ids,
+                    annotation.spans,
+                    any(stated.date for stated in dates.values()),
+                )
+            linked = list(
+                {s.span_id: s for s in actions + [spans[a.span_id] for a in arguments]}.values()
+            )
             evidence = Evidence(
                 id=event_id,
                 version=old.version + 1 if old else 1,
@@ -386,9 +425,10 @@ class Timeline:
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,
                 text=notice.text,
-                event_text="\n".join(sentences[s] for s in event.evidence_sentence_ids),
+                event_text="\n".join(sentences[s] for s in sentences if s in sentence_ids),
                 spans=linked,
-                arguments=event.arguments,
+                arguments=arguments,
+                extraction_review=repeated_due or len(group) > 1,
                 audience=[s.text for s in linked if s.label == "AUDIENCE"],
                 channel=[s.text for s in linked if s.label == "CHANNEL"],
                 conditions=[s.text for s in linked if s.label == "CONDITION"],
@@ -406,7 +446,8 @@ class Timeline:
             if update:
                 updates.append(update)
         self._commit(updates)
-        self.seen.add(_key(stream, notice))
+        self.seen.discard(_key(stream, notice, not remote))
+        self.seen.add(_key(stream, notice, remote))
 
     def replay(self, data: NoticeInput) -> None:
         """Import one synthetic snapshot with the local demo extractor."""

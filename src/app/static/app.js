@@ -9,7 +9,7 @@ const schoolStatus = {scheduled: 'On schedule', postponed: 'Postponed', cancelle
 const alerts = {earlier: 'Moved earlier', later: 'Rescheduled', postponed: 'Postponed',
   cancelled: 'Cancelled', resumed: 'Back on schedule', removed: 'Date removed', edit_overridden: 'School changed your date'};
 const dateNames = {due: 'Deadline', start: 'Starts', event_date: 'Takes place'};
-const titles = {created: 'Added', revised: 'Source updated', edited: 'Edited', reassessed: 'Reassessed',
+const titles = {created: 'Added', revised: 'Source updated', reextracted: 'Extractor changed', edited: 'Edited', reassessed: 'Reassessed',
   ignored: 'Older notice ignored', merged: 'Merged update'};
 const schoolStates = {starting: 'First check in progress', ok: 'Up to date', error: 'Unavailable',
   stale: 'Last check failed, earlier notices shown', blocked: 'The site does not allow automated reading'};
@@ -163,7 +163,7 @@ function entry(change) {
       if (from !== to) item.append(el('div', '', label + ' · ', el('del', '', from), ' → ', el('ins', '', to)));
     }
   }
-  if (['created', 'revised', 'merged', 'ignored'].includes(change.kind) && after.event_text) {
+  if (['created', 'revised', 'reextracted', 'merged', 'ignored'].includes(change.kind) && after.event_text) {
     item.append(el('div', 'source', after.event_text));
   }
   return item;
@@ -181,6 +181,9 @@ function details(task) {
     el('h2', '', task.action),
     el('div', 'dates', ...(dates.length ? dates : [el('div', 'muted', 'No date yet')])),
     el('p', 'muted', (task.inferred ? 'Inferred year · ' : '') + 'Your status · ' + task.status));
+  if (task.extraction_review) {
+    pane.append(el('p', 'notice', 'Repeated actions or deadlines found. Check the highlighted text and confirm the dates before using this task.'));
+  }
   if (fresh(task).length) pane.append(chips(fresh(task)));
   const path = 'events/' + task.id;
   if (task.source_status !== 'scheduled') {
@@ -362,15 +365,44 @@ $('#import').onclick = () => {
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
+  const remote = Object.assign(el('input',''), {type:'checkbox', disabled:!board.bamibert_available});
+  const submit = el('button','primary','Import notice');
+  const progress = el('p','muted');
+  progress.setAttribute('role','status');
+  const consent = board.bamibert_available
+    ? ' Use BamiBERT. Send prepared text and date to Hugging Face only for synthetic examples or content reviewed for privacy and approved for this provider.'
+    : ' BamiBERT is not configured on this server.';
+  const published = Object.assign(el('input',''), {type:'date'});
+  const demoText = text.value;
+  const example = 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.';
+  remote.onchange = () => {
+    if (text.value === (remote.checked ? demoText : example)) text.value = remote.checked ? example : demoText;
+    text.maxLength = remote.checked ? 12000 : 16000;
+  };
   dialog('Add notice',el('p','muted','Use synthetic web text. Keep the stream and action identical to revise a task. ' +
     'Date fields start with Hạn, Bắt đầu or Diễn ra. A field such as Tạm hoãn or Hủy reports a change of plan.'),
     form(() => run(async () => {
-      const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
-      filter = 'All';
-      selected = next.changes.at(-1)?.event_id;
-      return next;
-    }), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
-      el('button','primary','Import notice')));
+      const fields = [submit, stream, remote, text, published];
+      fields.forEach(field => { field.disabled = true; });
+      progress.textContent = remote.checked ? 'Extracting with BamiBERT. This can take a few minutes…' : 'Importing…';
+      try {
+        const next = await request('notices','POST',{
+          kind:'web', stream:stream.value, text:text.value,
+          use_bamibert:remote.checked, reference_date:published.value || null
+        });
+        filter = 'All';
+        selected = next.changes.at(-1)?.event_id;
+        return next;
+      } finally {
+        fields.forEach(field => { field.disabled = false; });
+        remote.disabled = !board.bamibert_available;
+        progress.textContent = '';
+      }
+    }), el('label','','Stream ID',stream),
+      el('label','',remote,consent),
+      el('label','','Publication date (optional)',published),
+      el('label','','Notice text (demo uses | between fields)',text),
+      progress, submit));
 };
 
 function schoolNotice(notice) {

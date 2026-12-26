@@ -89,6 +89,7 @@ dialog p,dialog .actions,dialog form>button,dialog label{margin-top:14px}
 dialog .actions{flex-wrap:wrap}
 label{display:block;font-size:14px;font-weight:600}
 input,textarea,select{display:block;width:100%;padding:9px 12px;font-weight:400}
+input[type=checkbox]{display:inline-block;width:auto;vertical-align:middle}
 textarea{min-height:100px;resize:vertical}
 .error{color:#a33}
 #toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:#173f3a;color:#fff;padding:12px 20px;border-radius:12px;max-width:95%;width:max-content}
