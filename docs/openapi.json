@@ -399,6 +399,8 @@
               "too_large",
               "rate_limited",
               "invalid_input",
+              "page_rejected",
+              "page_unavailable",
               "no_events",
               "model_invalid_output",
               "model_unavailable",
@@ -1387,6 +1389,29 @@
         "title": "Task",
         "type": "object"
       },
+      "UrlInput": {
+        "additionalProperties": false,
+        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks.",
+        "properties": {
+          "kind": {
+            "const": "url",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "url"
+        ],
+        "title": "UrlInput",
+        "type": "object"
+      },
       "WebInput": {
         "additionalProperties": false,
         "description": "Submit extracted page text and an optional verified publication date.",
@@ -1439,7 +1464,7 @@
   "info": {
     "description": "Academic task timeline. Default predictions use demo rules.",
     "title": "SmartNotice",
-    "version": "1.3.0"
+    "version": "1.4.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -3215,7 +3240,7 @@
     },
     "/v1/notices": {
       "post": {
-        "description": "Process web text or a consent-referenced MIME snapshot idempotently.",
+        "description": "Process web text, a school page or a consent-referenced MIME snapshot idempotently.",
         "operationId": "ingest_v1_notices_post",
         "requestBody": {
           "content": {
@@ -3224,6 +3249,7 @@
                 "discriminator": {
                   "mapping": {
                     "email": "#/components/schemas/MailInput",
+                    "url": "#/components/schemas/UrlInput",
                     "web": "#/components/schemas/WebInput"
                   },
                   "propertyName": "kind"
@@ -3234,6 +3260,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/MailInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/UrlInput"
                   }
                 ],
                 "title": "Data"
