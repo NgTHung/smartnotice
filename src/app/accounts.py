@@ -15,6 +15,8 @@ from math import ceil
 from pathlib import Path
 from threading import Lock
 
+from .settings import flag_from_env
+
 LOGIN_SECONDS = 12 * 3600
 DEFAULT_PATH = Path("data/tracker/accounts.sqlite3")
 USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
@@ -51,10 +53,7 @@ def login_required_from_env() -> bool:
 
     Other values raise ValueError, so a typing mistake cannot leave the service open.
     """
-    value = os.environ.get("SMARTNOTICE_REQUIRE_LOGIN", "").strip()
-    if value not in {"", "0", "1"}:
-        raise ValueError("SMARTNOTICE_REQUIRE_LOGIN must be 0 or 1")
-    return value == "1"
+    return flag_from_env("SMARTNOTICE_REQUIRE_LOGIN")
 
 
 def _digest(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
