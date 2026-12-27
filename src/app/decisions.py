@@ -4,6 +4,7 @@ import math
 import os
 import re
 from collections.abc import Callable, Sequence
+from datetime import date
 from pathlib import Path
 
 from smartnotice.labeling.applicability import match_profile
@@ -88,12 +89,21 @@ def predictor_from_env() -> Predictor:
     return LightGBMAdapter(model.score, model.threshold)
 
 
+def _audience_date(task: Evidence) -> date | None:
+    """Return the reference date of the notice that states the task's audience."""
+    for notice in task.basis:
+        if any(span.label == "AUDIENCE" for span in notice.spans):
+            return notice.reference_date
+    return task.reference_date
+
+
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
     """Decide the task again and attach a question when the decision stays open.
 
     Mail normally reaches only the students it concerns, so mail that names no
     audience applies unless it states a condition. The student's own yes or no
-    replaces the automatic decision, which moves to `prediction`. A failing
+    replaces the automatic decision, which moves to `prediction`. The predictor reads
+    a study year in the audience from the date of the notice that states it. A failing
     predictor raises ModelInvalidOutput or ModelUnavailable.
     """
     row = dict(
@@ -103,7 +113,7 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         event_text=task.event_text,
         audience_texts=task.audience,
         condition_texts=task.conditions,
-        reference_date=task.reference_date,
+        reference_date=_audience_date(task),
         source_type=task.source,
         **profile.model_dump(),
     )

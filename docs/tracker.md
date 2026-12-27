@@ -112,7 +112,7 @@ Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/track
 
 A stream represents one related set of notices. The tracker matches case-folded action text within that stream. Two identical actions in one snapshot cause a conflict. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction.
 
-A renamed action or a follow-up in another stream becomes a new task. When its action contains, or closely matches, the action of a task from another stream, the new task carries a `suggestion` and appears under `To review`. Merging applies the follow-up as a revision of the existing task, which keeps its ID, name and user status. Later notices in either stream then revise the same task. The tracker never merges tasks without the user's confirmation, because similar actions such as `Đăng ký học phần` and `Hủy đăng ký học phần` can be different tasks. It rejects a merge between tasks that share a stream, because one page can list both.
+A renamed action or a follow-up in another stream becomes a new task. When its action contains, or closely matches, the action of a task from another stream, the new task carries a `suggestion` and appears under `To review`. Merging applies the follow-up as a revision of the existing task, which keeps its ID, name and user status. Audience, condition and other details that the follow-up kept from its own earlier notices replace those of the existing task, with their evidence. Later notices in either stream then revise the same task. The tracker never merges tasks without the user's confirmation, because similar actions such as `Đăng ký học phần` and `Hủy đăng ký học phần` can be different tasks. It rejects a merge between tasks that share a stream, because one page can list both.
 
 A revision updates the event as follows:
 
@@ -123,8 +123,8 @@ A revision updates the event as follows:
 | The sentence says `hoãn`, `dừng`, `dời`, `lùi`, `gia hạn` or `thông báo sau` outside annotated spans and gives no date | `source_status` becomes `postponed` and the old dates are dropped. A later dated notice sets it back to `scheduled` with the alert `resumed`. |
 | The new date follows a postponement word, as in `Dời đến 30/12/2026` | The event stays `scheduled`. The date moves the only date field the event had, or `event_date` otherwise. `Gia hạn` always moves the deadline. |
 | A date disappears without a status word | The field becomes empty, with the alert `removed`. |
-| The notice has no audience, channel, condition or document spans | The task keeps those values from the previous notice. `basis` holds that notice's text and spans as evidence. |
-| A follow-up mail gives a channel, condition or document but no audience | The task keeps the earlier audience, and the earlier condition if the mail gives none. `basis` holds their source. A web page states its full text, so an audience missing there is removed. |
+| The notice has no audience, channel, condition or document spans | The task keeps its current values. `basis` lists the earlier notices that state them, each with its text, spans and reference date. |
+| A follow-up mail gives a channel, condition or document but no audience | The task keeps the earlier audience, and the earlier condition if the mail gives none. They can come from different notices, so `basis` can list more than one. A web page states its full text, so an audience missing there is removed. |
 | The reference date is older than the current version's | The tracker records an `ignored` change with the older values and leaves the task unchanged. Web text without a publication date applies in arrival order. |
 | The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
 | Another line on the page changes | The task keeps its version. Omission never cancels a task. |
@@ -203,7 +203,7 @@ Extraction runs outside the workspace lock, so the timeline stays readable while
 
 Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extractor cannot accept a notice, for example because of its length. `ValueError`, `LookupError` and `TypeError` count as invalid model output. Other exceptions count as an unavailable model.
 
-The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this repository.
+The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. The reference date belongs to the notice that states the audience, so a study year kept from an earlier mail keeps its meaning. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this repository.
 
 Pass the abstention threshold as `LightGBMAdapter(score, threshold)`. A firm label with a lower probability becomes `UNCLEAR`, and `lean` keeps the firm label as a hint. Rule outputs and synthetic test scores provide no estimate of model accuracy.
 

@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Annotated, Literal, get_args
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
 Source = Literal["web", "email"]
@@ -193,10 +193,13 @@ class Basis(Record):
     """Keep an earlier notice that supplies audience, channel, condition or document spans.
 
     A short follow-up notice may repeat only the action and a new date. Offsets in
-    `spans` index `text` of the earlier notice in Unicode code points.
+    `spans` index `text` of the earlier notice in Unicode code points. A study year in
+    the audience counts from `reference_date`, the date of the earlier notice. The date
+    is None when that notice had none or an older version saved the workspace.
     """
 
     doc_id: str
+    reference_date: date | None = None
     text: str
     spans: list[Span]
 
@@ -245,8 +248,10 @@ class Evidence(Fields):
 
     `source_dates` holds the dates the school last stated, so a user correction can
     be compared with the next notice. `merged_streams` names the other streams that
-    revise this task. `confirmation` is the student's own answer to whether the task
-    applies, and stays while the audience and condition text is unchanged.
+    revise this task. `basis` lists the earlier notices that supply details missing
+    from this one, and the evidence for each label is in one notice. `confirmation` is
+    the student's own answer to whether the task applies, and stays while the audience
+    and condition text is unchanged.
     """
 
     id: str
@@ -263,7 +268,7 @@ class Evidence(Fields):
     privacy_review_required: bool
     extractor: str
     edited: list[DateField] = []
-    basis: Basis | None = None
+    basis: list[Basis] = []
     status_text: str | None = None
     attention: list[Alert] = []
     suggestion: Suggestion | None = None
@@ -271,6 +276,14 @@ class Evidence(Fields):
     merged_streams: list[Stream] = []
     source_dates: dict[DateField, SourceDate] = {}
     confirmation: Confirmation | None = None
+
+    @field_validator("basis", mode="before")
+    @classmethod
+    def _read_single_basis(cls, value: object) -> object:
+        # Workspaces saved before API 1.4.0 hold one earlier notice or null.
+        if value is None:
+            return []
+        return [value] if isinstance(value, dict) else value
 
 
 class Task(Evidence):

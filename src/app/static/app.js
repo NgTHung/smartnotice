@@ -274,8 +274,8 @@ function details(task) {
   pane.append(el('div','block', el('div','eyebrow', sources[task.source] + ' evidence'),
     highlight(task.text, task.spans),
     el('small','',decidedBy(task) + (task.synthetic ? ' · Synthetic notice' : ' · Privacy review required'))));
-  if (task.basis) {
-    pane.append(el('div', 'block', el('div', 'eyebrow', 'Earlier notice'), highlight(task.basis.text, task.basis.spans),
+  for (const notice of task.basis) {
+    pane.append(el('div', 'block', el('div', 'eyebrow', 'Earlier notice'), highlight(notice.text, notice.spans),
       el('small', '', 'Audience, channel or conditions missing from the latest notice come from here.')));
   }
   const actions = el('div','actions block',button('Edit task', () => editTask(task)));

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app.api import create_app
 from smartnotice.app.contracts import Answer, Snapshot, Student, Task, WebInput
-from smartnotice.app.decisions import LightGBMAdapter
+from smartnotice.app.decisions import LightGBMAdapter, demo_decision
 from smartnotice.app.ical import subscribed
 from smartnotice.app.timeline import Timeline
 
@@ -21,6 +21,15 @@ def fixed(*scores):
 
 
 UNSURE = fixed(0.1, 0.1, 0.8)
+
+
+def evidence(task, label):
+    """Return the span texts for one label from the latest and the earlier notices."""
+    notices = [task, *task["basis"]]
+    for notice in notices:
+        for span in notice["spans"]:
+            assert notice["text"][span["start"] : span["end"]] == span["text"]
+    return [s["text"] for notice in notices for s in notice["spans"] if s["label"] == label]
 
 
 class Api:
@@ -229,6 +238,19 @@ def test_saved_cohort_question_still_loads():
     assert tracker.profile.cohort == 2024
 
 
+def test_workspace_saved_with_one_earlier_notice_still_loads():
+    tracker = Timeline(UNSURE)
+    tracker.replay(WebInput(kind="web", stream="course", text="Nộp đơn | K24"))
+    tracker.replay(WebInput(kind="web", stream="course", text="Nộp đơn | Hạn 22/12/2026"))
+    old = tracker.snapshot().model_dump(mode="json")
+    (basis,) = old["events"][0]["basis"]
+    del basis["reference_date"]
+    for saved, count in ((basis, 1), (None, 0)):
+        old["events"][0]["basis"] = saved
+        (task,) = Snapshot.model_validate(old).events
+        assert len(task.basis) == count
+
+
 def test_profile_names_become_codes(api):
     board = api.send("PUT", "/v1/profile", {"major": "Công nghệ thông tin"}).json()
     assert board["profile"]["major"] == "CNTT"
@@ -249,8 +271,9 @@ def test_follow_up_mail_with_other_details_keeps_the_thread_audience(open_api, e
         (task,) = api.mail(f"Nộp đơn | Hạn {due}/12/2026 | {extra}", day)
         assert task["due"] == f"2026-12-{due}"
         assert (task["audience"], task["decision"]["label"]) == (["K24"], "NOT_APPLIES")
-        assert [span["text"] for span in task["basis"]["spans"]] == ["K24"]
-        assert task["basis"]["text"].startswith("Nộp đơn | K24")
+        assert evidence(task, "AUDIENCE") == ["K24"]
+        (basis,) = task["basis"]
+        assert basis["text"].startswith("Nộp đơn | K24")
 
 
 def test_follow_up_mail_keeps_the_condition_and_the_answer(api):
@@ -260,6 +283,57 @@ def test_follow_up_mail_keeps_the_condition_and_the_answer(api):
     assert task["conditions"] == ["Nếu đủ tín chỉ"]
     assert task["channel"] == ["Nộp qua cổng"]
     assert (task["decision"]["label"], task["decision"]["provider"]) == ("NOT_APPLIES", "student")
+
+
+@pytest.mark.parametrize("last", ["Hạn 28/12/2026 | Moodle", "Hạn 30/12/2026"])
+def test_third_mail_keeps_the_condition_the_second_one_added(open_api, last):
+    api = open_api(demo_decision)
+    api.send("PUT", "/v1/profile", {"cohort": 2024})
+    (first,) = api.mail("Nộp đơn | K24 | Hạn 28/12/2026", "Tue, 1 Dec 2026")
+    assert first["decision"]["label"] == "APPLIES"
+    (second,) = api.mail("Nộp đơn | Hạn 28/12/2026 | Nếu GPA từ 3.0", "Wed, 2 Dec 2026")
+    assert second["decision"]["label"] == "UNCLEAR"
+    api.answer(second, "applies", "no")
+    (third,) = api.mail(f"Nộp đơn | {last}", "Thu, 3 Dec 2026")
+    assert evidence(third, "AUDIENCE") == third["audience"] == ["K24"]
+    assert evidence(third, "CONDITION") == third["conditions"] == ["Nếu GPA từ 3.0"]
+    assert (third["confirmation"], third["decision"]["label"]) == ("no", "NOT_APPLIES")
+    third = api.answer(third, "applies", "unsure")
+    assert third["decision"]["label"] == "UNCLEAR"
+
+
+def test_new_condition_replaces_the_kept_one(api):
+    api.mail("Nộp đơn | K24 | Hạn 28/12/2026 | Nếu GPA từ 3.0", "Tue, 1 Dec 2026")
+    (task,) = api.mail("Nộp đơn | Hạn 28/12/2026 | Nếu đủ tín chỉ", "Wed, 2 Dec 2026")
+    assert evidence(task, "AUDIENCE") == ["K24"]
+    assert evidence(task, "CONDITION") == task["conditions"] == ["Nếu đủ tín chỉ"]
+
+
+def test_kept_study_year_uses_the_date_of_its_own_notice(open_api):
+    dates = []
+
+    def scores(row):
+        dates.append(str(row["reference_date"]))
+        return 0.1, 0.1, 0.8
+
+    api = open_api(LightGBMAdapter(scores))
+    api.mail("Nộp đơn | Sinh viên năm thứ hai", "Mon, 15 Jun 2026")
+    api.mail("Nộp đơn | Hạn 28/12/2026 | Moodle", "Mon, 14 Dec 2026")
+    (task,) = api.mail("Nộp đơn | Hạn 30/12/2026", "Tue, 15 Dec 2026")
+    assert task["reference_date"] == "2026-12-15"
+    api.mail("Nộp đơn | Sinh viên năm thứ hai", "Wed, 16 Dec 2026")
+    assert dates == ["2026-06-15"] * 3 + ["2026-12-16"]
+
+
+@pytest.mark.parametrize("last", ["Hạn 28/12/2026 | Moodle", "Hạn 30/12/2026"])
+def test_merge_keeps_the_evidence_of_the_folded_audience(api, last):
+    (web,) = api.post("Nộp đơn | K25 | Hạn 18/12/2026")
+    api.mail("Nộp đơn | K24 | Hạn 28/12/2026", "Tue, 1 Dec 2026")
+    events = api.mail(f"Nộp đơn | {last}", "Wed, 2 Dec 2026")
+    mail = next(e for e in events if e["source"] == "email")
+    body = {"version": mail["version"], "into": web["id"]}
+    (merged,) = api.send("POST", f"/v1/events/{mail['id']}/merge", body).json()["events"]
+    assert evidence(merged, "AUDIENCE") == merged["audience"] == ["K24"]
 
 
 def test_mail_merged_into_a_web_task_keeps_its_audience(open_api):

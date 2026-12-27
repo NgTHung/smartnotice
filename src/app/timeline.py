@@ -38,8 +38,12 @@ from .questions import normalize_profile
 
 DATE_ROLES: dict[str, DateField] = {"DEADLINE": "due", "START": "start", "EVENT_TIME": "event_date"}
 DATE_FIELDS: tuple[DateField, ...] = ("due", "start", "event_date")
-CONTEXT_LABELS = {"AUDIENCE", "CHANNEL", "CONDITION", "DOCUMENT"}
-REQUIREMENTS = {"AUDIENCE": "audience", "CONDITION": "conditions"}
+DETAILS = {
+    "AUDIENCE": "audience",
+    "CHANNEL": "channel",
+    "CONDITION": "conditions",
+    "DOCUMENT": "documents",
+}
 ALERT_ORDER: tuple[Alert, ...] = (
     "cancelled",
     "postponed",
@@ -84,29 +88,29 @@ def _requirements(task: Fields) -> tuple[list[str], list[str]]:
     return [fold_text(s) for s in task.audience], [fold_text(s) for s in task.conditions]
 
 
-def _earlier_requirements(old: Evidence, new: Evidence) -> dict:
-    """Return the audience and conditions that a follow-up mail leaves out.
+def _earlier_details(old: Evidence, new: Evidence) -> dict:
+    """Return the details that `new` leaves out and the notices in `basis` that state them.
 
-    Follow-up mail often repeats only what changed. Without the earlier audience it
-    would look like mail that concerns every recipient. All kept values come from
-    one earlier notice, which becomes `basis`. A web page states its full text, so
-    a missing audience there is a change.
+    A notice without any detail keeps all of them. Follow-up mail often repeats only
+    what changed, so mail without an audience keeps the earlier audience, and the
+    earlier condition unless it gives one. A web page states its full text, so a detail
+    missing there is a change. A merged task counts the details in its own `basis` as
+    stated. Each kept detail comes from the notice that supplies it to `old`.
     """
-    if new.source != "email" or new.audience:
-        return {}
-    missing = {"AUDIENCE": "audience"} if new.conditions else REQUIREMENTS
-    notices = [Basis(doc_id=old.doc_id, text=old.text, spans=old.spans)]
-    notices += [old.basis] if old.basis else []
-    for label in missing:
-        for notice in notices:
-            if any(span.label == label for span in notice.spans):
-                kept = [span for span in notice.spans if span.label in missing]
-                values = {
-                    name: [span.text for span in kept if span.label == key]
-                    for key, name in missing.items()
-                }
-                return values | {"basis": notice.model_copy(update={"spans": kept})}
-    return {}
+    stated = {label for label, name in DETAILS.items() if getattr(new, name)}
+    kept: set[str] = set()
+    if not stated:
+        kept = set(DETAILS)
+    elif new.source == "email" and "AUDIENCE" not in stated:
+        kept = {"AUDIENCE", "CONDITION"} - stated
+    latest = Basis(
+        doc_id=old.doc_id, reference_date=old.reference_date, text=old.text, spans=old.spans
+    )
+    basis = list(new.basis)
+    for notice in [latest, *old.basis]:
+        if spans := [span for span in notice.spans if span.label in kept]:
+            basis.append(notice.model_copy(update={"spans": spans}))
+    return {DETAILS[label]: getattr(old, DETAILS[label]) for label in kept} | {"basis": basis}
 
 
 def _anchor(task: Fields) -> date | None:
@@ -307,7 +311,7 @@ class Timeline:
 
         An older reference date than the current version produces an `ignored`
         change. A notice without audience, channel, condition or document spans
-        keeps those values from the previous notice in `basis`. Mail that gives other
+        keeps the task's values, with their evidence in `basis`. Mail that gives other
         details but no audience keeps the earlier audience and condition. A user-corrected
         date stays until the source changes that date. A cancellation without a date
         keeps the known dates, so calendars can mark the event cancelled. A new date
@@ -334,21 +338,7 @@ class Timeline:
                     "edited": [name] if "event_date" in new.edited else [],
                 }
             )
-        if not any(span.label in CONTEXT_LABELS for span in new.spans):
-            basis = old.basis
-            context = [span for span in old.spans if span.label in CONTEXT_LABELS]
-            if basis is None and context:
-                basis = Basis(doc_id=old.doc_id, text=old.text, spans=context)
-            if basis:
-                values |= {
-                    "basis": basis,
-                    "audience": old.audience,
-                    "channel": old.channel,
-                    "conditions": old.conditions,
-                    "documents": old.documents,
-                }
-        else:
-            values |= _earlier_requirements(old, new)
+        values |= _earlier_details(old, new)
         before, after = old.source_dates, new.source_dates
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.
@@ -500,9 +490,11 @@ class Timeline:
 
         The target keeps its identity, action name and user status. The folded
         event's history stays under its own ID, listed in the target's `merged`.
-        An older folded notice leaves the target's source values unchanged. The
-        student's answer to the folded event is dropped. Events
-        that share a stream stay separate, because one page or thread can list both.
+        Details that the folded event kept from its own earlier notices count as its
+        values, and their evidence stays in `basis`. An older folded notice leaves the
+        target's source values unchanged. The student's answer to the folded event is
+        dropped. Events that share a stream stay separate, because one page or thread
+        can list both.
         """
         source = self._current(event_id, merge.version)
         target_id = self.aliases.get(merge.into, merge.into)
@@ -525,7 +517,6 @@ class Timeline:
                 "attention": [],
                 "suggestion": None,
                 "confirmation": None,
-                "basis": None,
                 "merged": [],
                 "merged_streams": [],
             }

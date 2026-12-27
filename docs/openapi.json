@@ -118,11 +118,23 @@
       },
       "Basis": {
         "additionalProperties": false,
-        "description": "Keep an earlier notice that supplies audience, channel, condition or document spans.\n\nA short follow-up notice may repeat only the action and a new date. Offsets in\n`spans` index `text` of the earlier notice in Unicode code points.",
+        "description": "Keep an earlier notice that supplies audience, channel, condition or document spans.\n\nA short follow-up notice may repeat only the action and a new date. Offsets in\n`spans` index `text` of the earlier notice in Unicode code points. A study year in\nthe audience counts from `reference_date`, the date of the earlier notice. The date\nis None when that notice had none or an older version saved the workspace.",
         "properties": {
           "doc_id": {
             "title": "Doc Id",
             "type": "string"
+          },
+          "reference_date": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Date"
           },
           "spans": {
             "items": {
@@ -1207,14 +1219,12 @@
             "type": "array"
           },
           "basis": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Basis"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Basis"
+            },
+            "title": "Basis",
+            "type": "array"
           },
           "channel": {
             "items": {
