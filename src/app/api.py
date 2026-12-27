@@ -72,6 +72,7 @@ from .errors import (
 from .extraction import Extractor, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
 from .ical import calendar, has_dates, subscribed
+from .settings import flag_from_env
 from .store import Store, StoreFull
 from .timeline import Timeline
 from .web_feed import WebFeed
@@ -168,6 +169,7 @@ def create_app(
     require_login: bool = False,
     schools: WebFeed | None = None,
     clients: ClientLimit | None = None,
+    api_reference: bool = False,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
@@ -190,6 +192,10 @@ def create_app(
     notices reach neither the extractor nor a workspace.
 
     clients bounds the sessions of each network address, by default with ClientLimit().
+
+    api_reference serves the Swagger and ReDoc pages. They run scripts from a CDN on
+    the dashboard's origin, so keep them off in a public deployment. /openapi.json is
+    always served.
     """
     limit = clients or ClientLimit()
     if require_login and accounts is None:
@@ -327,6 +333,8 @@ def create_app(
         title="SmartNotice",
         version="1.3.0",
         lifespan=lifespan,
+        docs_url="/docs" if api_reference else None,
+        redoc_url="/redoc" if api_reference else None,
         description="Academic task timeline. Default predictions use demo rules.",
         responses={
             code: {"model": Error} for code in (401, 404, 409, 413, 422, 429, 500, 502, 503)
@@ -348,7 +356,7 @@ def create_app(
                 logger.error("internal: %s", _origin(exc))
                 response = _failure(500, "internal", "Unexpected service error")
         response.headers.update(HEADERS)
-        if not request.url.path.startswith(API_REFERENCE):
+        if not (api_reference and request.url.path.startswith(API_REFERENCE)):
             response.headers["Content-Security-Policy"] = CONTENT_POLICY
         return response
 
@@ -686,4 +694,5 @@ app = create_app(
     schools=WebFeed.from_env(),
     clients=ClientLimit.from_env(),
     require_login=login_required_from_env(),
+    api_reference=flag_from_env("SMARTNOTICE_API_REFERENCE"),
 )
