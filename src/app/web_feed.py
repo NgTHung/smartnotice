@@ -29,6 +29,7 @@ from smartnotice.collectors.web import (
     RobotsDenied,
     UnsupportedContentError,
     WebCollector,
+    is_robots,
 )
 from smartnotice.preprocessing.pipeline import prepare_text
 from smartnotice.preprocessing.privacy import PrivacyRules
@@ -116,7 +117,8 @@ class _FeedCollector(WebCollector):
     """Share one request schedule between the poller and submitted pages.
 
     turn admits one fetch at a time. A submission holds it and sets deadline, after
-    which no further request may start.
+    which no further request may start. requested tells whether a page request started
+    since the holder of the turn cleared it; reading the robots rules does not count.
     """
 
     def __init__(self, client: httpx.Client, stop: Event) -> None:
@@ -124,6 +126,21 @@ class _FeedCollector(WebCollector):
         self.stop = stop
         self.turn = RLock()
         self.deadline: float | None = None
+        self.requested = False
+
+    def _get(self, url: str, *, html_only: bool = False) -> httpx.Response:
+        # A page can redirect here. Its failure would look like missing robots rules.
+        if html_only and is_robots(url):
+            raise CollectionPolicyError("The robots rules are not a page")
+        try:
+            response = super()._get(url, html_only=html_only)
+        except (Busy, _Stopped):  # The wait before the request ended it.
+            raise
+        except Exception:
+            self.requested |= html_only
+            raise
+        self.requested |= html_only
+        return response
 
     def fetch(self, url: str, *, allowed_origin: str | None = None) -> tuple[bytes, str]:
         with self.turn:
@@ -186,14 +203,25 @@ def _classify(exc: Exception) -> str:
     return "internal"
 
 
+def _stream(page: str) -> str:
+    return "feed-" + hashlib.sha256(page.encode()).hexdigest()[:20]
+
+
 def _prepare(
     raw: bytes, source: Source, url: str, listed_date: date | None = None
 ) -> tuple[Article, str, Notice]:
-    """Return the article, its stream and the redacted notice, or raise NoticeRejected."""
+    """Return the article, its stream and the redacted notice, or raise NoticeRejected.
+
+    url is the address after redirects. It names the stream, so that a page has one
+    stream however it was reached.
+    """
+    page = page_url(url, source)
+    if page is None:  # A removed article can redirect to the listing.
+        raise NoticeRejected("body_selector_mismatch")
     article = parse_article(raw, source, listed_date=listed_date)
     if len(article.text) > MAX_TEXT:
         raise NoticeRejected("too_long")
-    stream = "feed-" + hashlib.sha256(url.encode()).hexdigest()[:20]
+    stream = _stream(page)
     try:
         notice = prepare_input(WebInput(kind="web", stream=stream, text=article.text))
     except NoticeTooLong as exc:
@@ -219,7 +247,8 @@ def _refusal(exc: Exception) -> str:
 class _SourceFeed:
     """Poll one source from a single thread. Readers take the lock.
 
-    Submitted pages use the same collector. Its turn guards reads and recent.
+    Submitted pages use the same collector. Its turn guards reads and quiet_until.
+    The lock guards recent, which holds submitted pages by address, oldest first.
     """
 
     name: str
@@ -242,33 +271,49 @@ class _SourceFeed:
         if not self.collector.turn.acquire(timeout=PAGE_WAIT):
             raise Busy("The school site is slow. Retry shortly.")
         try:
-            held = self._held(url)
+            held = self.held(url)  # Another reader may have finished this page.
             if held:
                 return held
+            self._check_quiet()
             self._count_read()
+            self.collector.requested = False
             self.collector.deadline = monotonic() + PAGE_WAIT
-            return self._read(url)
+            try:
+                return self._read(url)
+            finally:
+                self.collector.deadline = None
+                if not self.collector.requested:
+                    self.reads.pop()
         finally:
-            self.collector.deadline = None
             self.collector.turn.release()
 
-    def _held(self, url: str) -> tuple[str, Notice] | None:
-        read_at, stream, notice = self.recent.get(url, (float("-inf"), "", None))
-        if monotonic() - read_at < PAGE_FRESH:
-            return stream, notice
+    def held(self, url: str) -> tuple[str, Notice] | None:
+        """Return the newest copy of a page if it was read within PAGE_FRESH seconds."""
         with self.lock:
-            page = self.pages.get(url)
-            found = page.notice if page else None
+            # The poller drops the copies here that its own later check replaces.
+            read_at, stream, notice = self.recent.get(url, (float("-inf"), "", None))
+            if monotonic() - read_at < PAGE_FRESH:
+                return stream, notice
+            page = self.pages.get(url) or self._redirected(_stream(url))
         # A failed or rejected check means that this copy may be outdated.
-        if found is None or found.removed or page.reason:
+        if page is None or page.notice is None or page.notice.removed or page.reason:
             return None
+        found = page.notice
         age = (datetime.now(UTC) - found.checked_at).total_seconds()
         return (found.stream, found.notice) if age < PAGE_FRESH else None
 
+    def _redirected(self, stream: str) -> _Page | None:
+        """Find a listed page whose link redirects to the address of this stream."""
+        pages = self.pages.values()
+        return next((p for p in pages if p.notice and p.notice.stream == stream), None)
+
+    def _check_quiet(self) -> None:
+        wait = self.quiet_until - monotonic()
+        if wait > 0:
+            raise PageUnavailable(math.ceil(wait))
+
     def _count_read(self) -> None:
         now = monotonic()
-        if now < self.quiet_until:
-            raise PageUnavailable(math.ceil(self.quiet_until - now))
         while self.reads and self.reads[0] <= now - 3600:
             self.reads.popleft()
         if len(self.reads) >= PAGE_READS:
@@ -279,28 +324,31 @@ class _SourceFeed:
     def _read(self, url: str) -> tuple[str, Notice]:
         try:
             raw, final = self._fetch(url)
-            final = page_url(final, self.source)
-            if final is None:  # A removed article can redirect to the listing.
-                raise NoticeRejected("body_selector_mismatch")
             _, stream, notice = _prepare(raw, self.source, final)
         except _Stopped:
             raise Busy("The service is stopping. Retry shortly.") from None
         except (httpx.HTTPError, ValueError) as exc:
             if _site_wide(exc):
-                self._keep_quiet(exc)
                 raise PageUnavailable(math.ceil(self.quiet_until - monotonic())) from exc
             if isinstance(exc, httpx.HTTPError) and not _missing(exc):
                 raise PageUnavailable from exc
             raise PageRejected(_refusal(exc)) from exc
-        for address in {url, final}:
-            self.recent[address] = monotonic(), stream, notice
-            self.recent.move_to_end(address)
-        while len(self.recent) > MAX_PAGES:
-            self.recent.popitem(last=False)
+        now = monotonic()
+        with self.lock:
+            for address in {url, page_url(final, self.source)}:
+                self.recent[address] = now, stream, notice
+                self.recent.move_to_end(address)
+            # PAGE_READS bounds the copies that are still fresh.
+            while self.recent and next(iter(self.recent.values()))[0] <= now - PAGE_FRESH:
+                self.recent.popitem(last=False)
         return stream, notice
 
-    def _keep_quiet(self, exc: Exception) -> None:
-        self.quiet_until = monotonic() + (_retry_after(exc) or self.interval)
+    def _replace_recent(self, url: str, stream: str | None = None) -> None:
+        """Drop submitted copies of a page that the poller has just checked."""
+        with self.lock:
+            streams = {stream, self.recent.get(url, (0, None, None))[1]} - {None}
+            for address in [a for a, held in self.recent.items() if held[1] in streams]:
+                del self.recent[address]
 
     def notices(self) -> list[FeedNotice]:
         with self.lock:
@@ -314,7 +362,11 @@ class _SourceFeed:
             return FeedStatus(state, self.code, self.last_success, held, dict(skipped))
 
     def poll(self) -> float:
-        """Run one cycle and return the seconds to wait before the next."""
+        """Run one cycle and return the seconds to wait before the next.
+
+        A pause that the site asked for ends the cycle without a failure. The next
+        one starts when the pause ends.
+        """
         listed = False
         try:
             links = self._listed()
@@ -323,6 +375,9 @@ class _SourceFeed:
             self._read_articles()
         except _Stopped:
             raise
+        except PageUnavailable as exc:  # Only _check_quiet raises it here.
+            logger.info("%s: paused at the request of the site", self.name)
+            return exc.retry_after
         except Exception as exc:  # A source must survive any failure of its site.
             return self._failed(exc, listed)
         with self.lock:
@@ -332,8 +387,6 @@ class _SourceFeed:
 
     def _failed(self, exc: Exception, listed: bool) -> float:
         code = _classify(exc)
-        if _site_wide(exc):
-            self._keep_quiet(exc)
         if code == "internal":
             # The message can quote page text, so log the type and location only.
             frame = traceback.extract_tb(exc.__traceback__)[-1]
@@ -354,13 +407,23 @@ class _SourceFeed:
         return max(delay, _retry_after(exc), self.interval)
 
     def _fetch(self, url: str) -> tuple[bytes, str]:
-        try:
-            return self.collector.fetch(url, allowed_origin=self.source.listing_url)
-        except Exception:
-            # The owner may close the client while a request runs. That is no site failure.
-            if self.collector.stop.is_set():
-                raise _Stopped from None
-            raise
+        """Fetch one page, or raise PageUnavailable during a pause.
+
+        A pause is recorded before the turn ends, so no waiting reader can send one
+        more request. A shorter pause never replaces a longer one.
+        """
+        with self.collector.turn:
+            self._check_quiet()
+            try:
+                return self.collector.fetch(url, allowed_origin=self.source.listing_url)
+            except Exception as exc:
+                # The owner may close the client while a request runs. That is no site failure.
+                if self.collector.stop.is_set():
+                    raise _Stopped from None
+                if _site_wide(exc):
+                    pause = _retry_after(exc) or self.interval
+                    self.quiet_until = max(self.quiet_until, monotonic() + pause)
+                raise
 
     def _listed(self) -> list[ArticleLink]:
         """Return the newest eligible links, reading older listing pages when few exist.
@@ -417,11 +480,16 @@ class _SourceFeed:
         errors: list[Exception] = []
         outages = 0
         for page in pages:
+            tried = page.tried
             self.turn += 1
             page.tried = self.turn
             try:
-                raw, _ = self._fetch(page.link.url)
+                raw, final = self._fetch(page.link.url)
+            except PageUnavailable:
+                page.tried = tried  # Nothing was requested, so the page keeps its place.
+                raise
             except (httpx.HTTPError, ValueError) as exc:
+                self._replace_recent(page.link.url)
                 missing = self._missed(page, exc)
                 errors.append(exc)
                 outages += isinstance(exc, httpx.HTTPError) and not missing
@@ -429,8 +497,10 @@ class _SourceFeed:
                     raise
                 continue
             page.misses = 0
+            address = page_url(final, self.source)
+            self._replace_recent(page.link.url, _stream(address) if address else None)
             try:
-                self._publish(page, raw)
+                self._publish(page, raw, final)
             except ValueError as exc:
                 with self.lock:
                     page.reason = _classify(exc)
@@ -451,10 +521,10 @@ class _SourceFeed:
                 page.notice = replace(page.notice, removed=True)
         return missing
 
-    def _publish(self, page: _Page, raw: bytes) -> None:
+    def _publish(self, page: _Page, raw: bytes, final: str) -> None:
         """Store the notice of a fetched page, or raise ValueError for an unusable one."""
         link = page.link
-        article, stream, notice = _prepare(raw, self.source, link.url, link.listed_date)
+        article, stream, notice = _prepare(raw, self.source, final, link.listed_date)
         title, _, _ = prepare_text(article.title, PrivacyRules())
         old, now = page.notice, datetime.now(UTC)
         if old is None:
@@ -556,6 +626,9 @@ class WebFeed:
                 break
         else:
             raise InvalidInput("This address is not a notice page of a followed school site")
+        held = feed.held(page)
+        if held:
+            return held
         if not self._readers.acquire(blocking=False):
             raise Busy("Other school pages are being read. Retry shortly.")
         try:

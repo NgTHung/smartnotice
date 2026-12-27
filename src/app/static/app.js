@@ -14,6 +14,7 @@ const titles = {created: 'Added', revised: 'Source updated', edited: 'Edited', r
 const schoolStates = {starting: 'First check in progress', ok: 'Up to date', error: 'Unavailable',
   stale: 'Last check failed, earlier notices shown', blocked: 'The site does not allow automated reading'};
 let board, selected, filter = 'All', timer, busy = false;
+let sessions = 0;  // Counts replaced sessions, so a late answer to an earlier one is ignored.
 // The opened task and the alerts it had, shown until the user leaves it.
 let viewed;
 
@@ -38,14 +39,15 @@ function notify(message) {
   timer = setTimeout(() => $('#toast').hidden = true, 4200);
 }
 
-async function run(action, message) {
+// With keepDialog, the open dialog belongs to another action and stays.
+async function run(action, message, keepDialog = () => false) {
   if (busy) return false;
   busy = true;
   try {
     const next = await action();
     if (next) {
       board = next;
-      modal.close();
+      if (!keepDialog()) modal.close();
       render();
     }
     if (message) notify(message);
@@ -399,20 +401,36 @@ function pageForm() {
   const submit = el('button', 'primary', 'Read page');
   const progress = el('p', 'muted');
   progress.setAttribute('role', 'status');
-  return form(() => run(async () => {
+  // Reading takes too long to hold the busy lock, so the user can work in other dialogs.
+  const node = form(async () => {
+    const started = sessions;
+    const shown = () => modal.open && node.isConnected;
     submit.disabled = true;
     $('.error').textContent = '';
     progress.textContent = 'Reading the page. This can take half a minute…';
     try {
-      const next = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
-      filter = 'All';
-      selected = next.changes.at(-1)?.event_id;
-      return next;
+      const added = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
+      while (busy) await new Promise(resolve => setTimeout(resolve, 100));
+      if (started !== sessions) return;
+      // Another action can have changed the timeline since the server answered.
+      await run(async () => {
+        const next = await request('timeline');
+        if (shown()) {
+          filter = 'All';
+          selected = added.changes.at(-1)?.event_id;
+        }
+        return next;
+      }, 'School page read', () => !shown());
+    } catch (error) {
+      if (started !== sessions) return;
+      if (shown()) $('.error').textContent = error.message;
+      else notify(error.message);
     } finally {
       submit.disabled = false;
       progress.textContent = '';
     }
-  }), el('label', '', 'Add tasks from a page of these schools', url), progress, submit);
+  }, el('label', '', 'Add tasks from a page of these schools', url), progress, submit);
+  return node;
 }
 
 const showSchools = () => run(async () => {
@@ -429,6 +447,7 @@ const showSchools = () => run(async () => {
 function reset(demo, key) {
   return run(async () => {
     const next = await startSession(demo, key);
+    sessions += 1;
     if (key) rememberKey(key);
     filter = 'All';
     selected = null;

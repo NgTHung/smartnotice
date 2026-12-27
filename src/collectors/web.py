@@ -28,6 +28,17 @@ class UnsupportedContentError(ValueError):
     """Reject a successful response that is not HTML or uses an unknown encoding."""
 
 
+def is_robots(url: str) -> bool:
+    """Report whether a request for this URL would read the robots rules.
+
+    HTTPX decodes the path and removes its dot segments, so other spellings count.
+    """
+    try:
+        return httpx.URL(url).path == "/robots.txt"
+    except httpx.InvalidURL:
+        return False
+
+
 def _inflate(body: bytes, wbits: int) -> bytes:
     """Undo one compression layer without expanding it past MAX_BYTES."""
     decoder = zlib.decompressobj(wbits)

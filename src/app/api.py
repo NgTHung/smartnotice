@@ -554,7 +554,7 @@ def create_app(
         with one_import(session):
             stream, notice = prepare(data)
             with session.use() as space:
-                if not space.tracker.accepts(stream, notice):
+                if not space.tracker.accepts(stream, notice, current=data.kind == "url"):
                     return publish(space)  # A retry also repeats a failed save.
             annotation = run_limited(notice)
             with session.use() as space:

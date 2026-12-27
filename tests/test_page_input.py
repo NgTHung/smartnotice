@@ -149,6 +149,9 @@ def test_a_page_read_by_the_poller_is_not_requested_again(site, feed, client):
         "file:///etc/passwd",
         "bai-viet/a",
         ROOT + "/files/a.pdf",
+        ROOT + "/robots.txt",
+        ROOT + "/%72obots.txt?a=1",
+        ROOT + "/a/../robots.txt",
         SOURCES[NAME].listing_url,
     ],
 )
@@ -239,6 +242,162 @@ def test_a_pause_requested_from_the_poller_also_holds(site, feed, client):
     assert len(site.calls) == calls
 
 
+def test_the_poller_respects_a_pause_requested_from_a_submission(site, feed, client):
+    site.pages["/bai-viet/a"] = httpx.Response(429, headers={"Retry-After": "3600"})
+    submit(client)
+    calls = len(site.calls)
+    assert 3590 <= feed.poll(NAME) <= 3600
+    assert len(site.calls) == calls
+    assert feed.status(NAME).state == "starting"
+
+
+def test_a_pause_during_a_poll_ends_it_and_keeps_the_page_in_turn(site, feed, fast):
+    fetch, source = feed._feeds[NAME]._fetch, feed._feeds[NAME]
+
+    def paused(url):
+        if url == URL:
+            source.quiet_until = web_feed.monotonic() + 900
+        return fetch(url)
+
+    source._fetch = paused
+    assert 890 <= feed.poll(NAME) <= 900
+    assert site.reads() == 0 and source.pages[URL].tried == 0
+    source._fetch, source.quiet_until = fetch, 0
+    feed.poll(NAME)
+    assert site.reads() == 1 and feed.status(NAME).state == "ok"
+
+
+def test_a_shorter_pause_does_not_replace_a_longer_one(site, feed, fast):
+    source = feed._feeds[NAME]
+    source.quiet_until = longest = web_feed.monotonic() + 0.05
+    site.pages["/bai-viet/a"] = httpx.Response(503, headers={"Retry-After": "60"})
+    while source.quiet_until > web_feed.monotonic():
+        pass
+    with pytest.raises(httpx.HTTPStatusError):
+        source._fetch(URL)
+    assert source.quiet_until > longest
+
+    def slow(url, allowed_origin):
+        # A longer pause arrives while this request runs.
+        source.quiet_until = web_feed.monotonic() + 3600
+        return web_feed._FeedCollector.fetch(source.collector, url, allowed_origin=allowed_origin)
+
+    source.quiet_until, source.collector.fetch = 0, slow
+    with pytest.raises(httpx.HTTPStatusError):
+        source._fetch(URL)
+    assert source.quiet_until - web_feed.monotonic() > 3500
+
+
+def test_a_waiting_submission_sends_no_request_after_a_pause(feed, site, fast):
+    entered, release = threading.Event(), threading.Event()
+
+    def refuse(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        site.calls.append(str(request.url))
+        entered.set()
+        release.wait(10)
+        return httpx.Response(429, headers={"Retry-After": "900"})
+
+    http = httpx.Client(transport=httpx.MockTransport(refuse))
+    client = TestClient(create_app(schools=WebFeed(http, {NAME: SOURCES[NAME]})))
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(submit, client)
+        assert entered.wait(5)
+        second = pool.submit(submit, client, ROOT + "/bai-viet/b")
+        release.set()
+        codes = {first.result().json()["code"], second.result().json()["code"]}
+    assert codes == {"page_unavailable"} and len(site.calls) == 1
+
+
+def test_a_redirect_to_the_robots_rules_does_not_pause_the_site(site, client):
+    location = {"Location": "/robots.txt"}
+    site.pages["/go"] = httpx.Response(302, headers=location)
+    assert submit(client, ROOT + "/go").json()["code"] == "page_rejected"
+    assert submit(client).status_code == 200
+
+
+def test_a_page_that_returns_to_an_earlier_version_revises_its_task(site, client, monkeypatch):
+    monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
+    headers, dues = bearer(client), []
+    for day in ("30/12", "31/12", "30/12", "30/12"):
+        site.pages["/bai-viet/a"] = article(BODY.replace("30/12", day))
+        board = submit(client, headers=headers).json()
+        dues.append((board["events"][0]["due"], len(board["changes"])))
+    assert dues == [("2026-12-30", 1), ("2026-12-31", 2), ("2026-12-30", 3), ("2026-12-30", 3)]
+
+
+def test_a_repeated_text_snapshot_stays_a_replay(client):
+    headers = bearer(client)
+    for day in ("30/12", "31/12", "30/12"):
+        body = {"kind": "web", "stream": "course", "text": BODY.replace("30/12", day)}
+        board = client.post("/v1/notices", json=body, headers=headers).json()
+    assert board["events"][0]["due"] == "2026-12-31"
+
+
+def test_a_page_read_later_by_the_poller_replaces_the_submitted_copy(site, feed, client):
+    headers = bearer(client)
+    submit(client, headers=headers)
+    site.pages["/bai-viet/a"] = article(BODY.replace("30/12", "31/12"))
+    feed.poll(NAME)
+    (task,) = submit(client, headers=headers).json()["events"]
+    assert task["due"] == "2026-12-31"
+    # A failed later check makes both copies doubtful.
+    site.pages["/bai-viet/a"] = 500
+    feed.poll(NAME)
+    assert submit(client, headers=headers).json()["code"] == "page_unavailable"
+
+
+def test_a_listed_link_that_redirects_has_one_stream(site, feed, client):
+    listing = f'<div id="content"><a href="/content/7">{TITLE}</a></div>'
+    site.pages["/loai-bai-viet/thong-bao-0"] = listing
+    site.pages["/content/7"] = httpx.Response(301, headers={"Location": "/bai-viet/a"})
+    feed.poll(NAME)
+    headers = bearer(client)
+    for address in (ROOT + "/content/7", URL):
+        assert submit(client, address, headers).status_code == 200
+    assert site.reads() == 1  # Both addresses use the copy of the poller.
+    feed._feeds[NAME].pages.clear()
+    site.pages["/bai-viet/a"] = article(BODY.replace("30/12", "31/12"))
+    (task,) = submit(client, ROOT + "/content/7", headers).json()["events"]
+    assert (task["due"], task["version"]) == ("2026-12-31", 2)
+    # The poller replaces the copies held under both addresses.
+    site.pages["/bai-viet/a"] = article()
+    feed.poll(NAME)
+    (task,) = submit(client, URL, headers).json()["events"]
+    assert task["due"] == "2026-12-30"
+
+
+def test_a_held_copy_needs_no_turn_and_no_reader(feed, client):
+    submit(client)
+    turn, readers = feed._feeds[NAME].collector.turn, feed._readers
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        with turn:
+            entered.set()
+            release.wait(10)
+
+    for _ in range(web_feed.PAGE_READERS):
+        assert readers.acquire(blocking=False)
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(occupy)
+        try:
+            assert entered.wait(5)
+            assert submit(client).status_code == 200
+        finally:
+            release.set()
+
+
+def test_tracking_parameters_do_not_make_another_page(site, client):
+    headers = bearer(client)
+    submit(client, headers=headers)
+    board = submit(client, URL + "?fbclid=X&utm_source=zalo", headers).json()
+    assert len(board["events"]) == site.reads() == 1
+    site.pages["/index?id=7"] = article()
+    assert submit(client, ROOT + "/index?utm_medium=a&id=7").status_code == 200
+
+
 def test_the_reads_of_one_source_are_limited_per_hour(site, client, monkeypatch):
     monkeypatch.setattr(web_feed, "PAGE_READS", 2)
     for slug in "bcd":
@@ -257,6 +416,7 @@ def test_a_long_crawl_delay_answers_busy_instead_of_waiting(site, feed, monkeypa
     response = submit(TestClient(create_app(schools=feed)))
     assert (response.status_code, response.json()["code"]) == (503, "busy")
     assert site.reads() == 0
+    assert not feed._feeds[NAME].reads  # No page was requested, so the limit is untouched.
 
 
 def test_submissions_and_the_poller_never_request_a_site_at_once(feed, site, fast, monkeypatch):

@@ -300,13 +300,18 @@ class CalendarLink(Record):
 
 
 class Snapshot(Record):
-    """Persist one saved workspace without raw source bytes or consent references."""
+    """Persist one saved workspace without raw source bytes or consent references.
+
+    `latest` maps a stream to the raw hash of its last committed notice. Workspaces
+    saved before that field existed load without it.
+    """
 
     profile: Student
     events: list[Task]
     changes: list[Change]
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
+    latest: dict[str, str] = {}
     pending: list[Source]
 
 

@@ -8,7 +8,10 @@ from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 from bs4 import BeautifulSoup, Tag
 
 from .articles import FILE_PATH, displayed_date, title_reason
-from .web import CollectionPolicyError, WebCollector
+from .web import CollectionPolicyError, WebCollector, is_robots
+
+# Facebook, Google, Instagram, Mailchimp, Microsoft and Zalo add these to shared links.
+_TRACKING = {"fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "msclkid", "zarsrc"}
 
 
 @dataclass(frozen=True)
@@ -82,21 +85,30 @@ SOURCES = {
 }
 
 
+def _is_tracking(parameter: str) -> bool:
+    name = parameter.partition("=")[0].casefold()
+    return name in _TRACKING or name.startswith("utm_")
+
+
 def page_url(url: str, source: Source) -> str | None:
     """Return the normalized address of a page on the source's site.
 
-    Remove the fragment, normalize the default port and keep the query, which can
-    identify an article. Return None for the listing itself, another origin, embedded
-    credentials, a malformed address or a file.
+    Remove the fragment and the tracking parameters that shared links carry, and
+    normalize the default port. Keep the rest of the query, which can identify an
+    article. Return None for the listing itself, the robots rules, another origin,
+    embedded credentials, a malformed address or a file.
     """
     origin = WebCollector.origin(source.listing_url)
     try:
         target = urlsplit(urldefrag(url.strip())[0])
         if WebCollector.origin(target.geturl()) != origin or FILE_PATH.search(target.path):
             return None
+        if is_robots(target.geturl()):
+            return None
     except ValueError:
         return None
-    page = urlunsplit((*urlsplit(origin)[:2], target.path or "/", target.query, ""))
+    query = "&".join(item for item in target.query.split("&") if not _is_tracking(item))
+    page = urlunsplit((*urlsplit(origin)[:2], target.path or "/", query, ""))
     return page if page != source.listing_url else None
 
 

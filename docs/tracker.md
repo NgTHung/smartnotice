@@ -159,9 +159,9 @@ The routes return the redacted title, the original link and dates, but no notice
 
 Open `School notices` and enter the address of a notice to read its tasks into the current timeline. The service accepts pages on the site of an enabled source only, and refuses any other address before sending a request. Paste the text of other pages instead.
 
-The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks. The date on the page is unverified, so a deadline without a year stays unresolved.
+The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address. The date on the page is unverified, so a deadline without a year stays unresolved.
 
-A copy that the service read in the last 10 minutes answers without a request. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. The service reads four submitted pages at a time and requests at most 60 an hour from one source. When a site asks for a pause, submissions wait too.
+The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. The service reads four submitted pages at a time and requests at most 60 an hour from one source. When a site asks for a pause, both submissions and background checks wait until it ends.
 
 The default extractor reads only the pipe-delimited format. An ordinary school page therefore returns `invalid_input` until the service runs with a [selected model](#connect-the-selected-models).
 
