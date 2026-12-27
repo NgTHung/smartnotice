@@ -64,7 +64,8 @@ def _account(args: argparse.Namespace) -> None:
         create_key_file(args.path)
         print(f"Created {args.path}. Keep a backup apart from the database.")
         return
-    accounts = Accounts.from_env()
+    keyless = args.action in {"list", "disable", "delete"}
+    accounts = Accounts.without_key() if keyless else Accounts.from_env()
     if accounts is None:
         raise ValueError("Accounts need a data key. Set SMARTNOTICE_DATA_KEY_FILE.")
     if args.action == "list":

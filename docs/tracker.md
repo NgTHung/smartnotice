@@ -129,13 +129,17 @@ Accounts live in a SQLite file at `SMARTNOTICE_DATABASE`, by default `data/track
 | Workspace of an account | Encrypted with AES-256-GCM |
 | Calendar token of an account | Encrypted, with a SHA-256 hash for lookup |
 
-Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row. An account workspace ends 180 days after the last login.
+Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row. An account workspace ends 180 days after the last login. A running service deletes ended workspaces every 30 seconds, but older database backups still hold them.
 
 **No route uses account workspaces yet.** They are the storage for step 2 of the [application design](system-design-2026-12-22.md#build-in-steps). Until then, [saved workspaces](#subscribe-to-a-calendar) stay in their own unencrypted file.
 
-Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it.
+Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it. Copy whole lines: the ID before the colon is derived from the key, so a damaged or mixed line is refused.
 
-The service refuses to start, and the account commands stop, when the key file is missing or invalid, when it lacks a key that the database uses, or when the database holds accounts but `SMARTNOTICE_DATA_KEY_FILE` is not set. Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read; create its accounts again and delete it.
+The service refuses to start when the key file is missing or invalid, when it lacks a key that the database uses, or when the database holds accounts but `SMARTNOTICE_DATA_KEY_FILE` is not set. `add`, `reset-password` and `enable` stop for the same reasons. `list`, `disable` and `delete` need no key, so an operator who lost it can still remove an account.
+
+Disabling an account ends its logins and stops its calendar link. Its workspace stays until retention ends, and `enable` makes the same link work again.
+
+Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it. Create its accounts again under a new path and delete the old file.
 
 ## Follow changes to an event
 

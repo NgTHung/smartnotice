@@ -2,12 +2,15 @@
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 
 import pytest
+from fastapi.testclient import TestClient
 from smartnotice.app import accounts as module
 from smartnotice.app.accounts import Accounts
+from smartnotice.app.api import create_app
 from smartnotice.app.database import RETENTION_SECONDS, connect, open_from_env
 from smartnotice.app.vault import DecryptionError, Vault, create_key_file, key_id
 from smartnotice.app.workspaces import AccountWorkspaces
@@ -156,6 +159,23 @@ def test_a_password_reset_or_disabled_account_keeps_the_workspace(accounts, work
     assert workspaces.load(owners[0]) == STATE
 
 
+def test_a_disabled_account_has_no_readable_calendar(accounts, workspaces, owners):
+    accounts.set_disabled(ANN, True)
+    assert workspaces.by_calendar(TOKEN) is None
+    assert workspaces.by_calendar(OTHER_TOKEN) == OTHER_STATE
+    accounts.set_disabled(ANN, False)
+    assert workspaces.by_calendar(TOKEN) == STATE
+
+
+def test_a_running_service_deletes_expired_rows_without_a_login(path, accounts, owners, clock):
+    with TestClient(create_app(accounts=accounts)) as client:
+        clock.now += RETENTION_SECONDS
+        # Opening a session runs the same cleanup as the periodic task.
+        assert client.post("/v1/sessions", json={}).status_code == 201
+    assert rows(path, "workspaces") == rows(path, "logins") == []
+    assert len(rows(path, "accounts")) == 2
+
+
 def test_the_file_holds_no_private_text_or_token(path, workspaces, owners, key_file):
     raw = path.read_bytes()
     for secret in ("học bổng", "Đóng học phí", "events", TOKEN, OTHER_TOKEN, PASSWORD):
@@ -267,6 +287,15 @@ def test_a_repeated_key_id_is_refused(tmp_path, key_file):
         Vault.read(path)
 
 
+def test_a_wrong_key_under_a_known_id_is_refused(tmp_path, key_file):
+    create_key_file(tmp_path / "other.key")
+    name = key_file.read_text().split(":")[0]
+    mixed = tmp_path / "mixed.key"
+    mixed.write_text(name + ":" + (tmp_path / "other.key").read_text().split(":")[1])
+    with pytest.raises(ValueError, match="does not match its ID"):
+        Vault.read(mixed)
+
+
 def test_an_existing_key_file_is_never_replaced(key_file):
     before = key_file.read_bytes()
     with pytest.raises(FileExistsError):
@@ -314,6 +343,38 @@ def test_the_key_must_match_the_database(settings, tmp_path, path, key_file):
     settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(tmp_path / "other.key"))
     with pytest.raises(ValueError, match="lacks a key"):
         open_from_env()
+
+
+@pytest.mark.parametrize("with_key", [False, True])
+def test_a_database_of_an_older_version_is_refused_by_name(settings, path, key_file, with_key):
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE accounts (username TEXT PRIMARY KEY, password TEXT)")
+    db.close()
+    before = path.read_bytes()
+    if with_key:
+        settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key_file))
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE"):
+        open_from_env()
+    assert path.read_bytes() == before
+
+
+def test_a_database_of_a_later_version_is_refused(settings, path, accounts):
+    accounts.add(ANN, PASSWORD)
+    with sqlite3.connect(path) as db:
+        db.execute("PRAGMA user_version = 99")
+    db.close()
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE"):
+        accounts.list()
+
+
+def test_importing_the_factory_ignores_stored_accounts(tmp_path, path, owners):
+    env = os.environ | {"SMARTNOTICE_DATABASE": str(path)}
+    env.pop("SMARTNOTICE_DATA_KEY_FILE", None)
+    code = "from smartnotice.app.api import create_app; print(create_app().openapi()['openapi'])"
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def start_service(tmp_path, **settings):
@@ -371,3 +432,16 @@ def test_the_cli_creates_a_key_and_needs_it_for_accounts(settings, tmp_path, pat
     settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key))
     main(["account", "list"])
     assert json.loads(capsys.readouterr().out) == []
+
+
+def test_accounts_can_be_removed_after_the_key_is_lost(settings, tmp_path, path, owners, capsys):
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(tmp_path / "lost.key"))
+    main(["account", "disable", ANN])
+    main(["account", "delete", ANN])
+    capsys.readouterr()
+    main(["account", "list"])
+    assert [row["username"] for row in json.loads(capsys.readouterr().out)] == [BINH]
+    assert [row[0] for row in rows(path, "workspaces")] == [owners[1]]
+    with pytest.raises(SystemExit):
+        main(["account", "enable", BINH])
+    assert "SMARTNOTICE_DATA_KEY_FILE" in capsys.readouterr().err

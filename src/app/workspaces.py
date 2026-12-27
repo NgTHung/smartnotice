@@ -95,9 +95,15 @@ class AccountWorkspaces:
         return self.vault.open(row[0], _calendar(account)) if row and row[0] else None
 
     def by_calendar(self, token: str) -> str | None:
-        """Return the snapshot behind a calendar token, which needs no login."""
+        """Return the snapshot behind a calendar token, which needs no login.
+
+        A disabled account has no readable calendar until it is enabled again.
+        """
         with self._db() as db:
-            query = "SELECT account_id, state FROM workspaces WHERE calendar_hash = ?"
+            query = (
+                "SELECT account_id, state FROM workspaces JOIN accounts ON id = account_id"
+                " WHERE calendar_hash = ? AND disabled = 0"
+            )
             row = db.execute(query, (_hash(token),)).fetchone()
         return self.vault.open(row[1], _state(row[0])) if row else None
 

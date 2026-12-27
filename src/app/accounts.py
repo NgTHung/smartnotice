@@ -14,7 +14,7 @@ from math import ceil
 from pathlib import Path
 from threading import Lock
 
-from .database import connect, open_from_env, purge
+from .database import connect, open_from_env, path_from_env, purge
 from .settings import flag_from_env
 
 LOGIN_SECONDS = 12 * 3600
@@ -89,6 +89,14 @@ class Accounts:
         """
         opened = open_from_env()
         return cls(opened[0]) if opened else None
+
+    @classmethod
+    def without_key(cls) -> "Accounts":
+        """Open the configured database for commands that read no encrypted data.
+
+        An operator who lost the key can still list, disable and delete accounts.
+        """
+        return cls(path_from_env())
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -196,6 +204,12 @@ class Accounts:
         with self._db() as db:
             rows = db.execute("SELECT token_hash FROM logins WHERE expires > ?", (self.clock(),))
             return logins - {row[0] for row in rows}
+
+    def purge(self) -> None:
+        """Delete ended logins and expired workspaces without waiting for the next access."""
+        if self.path.exists():
+            with self._db() as db:
+                purge(db, self.clock())
 
     def logout(self, login: str) -> None:
         """End the login with this token hash."""

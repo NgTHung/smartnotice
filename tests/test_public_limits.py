@@ -274,7 +274,7 @@ def test_the_limits_come_from_the_environment(monkeypatch, name, field, default,
 
 def test_a_wrong_limit_stops_the_default_service():
     result = subprocess.run(
-        [sys.executable, "-c", "import smartnotice.app.api"],
+        [sys.executable, "-c", "from smartnotice.app.api import app"],
         env=os.environ | {"SMARTNOTICE_CLIENT_SESSIONS": "0"},
         capture_output=True,
         text=True,

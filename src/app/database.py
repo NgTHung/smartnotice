@@ -10,6 +10,7 @@ from .vault import ID_LENGTH, Vault
 
 DEFAULT_PATH = Path("data/tracker/smartnotice.sqlite3")
 RETENTION_SECONDS = 180 * 24 * 3600
+SCHEMA_VERSION = 1  # Stored as user_version. Raise it with every change to SCHEMA.
 # Private tables reference the random account ID, so deleting an account deletes their
 # rows, and a later account with the same username does not inherit them.
 SCHEMA = (
@@ -40,17 +41,38 @@ SCHEMA = (
 
 @contextmanager
 def connect(path: Path) -> Iterator[sqlite3.Connection]:
-    """Open one transaction, creating a private file and its tables when needed."""
+    """Open one transaction, creating a private file and its tables when needed.
+
+    Raise ValueError for a file that another version or program created.
+    """
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(mode=0o600)
     with closing(sqlite3.connect(path)) as db:
         db.execute("PRAGMA foreign_keys = ON")
         db.execute("PRAGMA secure_delete = ON")  # Overwrite deleted rows in the file.
+        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+            _create(db)
         with db:
-            for statement in SCHEMA:
-                db.execute(statement)
             yield db
+
+
+def _create(db: sqlite3.Connection) -> None:
+    """Add the tables to an empty file, or raise ValueError for any other file."""
+    with db:
+        # The service and the CLI can open a new file at the same time.
+        db.execute("BEGIN IMMEDIATE")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == SCHEMA_VERSION:
+            return
+        if version or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            raise ValueError(
+                "SMARTNOTICE_DATABASE names a file with another format, such as an older"
+                " accounts.sqlite3. Choose a new path."
+            )
+        for statement in SCHEMA:
+            db.execute(statement)
+        db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
 def purge(db: sqlite3.Connection, now: float) -> None:
@@ -63,15 +85,19 @@ def purge(db: sqlite3.Connection, now: float) -> None:
     )
 
 
+def path_from_env() -> Path:
+    """Return the path in `SMARTNOTICE_DATABASE`, by default under `data/tracker/`."""
+    return Path(os.environ.get("SMARTNOTICE_DATABASE", "").strip() or DEFAULT_PATH)
+
+
 def open_from_env() -> tuple[Path, Vault] | None:
     """Return the database path and its vault, or None when accounts are not enabled.
 
-    `SMARTNOTICE_DATABASE` names the file, by default under `data/tracker/`. Accounts
-    need `SMARTNOTICE_DATA_KEY_FILE`. Raise ValueError when that file is invalid, when
-    it lacks a key that the database uses, or when it is not set although the database
-    holds accounts.
+    Accounts need `SMARTNOTICE_DATA_KEY_FILE`. Raise ValueError when that file is
+    invalid, when it lacks a key that the database uses, when it is not set although the
+    database holds accounts, or when the database has another format.
     """
-    path = Path(os.environ.get("SMARTNOTICE_DATABASE", "").strip() or DEFAULT_PATH)
+    path = path_from_env()
     key_file = os.environ.get("SMARTNOTICE_DATA_KEY_FILE", "").strip()
     if not key_file:
         if path.exists():

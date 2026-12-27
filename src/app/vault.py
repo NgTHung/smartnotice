@@ -1,6 +1,7 @@
 """Encrypt private database values with a key kept in a separate file."""
 
 import base64
+import hashlib
 import os
 import re
 import secrets
@@ -39,8 +40,9 @@ class Vault:
     def read(cls, path: Path) -> "Vault":
         """Load a key file with one `id:base64` line per key.
 
-        Raise ValueError for a missing, unreadable or invalid file. The message never
-        quotes its content.
+        Raise ValueError for a missing, unreadable or invalid file, or for a key that
+        does not match its ID, as after a copying mistake. The message never quotes the
+        content of the file.
         """
         try:
             lines = Path(path).read_text(encoding="ascii").split()
@@ -52,6 +54,8 @@ class Vault:
         keys = {match[1]: base64.b64decode(match[2]) for match in matches}
         if len(keys) != len(matches):
             raise ValueError("The data key file repeats a key ID")
+        if any(name != _name(key) for name, key in keys.items()):
+            raise ValueError("The data key file holds a key that does not match its ID")
         return cls(keys)
 
     def seal(self, value: str, context: str) -> bytes:
@@ -76,6 +80,11 @@ class Vault:
         return name in self._ciphers
 
 
+def _name(key: bytes) -> str:
+    """Derive the public ID of a random key, so that a wrong key cannot keep the ID."""
+    return hashlib.sha256(b"smartnotice data key:" + key).hexdigest()[:ID_LENGTH]
+
+
 def key_id(sealed: bytes) -> str:
     """Return the ID of the key that sealed a value."""
     return sealed[:ID_LENGTH].decode("ascii", "replace")
@@ -89,7 +98,7 @@ def create_key_file(path: Path) -> None:
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    key = base64.b64encode(secrets.token_bytes(KEY_BYTES)).decode()
+    key = secrets.token_bytes(KEY_BYTES)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as file:
-        file.write(f"{secrets.token_hex(ID_LENGTH // 2)}:{key}\n")
+        file.write(f"{_name(key)}:{base64.b64encode(key).decode()}\n")
