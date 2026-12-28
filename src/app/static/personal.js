@@ -77,7 +77,7 @@ export function createEvent(cursor, add) {
  <label class="field">Tên sự kiện<input name="title" placeholder="Ví dụ Cơ sở dữ liệu" required></label>
  <label class="field">Hoạt động chính<input name="action" placeholder="Ví dụ Thực hành truy vấn SQL" required></label>
  <div class="pair"><label class="field">Ngày<input name="date" type="date" min="0001-01-01" max="9999-12-31" required value="${iso(cursor)}"></label>
- <label class="side" style="align-self:end"><input type="checkbox" name="allDay">Cả ngày</label></div>
+ <label class="side"><input type="checkbox" name="allDay">Cả ngày</label></div>
  <div class="pair" id="hours"><label class="field">Bắt đầu<input type="time" name="from" required></label>
  <label class="field">Kết thúc<input type="time" name="to" required></label></div>
  <label class="field">Vị trí<input name="place" placeholder="Phòng học hoặc địa chỉ trực tuyến"></label>

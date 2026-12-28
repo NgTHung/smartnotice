@@ -2,6 +2,8 @@
 
 The collection manifest preserves how each notice entered the corpus so the team can explain its sources and reproduce preprocessing. Keep source bytes unchanged and document consent before importing participant email.
 
+This protocol covers the research corpus. Notices that a student submits to the application are not corpus data. The [application design](system-design-2026-12-22.md#review-the-remaining-risks) keeps them separate, and accepting its storage notice does not count as consent for collection, annotation or training.
+
 ## Select sources
 
 Use public faculty and academic-office notice pages with Vietnamese academic content. Record the actual page URL, institution, notice-body CSS selector, verified publication date, and any template/update group. Use only voluntarily supplied .eml files and keep consent records outside the repository. The corpus targets belong in the [course requirements](assignment.md).
@@ -38,7 +40,7 @@ An accepted article can carry warnings. `attachment_context_review` means that t
 
 ## Follow listings in the background
 
-[`WebFeed`](../src/app/web_feed.py) polls the listings from one thread per source and shares the results in memory. The tracker service does not start it. A caller owns the HTTP client and the lifetime of the feed:
+[`WebFeed`](../src/app/web_feed.py) polls the listings from one thread per source and shares the results in memory. The [tracker service](tracker.md#show-school-notices) starts it for the sources named in `SMARTNOTICE_SOURCES`. Any other caller owns the HTTP client and the lifetime of the feed:
 
 ```python
 with httpx.Client(timeout=20) as client:
@@ -52,7 +54,7 @@ with httpx.Client(timeout=20) as client:
 
 A cycle runs every 30 minutes by default and at least ten minutes apart. It reads up to three listing pages, stops at an older one that fails, follows the 15 newest eligible links and requests at most 15 articles, unread ones first. A source holds up to 30 pages, so a notice stays available after it leaves the listing.
 
-Comparison uses the prepared text. `revision` rises when that text changes. A new page counter, script or redacted phone number leaves it unchanged. A page whose last two requests both returned 404 or 410 is marked `removed` and stays readable, because a missing page does not cancel a task.
+Comparison uses the redacted title and the prepared text. `revision` rises when either changes, because a school may announce an extension only in the title. A new page counter, script, posting date or redacted phone number leaves it unchanged. A page whose last two requests both returned 404 or 410 is marked `removed` and stays readable, because a missing page does not cancel a task.
 
 | State | Meaning |
 |---|---|

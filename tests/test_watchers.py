@@ -38,6 +38,27 @@ def test_submit_waits_for_a_busy_service_and_resends_the_same_item(monkeypatch):
     assert len(bodies) == 3 and len(set(bodies)) == 1
 
 
+def test_submit_retries_a_plain_text_503(monkeypatch):
+    # Uvicorn sends this body when it reaches its connection limit.
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", lambda _: None)
+    replies = [httpx.Response(503, text="Service Unavailable"), httpx.Response(200, json={})]
+    transport = httpx.MockTransport(lambda request: replies.pop(0))
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        submit(client, item)
+    assert not replies
+
+
+def test_submit_does_not_retry_other_plain_text_errors(monkeypatch):
+    monkeypatch.setattr("smartnotice.app.watchers.time.sleep", lambda _: None)
+    replies = [httpx.Response(502, text="Bad Gateway")]
+    transport = httpx.MockTransport(lambda request: replies.pop(0))
+    item = WebInput(kind="web", stream="test", text="Test | K24")
+    with httpx.Client(transport=transport, base_url="http://web.invalid") as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            submit(client, item)
+
+
 @pytest.mark.parametrize(
     ("status", "code", "attempts"),
     [(503, "busy", 4), (503, "model_unavailable", 1), (422, "no_events", 1)],

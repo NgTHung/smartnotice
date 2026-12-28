@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import api as service
 from smartnotice.app.api import create_app
+from smartnotice.app.clients import ClientLimit
 from smartnotice.app.extraction import extract_demo
 from smartnotice.schemas import Annotation
 
@@ -283,7 +284,7 @@ def test_request_errors_carry_stable_codes():
 
 
 def test_full_session_and_service_report_distinct_codes():
-    with TestClient(create_app()) as client:
+    with TestClient(create_app(clients=ClientLimit(sessions=100))) as client:
         headers = _open(client)
         for index in range(60):
             assert _import(client, headers, "Việc | K24", f"s{index}").status_code == 200

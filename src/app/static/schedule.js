@@ -97,14 +97,12 @@ function list(shown, view) {
         e.task.status === 'open'
           ? btn('done:' + e.id, 'Hoàn thành', 'link') + btn('cancelled:' + e.id, 'Hủy việc', 'link')
           : btn('open:' + e.id, 'Mở lại', 'link');
-      const exportable =
-        !e.done && result(e) === 0 && anchor(e.task) && e.task.source_status === 'scheduled';
       return (
         group +
         item(e, 'brief') +
         '<div class="manage">' +
         options +
-        (exportable ? btn('export:' + e.id, 'Tải .ics', 'link') : '') +
+        (anchor(e.task) ? btn('export:' + e.id, 'Tải .ics', 'link') : '') +
         '</div>'
       );
     })
@@ -201,7 +199,7 @@ export function calendar(events, cursor, view, now) {
  ${btn('move:-1', icon('left'), 'icon', 'Kỳ trước')}${btn('move:1', icon('right'), 'icon', 'Kỳ sau')}${btn('now', 'Hôm nay', 'box')}</div>
  <div class="tools"><div class="segments">${views.map((name, i) => btn('view:' + i, name, i === view ? 'on' : '')).join('')}</div>
  ${btn('filter', icon('filter') + '<span>Bộ lọc</span>' + (filters || tab ? '<b class="counter">' + (filters + Number(!!tab)) + '</b>' : ''), 'box', 'Bộ lọc')}</div></div>
- ${filters || tab ? `<div class="spread" style="margin:-8px 0 10px"><small>${[changed ? 'Có thay đổi' : '', scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
+ ${filters || tab ? `<div class="spread activeFilters"><small>${[changed ? 'Có thay đổi' : '', scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
  <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">
  ${!view ? month(data, cursor, now) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
  ${!events.length && !view ? empty('Lịch của bạn đang trống', 'add', 'Thêm sự kiện') : !shown.length && !view ? empty('Không tìm thấy việc trong tháng này', filters || tab ? 'reset' : 'now', filters || tab ? 'Xóa bộ lọc' : 'Về hôm nay') : ''}

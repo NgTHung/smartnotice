@@ -196,6 +196,12 @@ nav button.active {
   background: #e8efff;
   font-weight: 650;
 }
+.activeFilters {
+  margin: -8px 0 10px;
+}
+#create .pair .side {
+  align-self: end;
+}
 .side {
   display: flex;
   align-items: center;
@@ -688,6 +694,13 @@ main {
 }
 .empty button {
   margin: 15px auto 0;
+}
+.signin {
+  max-width: 460px;
+  margin: 8vh auto 0;
+}
+.signin h1 {
+  margin-top: 24px;
 }
 .wide {
   max-width: 980px;

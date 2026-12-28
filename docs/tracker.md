@@ -2,6 +2,8 @@
 
 The tracker shows how a new notice changes a student's tasks. It keeps one timeline entry per event and follows reschedules, postponements and cancellations as the school revises a notice. The default app uses invented Vietnamese notices, a structured text parser and deterministic rules. You can test the integration without training models, accessing a mailbox or sharing research data.
 
+This guide describes the code in this repository. The [application design](system-design-2026-12-22.md) plans account-owned timelines, a notice queue, school subscriptions and a mail agent. It replaces sessions, workspace keys and the watcher CLI in steps, and each step updates this guide.
+
 ## Demonstrate a revision
 
 Start the app using the [root instructions](../README.md#run-the-student-tracker). Each tab starts with synthetic notices unless this browser remembers a saved workspace.
@@ -12,7 +14,7 @@ Start the app using the [root instructions](../README.md#run-the-student-tracker
 4. Run the simulation for `Email trường` twice. The first notice changes the submission channel and deadline. The second suggests combining `Đánh giá môn học kỳ 1` with `Đánh giá môn học`. Review the suggestion and choose `Gộp thông báo` or `Giữ riêng`.
 5. Open a task and select `Chỉnh sửa` to correct the date. Use `Danh sách` to complete, cancel or reopen it. Open the avatar and expand `Quản lý phiên` to restart the demo or start empty.
 
-Use `Nguồn tin` → `Nhập thông báo có cấu trúc` → `Văn bản web` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
+Use `Nguồn tin` → `Nhập thông báo có cấu trúc` → `Văn bản web` for a synthetic example. Enter the verified posting date if known. Submit the same action in the same stream with a different deadline to produce a revision. Use a separate stream for unrelated notices.
 
 ```text
 Đăng ký hội thảo | K24, K25 | Hạn 26/12/2026 | Moodle
@@ -21,6 +23,10 @@ Hội thảo AI | Tạm hoãn
 ```
 
 The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
+
+For email, select `Email .eml` and choose one file up to 525,000 bytes. Enter a non-identifying consent reference that covers that message. The service receives the entire file, including headers and attachments. It reads the reference date from the header. The demo expects the same structured lines in the email body as in web text.
+
+Open the avatar to edit admission year, degree level, major, program and student status. Clear a field to remove its value. The demo rules use only the admission year. `Tải .ics` downloads any dated task you select, even if it is closed or its eligibility is unresolved. The [subscription](#subscribe-to-a-calendar) filters tasks separately.
 
 ## Manage a personal calendar
 
@@ -32,9 +38,9 @@ Open `Hộp tin` to review uncertain email tasks. Expand `Xem nội dung thông 
 
 Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
 
-`Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 30 seconds and loads the timeline only when it finds changes. Checks pause during edits, on the account page, in hidden tabs and after five minutes without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
+`Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline only when it finds changes. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
 
-Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, email review grouping and refresh behavior. The app itself runs directly from FastAPI.
+Run `uv run node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, email review grouping and refresh behavior. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 
@@ -44,16 +50,18 @@ Run `node --test tests/frontend.test.mjs` with Node.js 24 to check local date bo
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [web snapshots](../src/app/watchers.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [scope update](project-plan-2026-10-20.md#scope-update-2026-12-22) lists the open authentication decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
 
 ## Use the API without the dashboard
 
-Open [Swagger UI](http://127.0.0.1:8000/docs). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. Keep tokens out of logs, query strings and commits.
+Set `SMARTNOTICE_API_REFERENCE=1` before starting the service, then open [Swagger UI](http://127.0.0.1:8000/docs). The page is off by default because it [loads scripts from a CDN](#prepare-a-public-deployment). Send `POST /v1/sessions` with `{"demo":true}`. Copy the returned token into Authorize. Other clients send `Authorization: Bearer <token>` on session requests. To swap an open session for a new one, send its token as `replaces` in `POST /v1/sessions`. The service closes it when the new session opens, and it does not count toward the session limits. Keep tokens out of logs, query strings and commits.
 
-The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. Any client that can reach the service can create a session without signing in.
+The token identifies a temporary session, not a user. A workspace key reopens a saved workspace for anyone who holds it. By default, any client that can reach the service can create a session without signing in, within the [limits per address](#prepare-a-public-deployment). [Login](#manage-accounts-and-login) can be required.
 
 | Operation | Behavior |
 |---|---|
+| `POST /v1/auth/login` | Exchange a username and password for a login token. |
+| `POST /v1/auth/logout` | End the login sent as the bearer token and the sessions opened with it. |
 | `GET /v1/timeline` | Return the profile, current events, ordered changes, remaining demo snapshots and the saved calendar path. Undated events sort last. |
 | `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each input needs a non-identifying stream ID. |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
@@ -70,6 +78,8 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `POST /v1/calendar/rotate` | Replace the calendar path. The previous URL returns 404. |
 | `DELETE /v1/calendar` | Delete the saved copy and its calendar. The open session keeps its data in memory. |
 | `GET /calendar/{token}.ics` | Serve the saved calendar to calendar apps without a bearer token. |
+| `GET /v1/sources` | List the followed school listings with the result of their last check. Needs no session. |
+| `GET /v1/sources/{source_id}/notices` | List the titles, links and dates of one source's notices. Needs no session. |
 
 The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8000/openapi.json). Regenerate it after editing routes or record types. The contract test checks for drift.
 
@@ -77,6 +87,49 @@ The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8
 uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
+
+With Node.js 24 available, run `uv run node --test tests/dashboard.test.mjs` to check the dashboard API client with simulated responses.
+
+## Manage accounts and login
+
+Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
+
+```powershell
+uv run smartnotice account add student-01
+uv run smartnotice account list
+uv run smartnotice account reset-password student-01
+uv run smartnotice account disable student-01
+uv run smartnotice account enable student-01
+uv run smartnotice account delete student-01
+```
+
+`add` and `reset-password` prompt for the password twice without showing it. Scripts can send one UTF-8 line with `--password-stdin`. A username has 3 to 32 characters from `a-z`, `0-9`, `.`, `_` and `-`. Choose names that do not identify a student. A password has 12 to 128 characters.
+
+With Docker, run the same commands in the container:
+
+```powershell
+docker compose exec tracker /app/.venv/bin/smartnotice account add student-01
+```
+
+Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open. Other values stop it at startup.
+
+When the service requires login, enter the operator-provided credentials on the dashboard. The tab keeps the login and session tokens in memory. Reloading requires another login. Choose `Quản lý phiên` → `Đăng xuất` under the avatar to end the login. Save your workspace and copy its key first if you need to reopen it. For the local watcher, use the session token. The `--workspace` option cannot open a session when login is required.
+
+API clients use these steps.
+
+1. Send `POST /v1/auth/login` with `{"username":"student-01","password":"..."}`. The response holds a `token` and `expires_in`, in seconds.
+2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
+3. Send `POST /v1/auth/logout` with the login token.
+
+A login lasts 12 hours and does not extend with use. Logout ends that login and its sessions. A password reset, `disable`, `enable` or `delete` ends every login of the account. Its sessions fail on their next request and give up their places in the session pool within 30 seconds. One account can hold eight open sessions; a further one returns `busy` until the user closes one. Saved workspaces do not belong to an account: they stay reachable by their key, and calendar URLs never need a login. The [school notice](#show-school-notices) routes stay public too.
+
+After ten failed attempts for one username, the service rejects its logins until 15 minutes after the first of them, even with the right password. Anyone who knows a username can cause this pause.
+
+Each client address can send 100 logins in 15 minutes, right or wrong, before it gets the same `too_many_attempts` answer. This keeps one client from occupying every password check with random usernames. IPv6 addresses count per /64 network, and people behind one router share an address. A login waits up to three seconds for a free check and then returns `busy`. Restarting the service clears both counts.
+
+Behind a proxy, set `FORWARDED_ALLOW_IPS` to the [exact address of the proxy](#prepare-a-public-deployment). Otherwise all visitors share the limit of the proxy's address, and one of them can block every login. Do not use `*`, because clients could then forge their address. These limits do not stop an attacker with many addresses, so a public deployment also needs request limits at its proxy.
+
+Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted scrypt password hashes and SHA-256 hashes of login tokens. The scrypt parameters N=2^14, r=8 and p=5 follow the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Each check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row.
 
 ## Follow changes to an event
 
@@ -106,13 +159,33 @@ A workspace imports one notice at a time and rejects others with `busy`, includi
 
 The demo limits each workspace to 60 tasks, 300 distinct snapshots and 300 transitions. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
 
+## Show school notices
+
+The service can follow the [configured university listings](collection.md#follow-listings-in-the-background) and show their latest notices under `Nguồn tin` → `Thông báo từ trường` in the dashboard. It follows none by default and then sends no request to any school. Set these variables before starting the service:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SMARTNOTICE_SOURCES` | empty | Comma-separated source IDs: `hcmus-student`, `uit-student`, `ueh-training`, `ueh-student` |
+| `SMARTNOTICE_POLL_MINUTES` | `30` | Minutes between checks of one source, from 10 to 1440 |
+
+```powershell
+$env:SMARTNOTICE_SOURCES = "uit-student,ueh-student"
+uv run uvicorn smartnotice.app.api:app --no-access-log
+```
+
+Compose passes both variables to the container. An unknown source or an invalid interval stops the service at startup with the name of the variable.
+
+All sessions share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
+
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+
 ## Subscribe to a calendar
 
 Under the avatar, open `Quản lý phiên` → `Đồng bộ lịch` and choose `Lưu và tạo liên kết`. The service saves the workspace and returns a calendar URL and a workspace key. Add the URL to a calendar app as a subscription: `Mở ứng dụng lịch` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
 
 The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
 
-The browser remembers the workspace key and reopens the saved workspace on the next visit. Paste the key into `Mở lịch đã lưu` on another device. The watcher CLI accepts the key with `--workspace` and opens a new session when the previous one expires. Anyone with the calendar URL can read the task names and dates; `Đổi liên kết` disables the old URL. `Ngừng lưu` deletes the saved copy.
+With login off, the browser remembers the workspace key if local storage is available and reopens it on the next visit. With login required, the dashboard skips browser storage for workspace keys. Paste the key into `Mở lịch đã lưu` after signing in or on another device. Anyone with the calendar URL can read the task names and dates. `Đổi liên kết` disables the old URL. `Ngừng lưu` deletes the saved copy.
 
 Saving is opt-in. The [course proposal](assignment.md) asks that user content and profiles not be stored after a session; an unsaved workspace still follows that rule. A saved workspace keeps prepared, redacted notice text, the change history and the profile in a SQLite file at `SMARTNOTICE_STORE`, by default `data/tracker/workspaces.sqlite3`. The file stores a SHA-256 hash of the key, not the key itself, and no raw MIME bytes or consent references. A saved workspace expires 90 days after its last change or reopened session. Calendar downloads and requests that change nothing do not extend it. The file holds the same text as the session, so automatic redaction leaves human privacy review outstanding.
 
@@ -124,19 +197,23 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 
 | HTTP | `code` | Client action |
 |---|---|---|
-| 401 | `session_required` | Start a new session. The previous one closed, expired or was lost in a restart. |
-| 404 | `not_found` | Refresh the timeline or check the path. A saved workspace or calendar may have expired or been deleted. |
+| 401 | `session_required` | Start a new session. The previous one closed, expired, lost its login or was lost in a restart. |
+| 401 | `login_required` | Log in again, then start a new session. The login is missing, expired or ended. |
+| 401 | `invalid_credentials` | Ask for the username and password again. A disabled account gives the same answer. |
+| 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A saved workspace or calendar may have expired or been deleted. |
 | 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
 | 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Split notices with ambiguous actions or deadlines. |
 | 409 | `session_full` | Start a new session. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds before starting a session. This network holds or starts too many. |
+| 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. The username or the client address made too many attempts. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy` | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, or the extractor or session pool is full. |
-| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, or the extractor, session pool or login check is full. |
+| 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
 
@@ -172,6 +249,31 @@ Mail polling reads a flat directory of exported `.eml` files in modification ord
 docker compose up --build
 ```
 
-The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user. Compose binds localhost port 8000. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
+The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user and contains only the installed package. Its base images are pinned by digest. Compose binds localhost port 8000, keeps the filesystem read-only and limits memory, processes and log size. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
 
-The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace. Public deployment needs a TLS endpoint, request and resource limits, and a review of logging, privacy and access controls. Automatic redaction leaves human privacy review outstanding.
+The process holds at most 64 bearer sessions in memory. The browser requests deletion when leaving the page. Inactive sessions lose access after 30 minutes and a cleanup task runs every 30 seconds. Restarting the service clears all sessions and unsaved workspaces. Compose keeps saved workspaces and accounts in the `saved-workspaces` volume; `docker compose down -v` deletes them. The CLI can keep a session active. Keep this configuration single-process, because sessions opened with one key share an in-memory workspace.
+
+## Prepare a public deployment
+
+Login is off by default, so anyone who can reach the service can create a session. The [team decisions](system-design-2026-12-22.md#settle-the-team-decisions) cover the host, stored data and when to [require a login](#manage-accounts-and-login). [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8000` | Port inside the container. Compose does not pass it. |
+| `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated addresses or networks of the proxies in front of the service |
+| `SMARTNOTICE_REQUIRE_LOGIN` | `0` | `1` requires a login for every new session |
+| `SMARTNOTICE_API_REFERENCE` | `0` | `1` serves the Swagger and ReDoc pages. Keep `0` in a public deployment. |
+| `SMARTNOTICE_ACCOUNTS` | `/data/accounts.sqlite3` | File for accounts and login hashes |
+| `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
+| `SMARTNOTICE_CLIENT_STARTS` | `600` | Sessions that one client address can start in an hour, from 1 to 10000 |
+| `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File for saved workspaces. The user of the container needs write access to its directory. |
+
+Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.
+
+Every page load starts a session, so 600 starts an hour allow 30 people behind one router 20 loads each. A refused start returns `rate_limited`. Unknown workspace keys count as starts. Starts that fail because the service is full or cannot read its storage do not. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all sessions. They also slow down filling the store of 1,000 saved workspaces, which takes one address almost two hours at the default rate. They do not stop an attacker with many addresses.
+
+Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. Idle connections count too, so one client could block every request, including the health check. The proxy must limit the connections per address and close idle ones. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
+
+Every response forbids caching, content type guessing and referrers. The content security policy lets pages load files from the service only and blocks embedding in other sites. The Swagger and ReDoc pages have no such policy, because they load scripts from a CDN. They share an origin with the dashboard, so a compromised script could read the workspace key saved in the browser. Both pages are therefore off unless `SMARTNOTICE_API_REFERENCE=1`. The schema at `/openapi.json` stays available.
+
+Some hosts have no persistent disk. Saved workspaces and their calendar links then disappear with the container. Automatic redaction leaves human privacy review outstanding.

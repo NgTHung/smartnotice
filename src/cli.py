@@ -1,12 +1,15 @@
 """Expose reproducible collection, preparation, and annotation commands."""
 
 import argparse
+import getpass
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 import httpx
 from pydantic import ValidationError
+from smartnotice.app.accounts import Accounts
 from smartnotice.collectors.local import collect_emails, save_source
 from smartnotice.collectors.web import WebCollector
 from smartnotice.demo import run_demo
@@ -42,6 +45,33 @@ def _load(path: Path, schema):
 def _json(path: Path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _password(from_stdin: bool) -> str:
+    if from_stdin:
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8")
+        return sys.stdin.readline().rstrip("\r\n")
+    password = getpass.getpass("New password: ")
+    if getpass.getpass("Repeat password: ") != password:
+        raise ValueError("Passwords do not match")
+    return password
+
+
+def _account(args: argparse.Namespace) -> None:
+    accounts = Accounts.from_env()
+    if args.action == "list":
+        print(json.dumps(accounts.list(), indent=2))
+        return
+    if args.action == "add":
+        accounts.add(args.username, _password(args.password_stdin))
+    elif args.action == "reset-password":
+        accounts.set_password(args.username, _password(args.password_stdin))
+    elif args.action == "delete":
+        accounts.delete(args.username)
+    else:
+        accounts.set_disabled(args.username, args.action == "disable")
+    print(f"{args.action}: {args.username}")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -123,6 +153,22 @@ def main(argv: list[str] | None = None) -> None:
         "--output", type=Path, default=Path("data/processed/profiles.jsonl")
     )
     profile_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    account = commands.add_parser("account", help="Manage tracker accounts on this machine")
+    actions = account.add_subparsers(dest="action", required=True)
+    actions.add_parser("list", help="Print usernames, creation times and disabled states")
+    for name, text in {
+        "add": "Create an account",
+        "reset-password": "Set a new password and end the account's logins",
+        "disable": "Refuse logins and end current ones",
+        "enable": "Allow logins again",
+        "delete": "Remove the account and its logins",
+    }.items():
+        action = actions.add_parser(name, help=text)
+        action.add_argument("username")
+        if name in {"add", "reset-password"}:
+            action.add_argument(
+                "--password-stdin", action="store_true", help="Read one line instead of prompting"
+            )
     for name in [
         "split",
         "quality",
@@ -176,6 +222,8 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if args.command == "demo":
             print(json.dumps(run_demo(args.root), ensure_ascii=False, indent=2))
+        elif args.command == "account":
+            _account(args)
         elif args.command == "collect-email":
             rows = collect_emails([args.path], args.raw_dir, args.consent_ref, args.group_id)
             print(rows[0]["path"] if len(rows) == 1 else f"Imported {len(rows)} email sources")
@@ -353,5 +401,5 @@ def main(argv: list[str] | None = None) -> None:
                     )
     except ValidationError:
         parser.exit(1, "smartnotice: schema validation failed; inspect the input locally\n")
-    except (ValueError, KeyError, OSError, httpx.HTTPError) as exc:
+    except (ValueError, KeyError, OSError, httpx.HTTPError, sqlite3.Error) as exc:
         parser.exit(1, f"smartnotice: {exc}\n")

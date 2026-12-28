@@ -9,11 +9,15 @@ from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Sp
 Source = Literal["web", "email"]
 ErrorCode = Literal[
     "session_required",
+    "login_required",
+    "invalid_credentials",
+    "too_many_attempts",
     "not_found",
     "method_not_allowed",
     "conflict",
     "session_full",
     "too_large",
+    "rate_limited",
     "invalid_input",
     "no_events",
     "model_invalid_output",
@@ -30,15 +34,35 @@ Alert = Literal[
 ]
 EventId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{20}$")]
 Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
+FeedState = Literal["starting", "ok", "stale", "error", "blocked"]
 Year = Annotated[int, Field(strict=True, ge=1900, le=2100)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 
 
+class LoginRequest(Record):
+    """Submit the credentials of an account created by an operator."""
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class Login(Record):
+    """Return the login token once and its remaining lifetime in seconds."""
+
+    token: str
+    expires_in: int
+
+
 class SessionRequest(Record):
-    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace."""
+    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.
+
+    Set replaces to the token of an open session to close it when the new one opens.
+    That session then does not count toward the session limits.
+    """
 
     demo: bool = False
     key: str | None = Field(default=None, min_length=16, max_length=64)
+    replaces: str | None = Field(default=None, min_length=1, max_length=64, repr=False)
 
 
 class Session(Record):
@@ -270,6 +294,45 @@ class Snapshot(Record):
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
     pending: list[Source]
+
+
+class SchoolSource(Record):
+    """Report how the last check of one followed school listing went.
+
+    `stale` keeps earlier notices after a failed check, while `error` has none.
+    `blocked` means that robots rules exclude the site. `code` names the failure.
+    `skipped` counts listed pages without a usable text by reason.
+    """
+
+    id: str
+    institution: str
+    listing_url: str
+    state: FeedState
+    code: str | None
+    last_success: datetime | None
+    notices: int
+    skipped: dict[str, int]
+
+
+class SchoolNotice(Record):
+    """Point to one public notice without its text.
+
+    The title is redacted automatically and no person reviewed it. `published` is an
+    unverified date from the page. `revision` rises when the title or the prepared
+    text changes, but not when only a date does. `removed` means that the site no
+    longer serves the page.
+    """
+
+    id: Stream
+    title: str
+    url: str
+    published: date | None
+    date_status: Literal["unverified", "missing", "invalid", "conflict"]
+    warnings: list[str]
+    revision: int
+    changed_at: datetime
+    checked_at: datetime
+    removed: bool
 
 
 class Error(Record):

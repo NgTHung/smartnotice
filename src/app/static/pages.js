@@ -1,4 +1,5 @@
 import { btn, icon, el, dialog, show, sources } from './ui.js';
+import { request } from './api.js';
 import {
   anchor,
   schoolStatus,
@@ -122,6 +123,50 @@ function localWatcher() {
  </details>`;
 }
 
+const schoolStates = {
+  starting: 'Đang kiểm tra lần đầu',
+  ok: 'Đã cập nhật',
+  error: 'Không thể kết nối',
+  stale: 'Chưa cập nhật được, đang hiển thị tin cũ',
+  blocked: 'Trang trường không cho phép thu thập tự động',
+};
+
+function noticeLink(url, title) {
+  const link = new URL(url);
+  if (!['https:', 'http:'].includes(link.protocol)) return esc(title);
+  return `<a href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`;
+}
+
+function schoolNotice(notice) {
+  const facts = notice.published ? ['Ngày đăng ' + fmt(localDate(notice.published))] : [];
+  if (notice.date_status === 'missing') facts.push('Thiếu ngày đăng');
+  if (notice.date_status === 'conflict') facts.push('Ngày đăng mâu thuẫn');
+  if (notice.date_status === 'invalid') facts.push('Có ngày không hợp lệ');
+  if (notice.revision > 1) facts.push('Cập nhật ' + timestamp(notice.changed_at));
+  if (notice.warnings.includes('attachment_context_review')) facts.push('Có tệp đính kèm');
+  if (notice.removed) facts.push('Trường đã gỡ tin');
+  return `<li>${noticeLink(notice.url, notice.title)}<br><small>${esc(facts.join(' · '))}</small></li>`;
+}
+
+export async function schoolNotices() {
+  const schools = await request('sources');
+  const sections = await Promise.all(schools.map(async (school) => {
+    const notices = await request('sources/' + encodeURIComponent(school.id) + '/notices');
+    const facts = [schoolStates[school.state]];
+    if (school.code) facts.push(school.code.replaceAll('_', ' '));
+    if (school.last_success) facts.push('Lần cập nhật gần nhất ' + timestamp(school.last_success));
+    for (const [reason, count] of Object.entries(school.skipped)) {
+      facts.push('Bỏ qua ' + count + ' (' + reason.replaceAll('_', ' ') + ')');
+    }
+    return `<section class="stack"><h3>${noticeLink(school.listing_url, school.institution)}</h3>
+      <small>${esc(facts.join(' · '))}</small>
+      ${notices.length ? '<ul class="stack">' + notices.map(schoolNotice).join('') + '</ul>' : '<p>Chưa có thông báo.</p>'}</section>`;
+  }));
+  show('Thông báo từ trường', schools.length
+    ? '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Tin này không tự thêm vào lịch.</p>' + sections.join('')
+    : '<p class="hint">Máy chủ chưa theo dõi trang thông báo nào.</p>');
+}
+
 export function feeds(board, automatic, lastCheck) {
   return `<div class="wide sources"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div>
  <section class="card panelBox">
@@ -131,6 +176,8 @@ export function feeds(board, automatic, lastCheck) {
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
+ <div class="actions">${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
+ <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a></div>
  </section>
  <details id="structured" class="card panelBox"><summary>Nhập thông báo có cấu trúc</summary><p class="hint">Chỉ dùng nội dung được phép. Dữ liệu được gửi tới máy chủ của phiên để xử lý.</p>
  ${btn('web', 'Văn bản web', 'box')} ${btn('emailImport', 'Email .eml', 'box')}</details>
@@ -143,12 +190,12 @@ export function importDialog(mail, ingest) {
  <label class="field">Mã luồng không định danh<input required name="stream" maxlength="64" pattern="[a-z0-9_\\-]{1,64}" placeholder="hoc_vu"></label>
  ${
    mail
-     ? '<label class="field">Tệp .eml<input type="file" name="file" accept=".eml" required></label><label class="field">Mã tham chiếu đồng ý<input required name="consent" maxlength="60"></label>'
+     ? '<label class="field">Tệp .eml<input type="file" name="file" accept=".eml" required></label><small>Máy chủ nhận toàn bộ tệp, gồm tiêu đề và tệp đính kèm. Chỉ gửi email có sự đồng ý, tối đa 525.000 byte.</small><label class="field">Mã tham chiếu đồng ý không định danh<input required name="consent" maxlength="60" autocomplete="off"></label>'
      : '<label class="field">Văn bản có cấu trúc<textarea class="input" rows="5" name="text" required maxlength="16000" placeholder="Đăng ký học phần | K24, K25 | Hạn 22/12/2026 | Cổng đào tạo"></textarea></label><label class="field">Ngày đăng đã xác minh (nếu có)<input name="published" type="date"></label>'
  }
  <p class="alert" role="alert"></p><button class="primary">Nhập vào lịch</button></form>`
   );
-  el('#import').onsubmit = async (ev) => {
+  el('#import').onsubmit = (ev) => {
     ev.preventDefault();
     const f = ev.target,
       stream = f.stream.value;
@@ -159,19 +206,6 @@ export function importDialog(mail, ingest) {
         text: f.text.value,
         reference_date: f.published.value || null,
       });
-    const file = f.file.files[0];
-    if (file.size > 525000) {
-      f.querySelector('.alert').textContent = 'Tệp vượt quá 525.000 byte.';
-      return;
-    }
-    try {
-      const data = new Uint8Array(await file.arrayBuffer());
-      if (!dialog.open || !f.isConnected || f.file.files[0] !== file) return;
-      let binary = '';
-      for (const byte of data) binary += String.fromCharCode(byte);
-      ingest({ kind: 'email', stream, consent_ref: f.consent.value.trim(), eml: btoa(binary) });
-    } catch {
-      f.querySelector('.alert').textContent = 'Không đọc được tệp.';
-    }
+    ingest({ kind: 'email', stream, consent_ref: f.consent.value, eml: f.file.files[0] });
   };
 }

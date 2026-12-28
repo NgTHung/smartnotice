@@ -2,6 +2,11 @@ import { monitorChanges } from './sync.js';
 import { workspace } from './workspace.js';
 import {
   request,
+  login,
+  loggedIn,
+  logout,
+  clearCredentials,
+  importNotice,
   startSession,
   connectWatcher,
   serviceAvailable,
@@ -11,7 +16,7 @@ import {
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
 import { detail, reviewMail, removeEvent } from './details.js';
-import { inbox, feeds, importDialog, sourceEvents } from './pages.js';
+import { inbox, feeds, importDialog, sourceEvents, schoolNotices } from './pages.js';
 import { createEvent } from './personal.js';
 import {
   alerts,
@@ -38,7 +43,7 @@ let now = todayInVietnam(),
   cursor = new Date(now),
   page = 0,
   view = 0;
-const idleLimit = 5 * 60 * 1000;
+const idleLimit = 60 * 1000;
 let automatic = true,
   lastActivity = Date.now(),
   lastCheck = '';
@@ -93,6 +98,7 @@ function account() {
   return `<form id="account">
  <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">Sinh viên</h1><small>${board.calendar ? 'Đang lưu lịch trường' : 'Chỉ lưu trong phiên'}</small></div></section>
  <section class="panel card"><h3>Hồ sơ sinh viên</h3>
+ <p class="sub">Quy tắc minh họa chỉ dùng năm nhập học để xét đối tượng.</p>
  <div class="fields"><label class="field">Năm nhập học<input name="cohort" type="number" min="1900" max="2100" value="${profile.cohort ?? ''}"></label>${profileSelect('degree_level', 'Bậc học')}
  <label class="field">Ngành học<input name="major" maxlength="60" value="${esc(profile.major ?? '')}"></label>
  <label class="field">Chương trình<input name="program" maxlength="60" value="${esc(profile.program ?? '')}"></label>
@@ -103,7 +109,8 @@ function account() {
  <div class="recover" hidden><small>Đã xóa yêu cầu khỏi bản nháp.</small>${btn('restorePref', 'Hoàn tác', 'link')}</div>
  <p class="alert" role="alert"></p></section>
  <details class="card panelBox"><summary>Quản lý phiên</summary><div class="actions">
- ${btn('sync', 'Đồng bộ lịch', 'box')}${btn('clear', 'Xóa hồ sơ', 'box')}${btn('demo', 'Mở phiên mẫu', 'box')}${btn('blank', 'Mở phiên trống', 'box')}${btn('end', 'Kết thúc phiên', 'box')}</div>
+ ${btn('sync', 'Đồng bộ lịch', 'box')}${btn('clear', 'Xóa hồ sơ', 'box')}${btn('demo', 'Mở phiên mẫu', 'box')}${btn('blank', 'Mở phiên trống', 'box')}${btn('end', 'Kết thúc phiên', 'box')}
+ ${loggedIn() ? btn('logout', 'Đăng xuất', 'box') : ''}</div>
  ${['localhost', '127.0.0.1'].includes(location.hostname) ? '<p class="hint">Token cấp quyền điều khiển toàn bộ phiên. Chỉ dùng với tools/watch.py trên máy của bạn.</p>' + btn('copy', 'Sao chép token', 'link') : ''}</details>
  <div class="actions">${btn('back', 'Quay lại', 'box')}<button class="primary">Lưu hồ sơ</button></div></form>`;
 }
@@ -160,7 +167,7 @@ function render() {
   for (const button of document.querySelectorAll('.toolbar .segments button'))
     button.setAttribute('aria-pressed', String(button.classList.contains('on')));
 }
-function clearSession(message) {
+function clearSession(message, signIn = false) {
   board = null;
   automatic = true;
   lastCheck = '';
@@ -177,6 +184,18 @@ function clearSession(message) {
   dialog.close();
   dialog.replaceChildren();
   el('#message').textContent = '';
+  if (signIn) {
+    el('#app').innerHTML = `<main class="signin"><section class="card panelBox">
+      <div class="brand">${logo}SmartNotice</div>
+      <h1>Đăng nhập</h1>
+      <p role="status">${esc(message)}</p>
+      <form id="login" class="stack" method="post">
+        <label class="field">Tên đăng nhập<input name="username" autocomplete="username" maxlength="64" required></label>
+        <label class="field">Mật khẩu<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        <button class="primary">Đăng nhập</button>
+      </form></section></main>`;
+    return;
+  }
   el('#app').innerHTML =
     '<main class="wide"><section class="card panelBox"><h1>SmartNotice</h1><p>' +
     esc(message) +
@@ -184,8 +203,21 @@ function clearSession(message) {
     (savedKey() ? btn('retry', 'Mở lại lịch đã lưu', 'box') : '') +
     btn('start', 'Mở phiên trống', 'box') +
     btn('restart', 'Mở phiên mẫu', 'primary') +
+    (loggedIn() ? btn('logout', 'Đăng xuất', 'box') : '') +
     '</div></section></main>';
 }
+
+function expired(error) {
+  const signIn = error.code === 'login_required' || error.code === 'invalid_credentials';
+  clearCredentials(signIn);
+  const message = signIn
+    ? error.code === 'invalid_credentials'
+      ? 'Tên đăng nhập hoặc mật khẩu chưa đúng.'
+      : 'Dùng tài khoản được cấp để mở lịch sinh viên.'
+    : 'Phiên đã hết hạn.';
+  clearSession(message, signIn);
+}
+
 async function run(action, success) {
   if (busy) return;
   busy = true;
@@ -197,17 +229,19 @@ async function run(action, success) {
     if (next) board = next;
     success?.(next);
   } catch (error) {
+    if (error.status === 401) return expired(error);
+    if (error.sessionReplaced) return clearSession('Chưa tải được lịch của phiên mới.');
     if (!board && error.status === 404 && savedKey()) {
       rememberKey(null);
       clearSession('Lịch đã lưu đã hết hạn hoặc bị xóa.');
       return;
     }
-    if (error.status === 401 || !board) {
-      clearSession(error.status === 401 ? 'Phiên đã hết hạn.' : 'Chưa mở được phiên. Hãy thử lại.');
-      return;
-    }
     let msg =
       {
+        mail_size: 'Chọn tệp .eml có nội dung, tối đa 525.000 byte.',
+        consent_required: 'Nhập mã tham chiếu đồng ý.',
+        too_many_attempts: 'Đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau.',
+        rate_limited: 'Đã mở quá nhiều phiên. Vui lòng thử lại sau.',
         session_full: 'Phiên đã đầy. Hãy lưu lịch trước khi mở phiên mới.',
         no_events: 'Đọc được thông báo nhưng không tìm thấy hoạt động. Kiểm tra lại nội dung.',
         model_invalid_output: 'Kết quả phân tích không hợp lệ. Hãy báo cho quản trị viên.',
@@ -222,7 +256,8 @@ async function run(action, success) {
         422: 'Kiểm tra định dạng và các trường đã nhập.',
         409: 'Có xung đột. Kiểm tra mã luồng hoặc phiên bản thông báo.',
       }[error.status] ||
-      'Chưa thể kết nối. Hãy thử lại.';
+      (error.name === 'NotReadableError' ? 'Không đọc được tệp.' : 'Chưa thể kết nối. Hãy thử lại.');
+    if (!board) return clearSession(msg, !!el('#login') && !loggedIn());
     if (error.status === 409 && error.code === 'conflict' && !el('#import') && !el('#reopen')) {
       try {
         board = await request('timeline');
@@ -243,7 +278,7 @@ async function run(action, success) {
         }
       } catch (reloadError) {
         if (reloadError.status === 401) {
-          clearSession('Phiên đã hết hạn.');
+          expired(reloadError);
           return;
         }
       }
@@ -265,9 +300,10 @@ async function run(action, success) {
     busy = false;
   }
 }
-function openSession(demo, key) {
+function openSession(demo, key, credentials) {
   run(
     async () => {
+      if (credentials) await login(credentials);
       const next = await startSession(demo, key);
       clearSession('Đang mở lịch…');
       if (key) rememberKey(key);
@@ -357,6 +393,7 @@ function changeSession(action) {
   );
 }
 function confirmAction(action) {
+  if (action === 'logout') return run(logout, () => clearSession('Đã đăng xuất.', true));
   if (action === 'clear')
     return run(
       () => request('profile', 'PUT', {}),
@@ -414,6 +451,7 @@ document.addEventListener('click', (ev) => {
   if (busy) return;
   if (cmd === 'restart' || cmd === 'start') return openSession(cmd === 'restart');
   if (cmd === 'retry') return openSession(false, savedKey());
+  if (cmd === 'logout') return board ? changeSession(cmd) : confirmAction(cmd);
   if (!board) return;
   if (cmd === 'sync') {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
@@ -441,6 +479,7 @@ document.addEventListener('click', (ev) => {
     return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
   }
   if (cmd === 'source') return sourceEvents(events, i);
+  if (cmd === 'schools') return run(schoolNotices);
   if (cmd === 'health') return checkService(b);
   if (cmd === 'refresh')
     return run(
@@ -453,21 +492,25 @@ document.addEventListener('click', (ev) => {
     );
   if (cmd === 'receive') return run(() => request('watchers/' + arg + '/poll', 'POST'), receive);
   if (cmd === 'web' || cmd === 'emailImport')
-    return importDialog(cmd === 'emailImport', (body) =>
-      run(() => request('notices', 'POST', body), receive)
-    );
+    return importDialog(cmd === 'emailImport', (body) => {
+      let eventId;
+      run(async () => {
+        const result = await importNotice(body, board);
+        eventId = result.eventId;
+        return result.board;
+      }, (next) => {
+        if (eventId) return receive(next);
+        dialog.close();
+        render();
+        notify('Không có hoạt động hoặc thay đổi mới.');
+      });
+    });
   if (e && !e.task && ['done', 'open'].includes(cmd)) {
     e.done = cmd === 'done';
     render();
     return;
   }
-  if (
-    cmd === 'export' &&
-    e.task.status === 'open' &&
-    anchor(e.task) &&
-    e.task.source_status === 'scheduled' &&
-    e.task.decision.label === 'APPLIES'
-  ) {
+  if (cmd === 'export' && e?.task && anchor(e.task)) {
     return run(
       () => downloadCalendar(e.task),
       () => notify('Bản xuất một lần. Tải lại nếu ngày thay đổi.')
@@ -582,6 +625,10 @@ document.addEventListener('input', (ev) => {
     .setAttribute('aria-label', 'Xóa yêu cầu ' + (content.trim() || 'mới'));
 });
 document.addEventListener('submit', (ev) => {
+  if (ev.target.id === 'login') {
+    ev.preventDefault();
+    return openSession(true, null, Object.fromEntries(new FormData(ev.target)));
+  }
   if (ev.target.id !== 'account') return;
   ev.preventDefault();
   const form = ev.target;
@@ -628,9 +675,6 @@ document.addEventListener('keydown', (ev) => {
     search();
   }
 });
-window.addEventListener('pageshow', (ev) => {
-  if (ev.persisted) clearSession('Phiên đã kết thúc.');
-});
 dialog.oncancel = (ev) => {
   if (busy) ev.preventDefault();
 };
@@ -649,7 +693,7 @@ function checked(error = false) {
     ? 'Đã tắt trong phiên này'
     : error
       ? 'Chưa thể cập nhật lịch. Sẽ tự thử lại.'
-      : 'Kiểm tra mỗi 30 giây khi đang dùng · Lần cuối ' + timestamp(Date.now());
+      : 'Kiểm tra mỗi 15 giây khi đang dùng · Lần cuối ' + timestamp(Date.now());
   const label = el('#lastCheck');
   if (label) label.textContent = lastCheck;
 }
@@ -692,7 +736,7 @@ const checkChanges = monitorChanges({
     );
   },
   failed(error) {
-    if (error.status === 401) return clearSession('Phiên đã hết hạn.');
+    if (error.status === 401) return expired(error);
     checked(true);
   },
 });
@@ -712,6 +756,11 @@ function activity() {
 }
 document.addEventListener('pointerdown', activity);
 document.addEventListener('keydown', activity);
+document.addEventListener('scroll', activity);
+window.addEventListener('focus', () => {
+  lastActivity = Date.now();
+  checkChanges();
+});
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) {
     lastActivity = Date.now();
@@ -726,5 +775,5 @@ setInterval(() => {
     now = today;
     if (board && page === 0) render();
   }
-}, 30000);
+}, 15000);
 openSession(true, savedKey());

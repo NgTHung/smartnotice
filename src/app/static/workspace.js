@@ -1,4 +1,4 @@
-import { request, rememberKey } from './api.js';
+import { request, rememberKey, loggedIn } from './api.js';
 import { feedLinks } from './calendar.js';
 import { btn, el, show } from './ui.js';
 import { esc } from './model.js';
@@ -12,7 +12,7 @@ export function workspace(board, run, openSession, render, key) {
  <div class="syncActions"><a href="${esc(links.webcal)}">Mở ứng dụng lịch</a>
  ${btn('copyLink', 'Sao chép liên kết', 'box')}${btn('rotate', 'Đổi liên kết', 'box')}${btn('stop', 'Ngừng lưu', 'box')}</div>`
     : `
- <p class="hint">Máy chủ lưu thông báo đã xử lý, lịch sử và hồ sơ đến khi bạn ngừng lưu hoặc sau 90 ngày không sử dụng. Trình duyệt sẽ nhớ khóa để mở lại lịch. Lịch tự nhập chỉ ở trong thẻ này.</p>
+ <p class="hint">Máy chủ lưu thông báo đã xử lý, lịch sử và hồ sơ đến khi bạn ngừng lưu hoặc sau 90 ngày không sử dụng. ${loggedIn() ? 'Hãy giữ khóa để mở lại lịch sau khi đăng nhập. Trình duyệt không lưu khóa.' : 'Trình duyệt sẽ nhớ khóa nếu cho phép lưu trữ.'} Lịch tự nhập chỉ ở trong thẻ này.</p>
  ${btn('saveCalendar', 'Lưu và tạo liên kết', 'primary')}`;
   show(
     'Đồng bộ lịch',
