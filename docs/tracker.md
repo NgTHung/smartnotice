@@ -14,7 +14,7 @@ Start the app using the [root instructions](../README.md#run-the-student-tracker
 4. Select `Mail +2` to see a change in submission channel and deadline. Select `Mail +1`. A mail in a new thread mentions `Đánh giá môn học kỳ 1` with an earlier deadline. The tracker asks whether it updates `Đánh giá môn học`. Choose `Merge` to apply it as a revision marked `Moved earlier`.
 5. Choose `Edit task` to correct a date, complete, cancel or reopen a task. Use the session menu to restart the demo, start empty or create a calendar link.
 
-Use `Add notice` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
+In `Add notice`, select `Web text` and paste a synthetic example. Enter the verified posting date if known. Submit the same action in the same stream with a different deadline to produce a revision. Use a separate stream for unrelated notices.
 
 ```text
 Đăng ký hội thảo | K24, K25 | Hạn 26/12/2026 | Moodle
@@ -23,6 +23,10 @@ Hội thảo AI | Tạm hoãn
 ```
 
 The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
+
+For email, select `Email (.eml)` and choose one file up to 525,000 bytes. Enter a non-identifying consent reference that covers that message. The service receives the entire file, including headers and attachments. It reads the reference date from the header. The demo expects the same structured lines in the email body as in web text.
+
+`Profile` edits admission year, degree level, major, program and student status. Clear a field to remove its value. The demo rules use only the admission year. `Export .ics` downloads any dated task you select, even if it is closed or its eligibility is unresolved. The [subscription](#subscribe-to-a-calendar) filters tasks separately.
 
 ## Divide integration work
 
@@ -70,6 +74,8 @@ uv run python tools/export_openapi.py
 uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
+With Node.js 24 available, run `uv run node --test tests/dashboard.test.mjs` to check the dashboard API client with simulated responses.
+
 ## Manage accounts and login
 
 Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
@@ -91,7 +97,11 @@ With Docker, run the same commands in the container:
 docker compose exec tracker /app/.venv/bin/smartnotice account add student-01
 ```
 
-Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
+Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open. Other values stop it at startup.
+
+When the service requires login, enter the operator-provided credentials on the dashboard. The tab keeps the login and session tokens in memory. Reloading requires another login. Choose `Sign out` in the session menu to end the login. Save your workspace and copy its key first if you need to reopen it. For the local watcher, use the session token. The `--workspace` option cannot open a session when login is required.
+
+API clients use these steps.
 
 1. Send `POST /v1/auth/login` with `{"username":"student-01","password":"..."}`. The response holds a `token` and `expires_in`, in seconds.
 2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
@@ -161,7 +171,7 @@ Open the session menu and choose `Save and create link`. The service saves the w
 
 The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
 
-The browser remembers the workspace key and reopens the saved workspace on the next visit. Paste the key into `Open a saved workspace` on another device. The watcher CLI accepts the key with `--workspace` and opens a new session when the previous one expires. Anyone with the calendar URL can read the task names and dates; `New link` disables the old URL. `Stop saving` deletes the saved copy.
+With login off, the browser remembers the workspace key if local storage is available and reopens it on the next visit. With login required, the dashboard skips browser storage for workspace keys. Paste the key into `Open a saved workspace` after signing in or on another device. Anyone with the calendar URL can read the task names and dates. `New link` disables the old URL. `Stop saving` deletes the saved copy.
 
 Saving is opt-in. The [course proposal](assignment.md) asks that user content and profiles not be stored after a session; an unsaved workspace still follows that rule. A saved workspace keeps prepared, redacted notice text, the change history and the profile in a SQLite file at `SMARTNOTICE_STORE`, by default `data/tracker/workspaces.sqlite3`. The file stores a SHA-256 hash of the key, not the key itself, and no raw MIME bytes or consent references. A saved workspace expires 90 days after its last change or reopened session. Calendar downloads and requests that change nothing do not extend it. The file holds the same text as the session, so automatic redaction leaves human privacy review outstanding.
 
@@ -207,7 +217,7 @@ For `UNCLEAR`, the first question policy recognizes an explicit list such as `K2
 
 ## Poll local sources
 
-Use the session menu on localhost to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select Refresh in the dashboard to see the results.
+Use the session menu on localhost to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. The dashboard checks for task changes on focus and every 15 seconds while visible and active. Checks pause during edits and after one minute of inactivity. Select `Refresh` to reload the whole workspace, including profile or calendar changes that created no task history.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once
@@ -231,7 +241,7 @@ The process holds at most 64 bearer sessions in memory. The browser requests del
 
 ## Prepare a public deployment
 
-Login is off by default, so anyone who can reach the service can create a session. The [team decisions](system-design-2026-12-22.md#settle-the-team-decisions) cover the host, stored data and when to [require a login](#manage-accounts-and-login). The dashboard cannot open a session while login is required. [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices):
+Login is off by default, so anyone who can reach the service can create a session. The [team decisions](system-design-2026-12-22.md#settle-the-team-decisions) cover the host, stored data and when to [require a login](#manage-accounts-and-login). [Issue #11](https://github.com/NgTHung/smartnotice/issues/11) tracks the deployment. The image reads these variables in addition to the [school notice settings](#show-school-notices).
 
 | Variable | Default | Meaning |
 |---|---|---|

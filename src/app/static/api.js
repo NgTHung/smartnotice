@@ -1,25 +1,61 @@
-// The session secret stays in this tab's memory. No profile or source goes into a URL.
-let token;
+// Both credentials stay in this tab's memory.
+let token, loginToken;
 const KEY = 'smartnotice.workspace';
 
 // Uvicorn and proxies can answer without JSON, for example at their connection limit.
 async function failure(response) {
-  const {detail} = await response.json().catch(() => ({}));
+  const {detail, code} = await response.json().catch(() => ({}));
   const fallback = response.status === 503 ? 'The service is busy. Retry shortly.' : 'Request failed';
-  return Object.assign(new Error(detail || fallback), {status: response.status});
+  return Object.assign(new Error(detail || fallback), {status: response.status, code});
 }
 
-export async function request(path, method = 'GET', body) {
+export async function request(path, method = 'GET', body, credential = token) {
   const headers = {};
-  if (token) headers.Authorization = 'Bearer ' + token;
+  if (credential) headers.Authorization = 'Bearer ' + credential;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
   if (response.status === 204) return;
-  if (!response.ok) {
-    if (response.status === 401) token = null;
-    throw await failure(response);
-  }
+  if (!response.ok) throw await failure(response);
   return response.json();
+}
+
+export function loggedIn() {
+  return Boolean(loginToken);
+}
+
+export async function login(credentials) {
+  loginToken = (await request('auth/login', 'POST', credentials, null)).token;
+}
+
+export function clearSession(endLogin) {
+  token = null;
+  if (endLogin) loginToken = null;
+}
+
+export async function logout() {
+  try {
+    await request('auth/logout', 'POST', undefined, loginToken);
+  } catch (error) {
+    if (error.code !== 'login_required') throw error;
+  }
+  clearSession(true);
+}
+
+export async function importNotice(notice, previous) {
+  if (notice.kind === 'email') {
+    const file = notice.eml;
+    if (!file?.size || !/\.eml$/i.test(file.name) || file.size > 525000) {
+      throw new Error('Choose a nonempty .eml file up to 525,000 bytes.');
+    }
+    if (!notice.consent_ref.trim()) throw new Error('Enter a consent reference.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    notice = {...notice, eml: btoa(binary), consent_ref: notice.consent_ref.trim()};
+  }
+  const board = await request('notices', 'POST', notice);
+  const changes = board.changes.slice(previous.changes.length);
+  return {board, eventId: changes.at(-1)?.event_id};
 }
 
 export async function download(path) {
@@ -32,7 +68,7 @@ export async function startSession(demo, key) {
   // The server closes the current session only when the new one works: a mistyped key must not lose it.
   const options = key ? {key} : {demo};
   if (token) options.replaces = token;
-  token = (await request('sessions', 'POST', options)).token;
+  token = (await request('sessions', 'POST', options, loginToken || null)).token;
   return request('timeline');
 }
 
@@ -42,6 +78,7 @@ export function connectWatcher() {
 
 // A saved workspace key lets this browser reopen the timeline. Storage can be blocked.
 export function savedKey() {
+  if (loggedIn()) return null;
   try {
     return localStorage.getItem(KEY);
   } catch {
@@ -50,6 +87,7 @@ export function savedKey() {
 }
 
 export function rememberKey(key) {
+  if (loggedIn()) return;
   try {
     if (key) localStorage.setItem(KEY, key);
     else localStorage.removeItem(KEY);
@@ -59,9 +97,10 @@ export function rememberKey(key) {
 }
 
 window.addEventListener('pagehide', () => {
-  if (!token) return;
-  fetch('/v1/session', {
-    method: 'DELETE', headers: {Authorization: 'Bearer ' + token}, keepalive: true
+  if (!loginToken && !token) return;
+  fetch(loginToken ? '/v1/auth/logout' : '/v1/session', {
+    method: loginToken ? 'POST' : 'DELETE',
+    headers: {Authorization: 'Bearer ' + (loginToken || token)}, keepalive: true
   }).catch(() => {}); // The server expires abandoned sessions independently.
 });
 window.addEventListener('pageshow', event => {

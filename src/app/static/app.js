@@ -1,4 +1,5 @@
-import {request, startSession, connectWatcher, savedKey, rememberKey} from './api.js';
+import {request, startSession, connectWatcher, savedKey, rememberKey, login, logout,
+  loggedIn, clearSession, importNotice} from './api.js';
 import {downloadCalendar, feedLinks} from './calendar.js';
 
 const $ = selector => document.querySelector(selector);
@@ -51,6 +52,7 @@ async function run(action, message) {
     if (message) notify(message);
     return true;
   } catch (error) {
+    if (sessionEnded(error)) return false;
     if (modal.open) $('.error').textContent = error.message;
     else notify(error.message);
     return false;
@@ -219,14 +221,19 @@ function details(task) {
   }
   pane.append(el('div','block', el('div','eyebrow', sources[task.source] + ' evidence'),
     highlight(task.text, task.spans),
-    el('small','',task.decision.provider + (confidence == null ? '' : ' · ' + (confidence*100).toFixed(1) + '%')
-      + (task.synthetic ? ' · Synthetic notice' : ' · Privacy review required'))));
+    el('small', '', 'Stream ID · ' + task.stream
+      + (task.reference_date ? ' · Posted ' + dateLabel(task.reference_date) : '')),
+    el('br', ''),
+    el('small','',task.extractor + ' · ' + task.decision.provider
+      + (confidence == null ? '' : ' · ' + (confidence*100).toFixed(1) + '%')
+      + (task.synthetic ? ' · Synthetic notice' : '')
+      + (task.privacy_review_required && !task.synthetic ? ' · Privacy review required' : ''))));
   if (task.basis) {
     pane.append(el('div', 'block', el('div', 'eyebrow', 'Earlier notice'), highlight(task.basis.text, task.basis.spans),
       el('small', '', 'Audience, channel or conditions missing from the latest notice come from here.')));
   }
   const actions = el('div','actions block',button('Edit task', () => editTask(task)));
-  if (anchor(task) && task.status === 'open' && task.decision.label === 'APPLIES') {
+  if (anchor(task)) {
     actions.append(button('Export .ics', () => run(() => downloadCalendar(task)), 'primary'));
   }
   pane.append(actions, el('div', 'block', el('h3', '', 'Timeline of changes'),
@@ -234,6 +241,7 @@ function details(task) {
 }
 
 function render() {
+  for (const id of ['#profile', '#import', '#session']) $(id).disabled = false;
   const {events, profile, pending_feeds: pending} = board;
   if (viewed && viewed.id !== selected) viewed = null;
   const open = events.filter(t => t.status === 'open');
@@ -314,8 +322,9 @@ function showKey(key, path) {
   const {webcal} = feedLinks(path);
   const field = Object.assign(el('input', ''), {readOnly: true, value: key, ariaLabel: 'Workspace key'});
   const open = Object.assign(el('a', 'button primary', 'Open in calendar app'), {href: webcal});
-  dialog('Keep your workspace key', el('p', 'muted', 'This browser remembers the key. Copy it to open the ' +
-    'timeline elsewhere or to run tools/watch.py --workspace. It is shown only once.'), field,
+  dialog('Keep your workspace key', el('p', 'muted', loggedIn()
+    ? 'Copy this key now. You need it to reopen this timeline after signing in again. It is shown only once.'
+    : 'Copy the key to reopen this timeline or run tools/watch.py --workspace. It is shown only once.'), field,
     el('div', 'actions', open, button('Copy key', () => run(() => navigator.clipboard.writeText(key), 'Key copied'))));
 }
 
@@ -326,7 +335,7 @@ function calendarSection() {
       run(async () => {
         link = await request('calendar', 'POST');
         rememberKey(link.key);
-        return request('timeline');
+        return {...board, calendar:link.path};
       }, 'Calendar link created').then(done => done && showKey(link.key, link.path));
     };
     return el('div', 'block', el('h3', '', 'Calendar link'),
@@ -353,24 +362,66 @@ function calendarSection() {
       }, 'Saved copy deleted'))));
 }
 
-$('#profile').onclick = () => dialog('Student profile',
-  el('p','muted','Your admission year applies to every notice in this session. Clear it to reset eligibility.'),
-  form(data => run(() => request('profile','PUT',{...board.profile,cohort:Number(data.get('cohort')) || null})),
-    el('label','','Admission year',year(board.profile.cohort)),el('button','primary','Save profile')));
+function select(name, options, value) {
+  const field = el('select', '', ...Object.entries(options).map(([key, label]) => new Option(label, key)));
+  field.name = name;
+  field.value = value || '';
+  return field;
+}
+
+$('#profile').onclick = () => {
+  const profile = board.profile;
+  const code = name => Object.assign(el('input', ''), {name, maxLength:60, value:profile[name] || ''});
+  const degree = select('degree_level', {'':'Unspecified', undergraduate:'Undergraduate',
+    master:'Master’s', doctoral:'Doctoral'}, profile.degree_level);
+  const status = select('status', {'':'Unspecified', active:'Active', on_leave:'On leave',
+    suspended:'Suspended', defended:'Defended', graduated:'Graduated'}, profile.status);
+  dialog('Student profile',
+    el('p','muted','These optional fields apply to the whole workspace. Demo rules use only the admission year.'),
+    form(data => {
+      const fields = Object.fromEntries(data);
+      for (const key in fields) fields[key] = fields[key].trim() || null;
+      if (fields.cohort) fields.cohort = Number(fields.cohort);
+      run(() => request('profile', 'PUT', fields), 'Profile saved');
+    }, el('label','','Admission year',year(profile.cohort)),
+      el('label','','Degree level',degree), el('label','','Major',code('major')),
+      el('label','','Program',code('program')), el('label','','Student status',status),
+      el('button','primary','Save profile')));
+};
 
 $('#import').onclick = () => {
-  const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
-  const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
+  const kind = select('kind', {web:'Web text', email:'Email (.eml)'}, 'web');
+  const stream = Object.assign(el('input',''), {name:'stream',value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
+  const text = Object.assign(el('textarea',''),{name:'text',required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
-  dialog('Add notice',el('p','muted','Use synthetic web text. Keep the stream and action identical to revise a task. ' +
-    'Date fields start with Hạn, Bắt đầu or Diễn ra. A field such as Tạm hoãn or Hủy reports a change of plan.'),
-    form(() => run(async () => {
-      const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
-      filter = 'All';
-      selected = next.changes.at(-1)?.event_id;
+  const date = Object.assign(el('input',''), {type:'date', name:'reference_date'});
+  const file = Object.assign(el('input',''), {type:'file', name:'eml', accept:'.eml', required:true});
+  const consent = Object.assign(el('input',''), {name:'consent_ref', required:true, maxLength:60, autocomplete:'off'});
+  const web = el('fieldset', '', el('label','','Notice text',text),
+    el('label','','Verified posting date (optional)',date),
+    el('small','muted','Leave blank if unknown. Use a full year in the text when the posting date is missing.'));
+  const mail = el('fieldset', '', el('label','','Email file (.eml)',file),
+    el('small','muted','Only upload mail covered by consent. The server receives the entire file, including headers and attachments. Maximum 525,000 bytes.'),
+    el('label','','Consent reference',consent),
+    el('small','muted','Use a non-identifying reference. The email header supplies the date.'));
+  kind.onchange = () => {
+    web.disabled = web.hidden = kind.value !== 'web';
+    mail.disabled = mail.hidden = kind.value !== 'email';
+  };
+  kind.onchange();
+  dialog('Add notice',
+    el('p','muted','The demo reads one task per line in the text or email body. Use Action | Audience | Hạn DD/MM/YYYY | Channel.'),
+    form(data => run(async () => {
+      if (!data.get('reference_date')) data.delete('reference_date');
+      const {board: next, eventId} = await importNotice(Object.fromEntries(data), board);
+      if (eventId) {
+        filter = 'All';
+        selected = eventId;
+      } else notify('No new task or revision found.');
       return next;
-    }), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
-      el('button','primary','Import notice')));
+    }), el('label','','Source',kind), el('label','','Stream ID',stream),
+      el('small','muted','Keep the stream and action identical for revisions. Use lowercase letters, numbers, underscores or hyphens.'),
+      web, mail, el('button','primary','Import notice')));
 };
 
 function schoolNotice(notice) {
@@ -386,11 +437,16 @@ function schoolNotice(notice) {
 }
 
 function schoolSection(source, notices) {
-  const checked = source.last_success ? ' · ' + new Date(source.last_success).toLocaleString('en-GB') : '';
+  const facts = [schoolStates[source.state]];
+  if (source.code) facts.push(source.code.replaceAll('_', ' '));
+  if (source.last_success) facts.push('Last success ' + new Date(source.last_success).toLocaleString('en-GB'));
+  for (const [reason, count] of Object.entries(source.skipped)) {
+    facts.push('Skipped ' + count + ' (' + reason.replaceAll('_', ' ') + ')');
+  }
   const site = Object.assign(el('a', '', new URL(source.listing_url).hostname),
     {href: source.listing_url, target: '_blank', rel: 'noopener noreferrer'});
   return el('div', 'block', el('h3', '', source.institution + ' · ', site),
-    el('p', 'muted', schoolStates[source.state] + checked),
+    el('p', 'muted', facts.join(' · ')),
     notices.length ? el('ul', 'schools', ...notices.map(schoolNotice)) : el('p', 'muted', 'No notice to show yet.'));
 }
 
@@ -409,7 +465,7 @@ function reset(demo, key) {
     const next = await startSession(demo, key);
     if (key) rememberKey(key);
     filter = 'All';
-    selected = null;
+    selected = viewed = null;
     return next;
   });
 }
@@ -428,6 +484,9 @@ $('#session').onclick = () => {
         modal.close();
       }, 'Token copied'))));
   }
+  if (loggedIn()) content.append(el('div', 'block',
+    el('p', 'muted', 'Signing out closes this session. Unsaved work will be lost. Keep your key for saved workspaces.'),
+    button('Sign out', signOut)));
   dialog('Session tools',content);
 };
 $('.close').onclick = () => modal.close();
@@ -436,27 +495,99 @@ modal.onclose = () => {
   if (!modal.open) $('#dialog-body').replaceChildren();
 };
 
-async function boot() {
-  if (busy) return;
-  let key = savedKey();
-  let failure = {message: ''};
-  const open = () => run(() => startSession(!key, key).catch(error => {
-    failure = error;
-    throw error;
-  }));
-  let opened = await open();
-  // Forget the key only when the server no longer has the workspace, not on a temporary failure.
-  if (!opened && key && failure.status === 404) {
-    rememberKey(key = null);
-    opened = await open();
-    if (opened) notify('The saved workspace expired or was deleted. A new demo opened.');
+function signOut() {
+  run(async () => {
+    await logout();
+    showStart({code: 'login_required', message: 'Signed out.'});
+  });
+}
+
+function sessionEnded(error) {
+  if (error.code !== 'login_required' && error.code !== 'session_required') return false;
+  clearSession(error.code === 'login_required');
+  showStart(error);
+  return true;
+}
+
+function showStart(error) {
+  modal.close();
+  board = selected = viewed = null;
+  filter = 'All';
+  for (const id of ['#profile', '#import', '#session']) $(id).disabled = true;
+  for (const id of ['#tabs', '#detail', '#counts', '#feeds', '#feed-label', '#storage']) $(id).replaceChildren();
+  $('#profile').textContent = 'Profile';
+  $('#mode').textContent = 'Student workspace';
+  const panel = el('div', 'start', el('p', 'muted', error.message));
+  $('#timeline').replaceChildren(panel);
+  if (error.code === 'login_required' || error.code === 'invalid_credentials') {
+    const username = Object.assign(el('input',''), {name:'username', required:true, autocomplete:'username', maxLength:64});
+    const password = Object.assign(el('input',''), {name:'password', type:'password', required:true,
+      autocomplete:'current-password', maxLength:128});
+    panel.prepend(el('h2', '', 'Sign in'));
+    panel.append(form(data => boot(Object.fromEntries(data)),
+      el('label', '', 'Username', username), el('label', '', 'Password', password),
+      el('button', 'primary', 'Sign in')));
+    username.focus();
+  } else {
+    panel.append(button('Try again', () => boot(), 'primary'));
+    if (loggedIn()) panel.append(button('Sign out', signOut));
   }
-  for (const id of ['#profile', '#import', '#session']) $(id).disabled = !opened;
-  if (opened) return;
-  $('#timeline').replaceChildren(
-    el('p', 'muted', key ? 'Your saved timeline could not be opened. This browser still remembers its key.'
-      : 'No timeline could be opened.'),
-    el('p', 'muted', failure.message),
-    button('Try again', boot, 'primary'));
+}
+
+// A change request renews the server session. Stop polling when the tab goes idle.
+let activeAt = Date.now(), checking = false;
+function canRefresh() {
+  const answer = $('#detail input');
+  return board && !busy && !document.hidden && !modal.open && !answer?.matches(':focus')
+    && !answer?.value && Date.now() - activeAt < 60000;
+}
+
+async function checkChanges() {
+  if (checking || !canRefresh()) return;
+  checking = true;
+  const current = board;
+  try {
+    const changes = await request('changes?after=' + (current.changes.at(-1)?.seq || 0));
+    if (!changes.length || board !== current || !canRefresh()) return;
+    const next = await request('timeline');
+    if (board === current && canRefresh()) {
+      board = next;
+      render();
+      notify('Timeline updated');
+    }
+  } catch (error) {
+    if (board === current && !busy && !sessionEnded(error)) notify('Could not check for updates. Use Refresh to retry.');
+  } finally {
+    checking = false;
+  }
+}
+
+for (const event of ['pointerdown', 'keydown', 'scroll', 'focus']) {
+  window.addEventListener(event, () => { activeAt = Date.now(); });
+}
+window.addEventListener('focus', checkChanges);
+setInterval(checkChanges, 15000);
+
+async function boot(credentials) {
+  if (busy) return;
+  busy = true;
+  try {
+    if (credentials) await login(credentials);
+    const key = savedKey();
+    try {
+      board = await startSession(!key, key);
+    } catch (error) {
+      if (!key || error.status !== 404) throw error;
+      rememberKey(null);
+      board = await startSession(true);
+      notify('The saved workspace expired or was deleted. A new demo opened.');
+    }
+    render();
+  } catch (error) {
+    clearSession(error.code === 'login_required');
+    showStart(error);
+  } finally {
+    busy = false;
+  }
 }
 boot();

@@ -16,9 +16,9 @@
       </svg>SmartNotice
     </div>
     <div class="actions">
-      <button id="profile">Profile</button>
-      <button id="import" class="primary">＋ Add notice</button>
-      <button id="session" aria-label="Session tools" title="Session tools">•••</button>
+      <button id="profile" disabled>Profile</button>
+      <button id="import" class="primary" disabled>＋ Add notice</button>
+      <button id="session" aria-label="Session tools" title="Session tools" disabled>•••</button>
     </div>
   </nav></header>
   <main>
@@ -38,7 +38,10 @@
       </section>
       <aside id="detail" tabindex="-1" aria-label="Selected task"></aside>
     </div>
-    <footer><span id="storage">Session-only workspace</span> <span>·</span> <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI schema ↗</a></footer>
+    <footer><span id="storage">Session-only workspace</span>
+      <a href="/health" target="_blank" rel="noopener">Service health ↗</a> ·
+      <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI schema ↗</a>
+    </footer>
   </main>
   <dialog id="modal">
     <button class="close" aria-label="Close">×</button>
