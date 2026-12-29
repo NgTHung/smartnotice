@@ -401,6 +401,24 @@ def test_robots_rules_are_read_again_after_a_day(fake_clock):
     assert calls.count("/robots.txt") == 2
 
 
+@pytest.mark.parametrize("cut", ["/a", "/robots.txt"])
+def test_an_error_while_reading_a_body_names_its_request(fake_clock, cut):
+    class Cut(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"<p>"
+            raise httpx.ReadError("cut off")  # HTTPX attaches no request here.
+
+    def respond(request):
+        if request.url.path == cut:
+            return httpx.Response(200, headers={"content-type": "text/html"}, stream=Cut())
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(httpx.ReadError) as caught:
+            WebCollector(client).fetch("https://example.invalid/a")
+    assert caught.value.request.url.path == cut
+
+
 def test_a_response_that_trickles_in_is_abandoned(fake_clock):
     class Trickle(httpx.SyncByteStream):
         def __iter__(self):

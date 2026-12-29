@@ -189,14 +189,18 @@ class WebCollector:
             raise UnsupportedContentError("Unsupported content encoding")
         # Read wire bytes because HTTPX expands each chunk before its size can be checked.
         chunks, size, started = [], 0, time.monotonic()
-        for chunk in response.stream:
-            size += len(chunk)
-            # Client timeouts apply to each read, so a slow sender never triggers them.
-            if time.monotonic() - started > MAX_SECONDS:
-                raise httpx.ReadTimeout("Response took too long", request=response.request)
-            if size > MAX_BYTES:
-                raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {response.url}")
-            chunks.append(chunk)
+        try:
+            for chunk in response.stream:
+                size += len(chunk)
+                # Client timeouts apply to each read, so a slow sender never triggers them.
+                if time.monotonic() - started > MAX_SECONDS:
+                    raise httpx.ReadTimeout("Response took too long")
+                if size > MAX_BYTES:
+                    raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {response.url}")
+                chunks.append(chunk)
+        except httpx.RequestError as exc:
+            exc.request = response.request  # HTTPX sets it only for its own body readers.
+            raise
         return _decode(b"".join(chunks), encodings)
 
     def _allowed(self, url: str) -> None:

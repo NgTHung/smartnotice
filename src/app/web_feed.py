@@ -172,6 +172,11 @@ def _retry_after(exc: Exception) -> float:
     return min(max(delay, 0), DAY)
 
 
+def _whole_seconds(wait: float) -> int:
+    """Round a wait up. Float error in clock arithmetic must not add a second."""
+    return max(1, math.ceil(round(wait, 3)))
+
+
 def _site_wide(exc: Exception) -> bool:
     """Report whether a failed page means that the whole cycle must stop."""
     if not isinstance(exc, httpx.HTTPStatusError):
@@ -323,7 +328,9 @@ class _SourceFeed:
     def held(self, url: str) -> tuple[str, Notice] | None:
         """Return the newest copy of a page if it was read within PAGE_FRESH seconds."""
         with self.lock:
-            page = self.pages.get(url) or self._redirected(_stream(url))
+            page = self.pages.get(url)
+            if page is None or (page.notice is None and page.reason in {None, "duplicate"}):
+                page = self._redirected(_stream(url))
             # The poller drops the copies here that its own later check replaces, so a
             # copy under another address of the same page is newer than the poller's.
             found = self.recent.get(url)
@@ -347,7 +354,7 @@ class _SourceFeed:
     def _check_quiet(self) -> None:
         wait = self.quiet_until - monotonic()
         if wait > 0:
-            raise PageUnavailable(math.ceil(wait))
+            raise PageUnavailable(_whole_seconds(wait))
 
     def _count_read(self, client: str) -> None:
         now = monotonic()
@@ -356,9 +363,9 @@ class _SourceFeed:
         own = [read_at for read_at, reader in self.reads if reader == client]
         if len(own) >= CLIENT_READS:
             detail = "Too many pages of this school were requested from this network."
-            raise RateLimited(detail + " Retry later.", math.ceil(own[0] + 3600 - now))
+            raise RateLimited(detail + " Retry later.", _whole_seconds(own[0] + 3600 - now))
         if len(self.reads) >= PAGE_READS:
-            wait = math.ceil(self.reads[0][0] + 3600 - now)
+            wait = _whole_seconds(self.reads[0][0] + 3600 - now)
             raise RateLimited("Too many pages of this school were requested. Retry later.", wait)
         self.reads.append((now, client))
 
@@ -370,7 +377,7 @@ class _SourceFeed:
             raise Busy("The service is stopping. Retry shortly.") from None
         except (httpx.HTTPError, ValueError) as exc:
             if _pause_after(exc, self.interval):
-                raise PageUnavailable(math.ceil(self.quiet_until - monotonic())) from exc
+                raise PageUnavailable(_whole_seconds(self.quiet_until - monotonic())) from exc
             if isinstance(exc, httpx.HTTPError) and not _missing(exc):
                 raise PageUnavailable from exc
             if _classify(exc) == "invalid_response":  # A damaged response or a fault here.

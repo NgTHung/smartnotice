@@ -492,6 +492,65 @@ def test_two_links_to_one_page_never_share_an_id(site, feed, fast):
     assert feed.notices(NAME)[0].url == URL and len(feed.notices(NAME)) == 1
 
 
+def test_a_link_skipped_as_a_duplicate_uses_the_copy_of_the_other_link(site, feed, client):
+    redirected(site, "/bai-viet/a")
+    feed.poll(NAME)
+    assert feed.status(NAME).skipped == {"duplicate": 1}
+    calls = len(site.calls)
+    assert submit(client).status_code == 200
+    assert len(site.calls) == calls and not feed._feeds[NAME].reads
+
+
+def test_a_failed_link_does_not_use_the_copy_of_the_other_link(site, feed, client):
+    redirected(site, "/bai-viet/a")
+    feed.poll(NAME)
+    feed._feeds[NAME].pages[URL].reason = "http_500"
+    calls = len(site.calls)
+    assert submit(client).status_code == 200
+    assert len(site.calls) == calls + 1
+
+
+class Cut(httpx.SyncByteStream):
+    def __iter__(self):
+        yield b"<h1"
+        raise httpx.ReadError("cut off")
+
+
+def test_a_page_that_is_cut_off_is_unavailable_and_does_not_stop_the_poll(site, feed, client):
+    slugs = ("a", "b", "c")
+    links = "".join(f'<a href="/bai-viet/{slug}">{TITLE} {slug}</a>' for slug in slugs)
+    site.pages["/loai-bai-viet/thong-bao-0"] = f'<div id="content">{links}</div>'
+    for slug in slugs:
+        site.pages[f"/bai-viet/{slug}"] = article(title=f"{TITLE} {slug}")
+    html = {"Content-Type": "text/html"}
+    site.pages["/bai-viet/b"] = httpx.Response(200, headers=html, stream=Cut())
+    response = submit(client, ROOT + "/bai-viet/b")
+    assert (response.status_code, response.json()["code"]) == (502, "page_unavailable")
+    feed.poll(NAME)
+    assert (feed.status(NAME).state, len(feed.notices(NAME))) == ("ok", 2)
+
+
+def test_robots_rules_that_are_cut_off_pause_the_site(site, client):
+    site.pages["/robots.txt"] = httpx.Response(200, stream=Cut())
+    response = submit(client)
+    assert response.json()["code"] == "page_unavailable"
+    assert 50 < int(response.headers["Retry-After"]) <= 60
+
+
+@pytest.mark.parametrize("now", [65158.994, 8175.163, 65200.749])
+def test_a_wait_is_never_longer_than_its_limit(site, client, monkeypatch, now):
+    monkeypatch.setattr(web_feed, "monotonic", lambda: now)
+    monkeypatch.setattr(web_feed, "CLIENT_READS", 1)
+    submit(client, ROOT + "/bai-viet/missing")
+    assert submit(client).headers["Retry-After"] == "3600"
+    monkeypatch.setattr(web_feed, "CLIENT_READS", 9)
+    monkeypatch.setattr(web_feed, "PAGE_READS", 1)
+    assert submit(client).headers["Retry-After"] == "3600"
+    monkeypatch.setattr(web_feed, "PAGE_READS", 9)
+    site.pages["/bai-viet/a"] = httpx.Response(429, headers={"Retry-After": "900"})
+    assert [submit(client).headers["Retry-After"] for _ in range(2)] == ["900", "900"]
+
+
 def test_an_internal_fault_is_logged_without_page_text(client, monkeypatch, caplog):
     def fail(*_, **__):
         raise ValueError("Nguyen Van A")
