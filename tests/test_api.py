@@ -326,3 +326,19 @@ def test_remote_quota_is_shared_across_sessions(monkeypatch):
         assert limited.status_code == 429
         assert int(limited.headers["retry-after"]) > 0
         assert _import(client, second).status_code == 200
+
+
+def test_remote_client_limit_keeps_room_for_others(monkeypatch):
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    monkeypatch.setattr(service, "extract_bamibert", extract_demo)
+    monkeypatch.setattr(service, "REMOTE_IMPORTS_PER_CLIENT", 1, raising=False)
+    with TestClient(create_app()) as client:
+        data = dict(kind="web", stream="course", text=TEXT, use_bamibert=True)
+
+        def send():
+            return client.post("/v1/notices", headers=_open(client), json=data)
+
+        assert send().status_code == 200
+        assert send().status_code == 429
+        monkeypatch.setattr(service, "client_key", lambda host: "different")
+        assert send().status_code == 200

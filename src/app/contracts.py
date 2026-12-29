@@ -27,7 +27,7 @@ ErrorCode = Literal[
     "internal",
 ]
 Status = Literal["open", "done", "cancelled"]
-SourceStatus = Literal["scheduled", "postponed", "cancelled"]
+SourceStatus = Literal["unknown", "scheduled", "postponed", "cancelled"]
 DateField = Literal["due", "start", "event_date"]
 Alert = Literal[
     "earlier", "later", "postponed", "cancelled", "resumed", "removed", "edit_overridden"
@@ -233,6 +233,8 @@ class Evidence(Fields):
     privacy_review_required: bool
     extractor: str
     extraction_review: bool = False
+    review_dates: list[DateField] = []
+    status_review: bool = False
     edited: list[DateField] = []
     basis: Basis | None = None
     status_text: str | None = None

@@ -82,6 +82,7 @@ from .web_feed import WebFeed
 
 IDLE_SECONDS = 1800
 REMOTE_IMPORTS_PER_HOUR = 12
+REMOTE_IMPORTS_PER_CLIENT = 4
 MAX_ACCOUNT_SESSIONS = 8
 MAX_PASSWORD_CHECKS = 4  # Each check holds 16 MiB and a worker thread.
 LOGIN_WAIT_SECONDS = 3
@@ -206,7 +207,7 @@ def create_app(
     guard = Lock()
     local_slots = BoundedSemaphore(max_extractions)
     remote_slots = BoundedSemaphore(max_extractions)
-    remote_calls: deque[float] = deque()
+    remote_calls: deque[tuple[float, str]] = deque()
     checks = asyncio.BoundedSemaphore(MAX_PASSWORD_CHECKS)
     throttle = LoginThrottle()
     addresses = LoginThrottle(attempts=ADDRESS_ATTEMPTS)
@@ -303,7 +304,7 @@ def create_app(
                 session.workspace.importing = False
                 session.touched = monotonic()
 
-    def run_limited(notice: Notice, remote: bool) -> Annotation:
+    def run_limited(notice: Notice, remote: bool, client: str) -> Annotation:
         slots = remote_slots if remote else local_slots
         if not slots.acquire(blocking=False):
             raise Busy("The extractor is busy. Retry shortly.")
@@ -315,13 +316,19 @@ def create_app(
                     raise InvalidInput("Expected web text up to 12000 characters")
                 with guard:
                     now = monotonic()
-                    while remote_calls and remote_calls[0] <= now - 3600:
+                    while remote_calls and remote_calls[0][0] <= now - 3600:
                         remote_calls.popleft()
                     if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
                         raise RateLimited(
-                            "BamiBERT hourly limit reached.", ceil(remote_calls[0] + 3600 - now)
+                            "BamiBERT hourly limit reached.", ceil(remote_calls[0][0] + 3600 - now)
                         )
-                    remote_calls.append(now)
+                    attempts = [at for at, owner in remote_calls if owner == client]
+                    if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
+                        raise RateLimited(
+                            "BamiBERT hourly limit for this client reached.",
+                            ceil(attempts[0] + 3600 - now),
+                        )
+                    remote_calls.append((now, client))
             return run_extractor(extract_bamibert if remote else extract, notice)
         finally:
             slots.release()
@@ -574,7 +581,7 @@ def create_app(
                 remote = data.kind == "web" and data.use_bamibert
                 if not space.tracker.accepts(data.stream, notice, remote=remote):
                     return publish(space)  # A retry also repeats a failed save.
-            annotation = run_limited(notice, remote)
+            annotation = run_limited(notice, remote, session.client)
             with session.use() as space:
                 space.tracker.commit(data.stream, notice, annotation, remote=remote)
                 return publish(space)

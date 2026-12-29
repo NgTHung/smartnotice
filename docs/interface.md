@@ -125,14 +125,20 @@ Only prepared text (up to 12,000 characters) and the optional publication date g
 the Space. The flag defaults to false. Email, background polling and demo feeds do
 not call the Space. The board exposes availability as `bamibert_available` without returning credentials.
 Local and remote imports have independent concurrency limits. A process accepts up to
-12 remote attempts per rolling hour across sessions, including failed outbound calls.
+12 remote attempts per rolling hour, with at most 4 per client across sessions.
+Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.
 Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
 The counter resets on restart. Use a shared proxy limit for multiple workers.
 
 Switching extractors on the same document and reference date records `reextracted`
-for matched tasks and keeps user corrections. Repeated deadlines stay in the evidence
-with no automatic deadline. Repeated actions share one task with no automatic dates.
-Both cases set `extraction_review`. The Space does not predict school status, so
-the tracker skips the demo cancellation and postponement rules for its prose. Invalid evidence returns 502. Missing credentials or an
+for matched tasks and keeps user corrections and context from prior notices.
+Repeated actions share one task. For each role, matching dates count once. Conflicting
+dates retain prior values if available and set `extraction_review`. The `review_dates`
+list names the affected fields. Editing a field confirms it, even if its value stays the same.
+
+BamiBERT does not determine school status. The tracker keeps the last known status
+or uses `unknown` for new tasks (tentative in calendar exports). Cancellation and
+postponement cues set `status_review` without changing status or reassigning time roles.
+Invalid evidence returns 502. Missing credentials or an
 unavailable Space return 503. The tracker identifies predictions with
 `extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.

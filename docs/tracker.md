@@ -127,7 +127,7 @@ A revision updates the event as follows:
 | The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
 | Another line on the page changes | The task keeps its version. Omission never cancels a task. |
 
-Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. The keyword rules skip BamiBERT prose and read other extractors’ evidence sentences; a wording outside these lists leaves the event `scheduled`. Two known limits: `Diễn ra 20/12/2026 | Tạm hoãn` stays `scheduled` because the notice still states a date, and `Hoãn buổi ngày 20/12/2026` reads that date as the old one. Check the highlighted evidence before acting on a status change.
+Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. For BamiBERT, wording about cancellation or postponement only prompts review. Other extractors use keyword rules on evidence sentences; a wording outside these lists leaves the event `scheduled`. Two known limits: `Diễn ra 20/12/2026 | Tạm hoãn` stays `scheduled` because the notice still states a date, and `Hoãn buổi ngày 20/12/2026` reads that date as the old one. Check the highlighted evidence before acting on a status change.
 
 The history holds summaries, evidence sentences and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
 

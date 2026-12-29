@@ -1049,6 +1049,7 @@
           "source_status": {
             "default": "scheduled",
             "enum": [
+              "unknown",
               "scheduled",
               "postponed",
               "cancelled"
@@ -1271,6 +1272,19 @@
             ],
             "title": "Reference Date"
           },
+          "review_dates": {
+            "default": [],
+            "items": {
+              "enum": [
+                "due",
+                "start",
+                "event_date"
+              ],
+              "type": "string"
+            },
+            "title": "Review Dates",
+            "type": "array"
+          },
           "source": {
             "enum": [
               "web",
@@ -1297,6 +1311,7 @@
           "source_status": {
             "default": "scheduled",
             "enum": [
+              "unknown",
               "scheduled",
               "postponed",
               "cancelled"
@@ -1332,6 +1347,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_review": {
+            "default": false,
+            "title": "Status Review",
+            "type": "boolean"
           },
           "status_text": {
             "anyOf": [

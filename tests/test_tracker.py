@@ -307,7 +307,7 @@ def remote_import(client, monkeypatch):
 
     monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
 
-    def submit(text, rows):
+    def submit(text, rows, role="DEADLINE"):
         def span(value, label, offset=0):
             i = text.index(value, offset)
             return dict(start=i, end=i + len(value), label=label, text=value)
@@ -317,10 +317,11 @@ def remote_import(client, monkeypatch):
         for action, dates in rows:
             anchor = span(action, "ACTION", pos)
             pos = anchor["end"]
-            args = [
-                dict(**span(value, "TIME", pos), role="DEADLINE", date=day, inferred_year=False)
-                for value, day in dates
-            ]
+            args = []
+            for value, day in dates:
+                evidence = span(value, "TIME", pos)
+                pos = evidence["end"]
+                args.append(dict(**evidence, role=role, date=day, inferred_year=False))
             events.append(dict(action=anchor, arguments=args))
         monkeypatch.setattr(bamibert, "_request", lambda *_: {"events": events})
         result = client.post(
@@ -335,7 +336,9 @@ def remote_import(client, monkeypatch):
 def test_penalty_does_not_cancel_remote_task(remote_import):
     text = "Sinh viên nộp học phí trước ngày 25/12/2026, quá hạn sẽ bị hủy kết quả đăng ký."
     task = remote_import(text, [("nộp học phí", [("25/12/2026", "2026-12-25")])])["events"][0]
-    assert task["source_status"] == "scheduled" and task["due"] == "2026-12-25"
+    assert (
+        task["source_status"] == "unknown" and task["status_review"] and task["due"] == "2026-12-25"
+    )
 
 
 def test_switch_preserves_edit_and_allows_switch_back(client, remote_import):
@@ -375,3 +378,71 @@ def test_ambiguous_remote_tasks_keep_other_events(remote_import, repeat_action):
     assert tasks["Nộp hồ sơ"]["extraction_review"]
     assert not tasks["Đăng ký"]["extraction_review"]
     assert len(tasks["Nộp hồ sơ"]["arguments"]) == 2
+
+
+def test_remote_cancellation_keeps_previous_status_and_date(client, remote_import):
+    _post(client, "Đăng ký hội thảo | K24 | Hạn 20/12/2026")
+    text = "Đăng ký hội thảo | Hủy"
+    _post(client, text)
+    for board in (
+        remote_import(text, [("Đăng ký hội thảo", [])]),
+        _post(client, text),
+        remote_import(
+            "Trường thông báo việc đăng ký hội thảo đã bị hủy.", [("đăng ký hội thảo", [])]
+        ),
+    ):
+        task = board["events"][0]
+        assert task["source_status"] == "cancelled" and task["due"] == "2026-12-20"
+        assert not board["changes"][-1]["alerts"]
+    assert task["status_review"]
+
+
+def test_remote_switch_after_reschedule(client, remote_import):
+    _post(client, "Đăng ký hội thảo | K24 | Hạn 20/12/2026")
+    text = "Đăng ký hội thảo | Dời sang 27/12/2026"
+    _post(client, text)
+    remote = remote_import(
+        text, [("Đăng ký hội thảo", [("27/12/2026", "2026-12-27")])], "EVENT_TIME"
+    )
+    for board in (remote, _post(client, text)):
+        task = board["events"][0]
+        assert task["audience"] == ["K24"]
+        assert task["due"] == "2026-12-27" and not task["event_date"]
+        assert board["changes"][-1]["kind"] == "reextracted"
+
+
+@pytest.mark.parametrize("second", ["Nộp hồ sơ. ", "Nộp hồ sơ trước 25/12/2026. "])
+def test_remote_consistent_dates(remote_import, second):
+    dates = [("25/12/2026", "2026-12-25")]
+    rows = [("Nộp hồ sơ", dates if "25" in second else []), ("Nộp hồ sơ", dates)]
+    task = remote_import(second + "Nộp hồ sơ trước 25/12/2026.", rows)["events"][0]
+    assert task["due"] == "2026-12-25" and not task["extraction_review"]
+
+
+def test_remote_prose_preserves_role(client, remote_import):
+    _post(client, "Đăng ký hội thảo | K24 | Hạn 20/12/2026")
+    text = "Lớp học tạm dừng tuần này, sinh viên đăng ký hội thảo diễn ra ngày 27/12/2026."
+    task = remote_import(
+        text, [("đăng ký hội thảo", [("27/12/2026", "2026-12-27")])], "EVENT_TIME"
+    )["events"][0]
+    assert task["event_date"] == "2026-12-27" and task["due"] != "2026-12-27"
+
+
+def test_remote_conflict_preserves_correction_until_confirmed(client, remote_import):
+    task = _post(client, "Nộp hồ sơ | K24 | Hạn 20/12/2026")["events"][0]
+    url = "/v1/events/" + task["id"]
+    assert client.patch(url, json=dict(version=1, due="2026-12-18")).status_code == 200
+    dates = [("20/12/2026", "2026-12-20"), ("25/12/2026", "2026-12-25")]
+    board = remote_import("Nộp hồ sơ trước 20/12/2026 hoặc 25/12/2026.", [("Nộp hồ sơ", dates)])
+    task = board["events"][0]
+    assert task["due"] == "2026-12-18" and task["extraction_review"]
+    assert not board["changes"][-1]["alerts"]
+    confirmed = client.patch(url, json=dict(version=task["version"], due="2026-12-18")).json()
+    assert not confirmed["events"][0]["extraction_review"]
+
+
+def test_identical_deadlines_in_one_remote_action(client, remote_import):
+    text = "Nộp hồ sơ trước 25/12/2026, hạn cuối 25/12/2026."
+    task = remote_import(text, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")] * 2)])["events"][0]
+    assert task["due"] == "2026-12-25" and not task["extraction_review"]
+    assert "STATUS:TENTATIVE" in client.get("/v1/events/" + task["id"] + "/calendar").text

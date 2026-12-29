@@ -104,6 +104,23 @@ def _stated_dates(arguments: list[Argument]) -> dict[DateField, SourceDate]:
     return found
 
 
+def _remote_dates(arguments: list[Argument]) -> tuple[dict[DateField, SourceDate], list[DateField]]:
+    """Retain one agreed date per role and expose conflicts for manual confirmation."""
+    dates = {}
+    review = []
+    for role, name in DATE_ROLES.items():
+        matches = [a for a in arguments if a.role == role]
+        resolved = {a.normalized_date for a in matches if a.normalized_date is not None}
+        if len(resolved) > 1:
+            review.append(name)
+        elif matches:
+            dates[name] = SourceDate(
+                date=next(iter(resolved), None),
+                inferred=bool(resolved) and all(a.inferred for a in matches if a.normalized_date),
+            )
+    return dates, review
+
+
 def _states_new_date(task: Evidence) -> bool:
     """Return whether the only date follows a postponement word, as in `dời sang 27/12`."""
     if set(task.source_dates) != {"event_date"}:
@@ -152,7 +169,9 @@ def _alerts(before: Fields, after: Fields) -> list[Alert]:
     dropped = any(getattr(before, n) and not getattr(after, n) for n in DATE_FIELDS)
     if dropped and after.source_status == "scheduled":
         alerts.append("removed")
-    if after.source_status != before.source_status:
+    if after.source_status != before.source_status and not (
+        before.source_status == "unknown" and after.source_status == "scheduled"
+    ):
         alerts.append("resumed" if after.source_status == "scheduled" else after.source_status)
     return alerts
 
@@ -291,25 +310,38 @@ class Timeline:
             "merged": old.merged,
             "merged_streams": old.merged_streams,
         }
-        if (
+        switching = (
             old.doc_id == new.doc_id
             and old.reference_date == new.reference_date
             and old.source == new.source
             and old.extractor != new.extractor
             and not new.edited
-        ):
-            values.update({name: getattr(old, name) for name in old.edited})
-            values.update(
-                edited=old.edited,
-                attention=old.attention,
-                inferred=any(
-                    s.inferred for n, s in new.source_dates.items() if n not in old.edited
-                ),
+        )
+        remote = new.extractor == "bamibert-space"
+        if remote:
+            new = new.model_copy(
+                update={
+                    "source_status": old.source_status,
+                    "status_text": old.status_text,
+                }
             )
-            replacement = new.model_copy(update=values)
-            return _Update(assess(replacement, self.profile, self.predict), "reextracted")
         known = self._known_dates(old)
-        if _states_new_date(new) and len(known) == 1 and known[0] != "event_date":
+        # On the same rescheduling notice, reuse the established role of the
+        # same date without interpreting postponement words in remote prose.
+        same_date = (
+            switching
+            and remote
+            and set(new.source_dates) == {"event_date"}
+            and len(known) == 1
+            and known[0] in old.source_dates
+            and new.event_date is not None
+            and new.event_date == old.source_dates[known[0]].date
+        )
+        if (
+            (same_date or (not remote and _states_new_date(new)))
+            and len(known) == 1
+            and known[0] != "event_date"
+        ):
             (name,) = known
             new = new.model_copy(
                 update={
@@ -332,7 +364,11 @@ class Timeline:
                     "conditions": old.conditions,
                     "documents": old.documents,
                 }
-        before, after = old.source_dates, new.source_dates
+        before, after = old.source_dates, dict(new.source_dates)
+        for name in new.review_dates:
+            if name in before:
+                after[name] = before[name]
+            values[name] = getattr(old, name)
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.
         edited = set(new.edited)
@@ -341,7 +377,7 @@ class Timeline:
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
         for name in set(old.edited) - edited:
             was, now = before.get(name), after.get(name)
-            if (was and was.date) == (now and now.date):
+            if switching or name in new.review_dates or (was and was.date) == (now and now.date):
                 values[name] = getattr(old, name)
                 edited.add(name)
             else:
@@ -350,6 +386,9 @@ class Timeline:
         values["edited"] = [name for name in DATE_FIELDS if name in edited]
         values["inferred"] = any(s.inferred for n, s in after.items() if n not in edited)
         candidate = new.model_copy(update=values)
+        if switching:
+            replacement = candidate.model_copy(update={"attention": old.attention})
+            return _Update(assess(replacement, self.profile, self.predict), "reextracted")
         unchanged = _source_values(candidate) == _source_values(old)
         if unchanged and candidate.basis == old.basis and not new.edited:
             return None
@@ -396,17 +435,15 @@ class Timeline:
             action = actions[0]
             arguments = [arg for e in group for arg in e.arguments]
             sentence_ids = {sid for e in group for sid in e.evidence_sentence_ids}
-            repeated_due = remote and sum(a.role == "DEADLINE" for a in arguments) > 1
-            # Keep all evidence for review without choosing a date for distinct actions.
-            dates = (
-                {}
-                if len(group) > 1
-                else _stated_dates(
-                    [a for a in arguments if not repeated_due or a.role != "DEADLINE"]
-                )
-            )
-            status, status_text = ("scheduled", None)
-            if not remote:
+            event_text = "\n".join(sentences[s] for s in sentences if s in sentence_ids)
+            review_dates = []
+            status_review = False
+            if remote:
+                dates, review_dates = _remote_dates(arguments)
+                status_review = bool(CANCELLED.search(event_text) or POSTPONED.search(event_text))
+                status, status_text = "unknown", None
+            else:
+                dates = _stated_dates(arguments)
                 status, status_text = _source_status(
                     notice,
                     group[0].evidence_sentence_ids,
@@ -425,10 +462,12 @@ class Timeline:
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,
                 text=notice.text,
-                event_text="\n".join(sentences[s] for s in sentences if s in sentence_ids),
+                event_text=event_text,
                 spans=linked,
                 arguments=arguments,
-                extraction_review=repeated_due or len(group) > 1,
+                extraction_review=bool(review_dates),
+                review_dates=review_dates,
+                status_review=status_review,
                 audience=[s.text for s in linked if s.label == "AUDIENCE"],
                 channel=[s.text for s in linked if s.label == "CHANNEL"],
                 conditions=[s.text for s in linked if s.label == "CONDITION"],
@@ -476,6 +515,9 @@ class Timeline:
         changes = edit.model_dump(exclude_none=True, exclude={"version"})
         if not changes:
             raise InvalidInput("Change the status or a date")
+        if task.extraction_review and any(name in changes for name in DATE_FIELDS):
+            pending = [name for name in task.review_dates if name not in changes]
+            changes.update(review_dates=pending, extraction_review=bool(pending))
         corrected = set(task.edited) | {name for name in DATE_FIELDS if name in changes}
         if corrected != set(task.edited):
             edited = [name for name in DATE_FIELDS if name in corrected]

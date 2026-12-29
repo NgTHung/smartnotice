@@ -5,7 +5,7 @@ const $ = selector => document.querySelector(selector);
 const modal = $('#modal');
 const labels = {APPLIES: 'Applies', UNCLEAR: 'Check eligibility', NOT_APPLIES: 'Doesn’t apply'};
 const sources = {web: 'Web', email: 'Mail'};
-const schoolStatus = {scheduled: 'On schedule', postponed: 'Postponed', cancelled: 'Cancelled by school'};
+const schoolStatus = {unknown: 'School status unconfirmed', scheduled: 'On schedule', postponed: 'Postponed', cancelled: 'Cancelled by school'};
 const alerts = {earlier: 'Moved earlier', later: 'Rescheduled', postponed: 'Postponed',
   cancelled: 'Cancelled', resumed: 'Back on schedule', removed: 'Date removed', edit_overridden: 'School changed your date'};
 const dateNames = {due: 'Deadline', start: 'Starts', event_date: 'Takes place'};
@@ -39,7 +39,12 @@ function notify(message) {
 }
 
 async function run(action, message) {
-  if (busy) return false;
+  if (busy) {
+    const wait = 'Another request is still running. Wait for it to finish, then try again.';
+    if (modal.open) $('.error').textContent = wait;
+    else notify(wait);
+    return false;
+  }
   busy = true;
   try {
     const next = await action();
@@ -181,12 +186,16 @@ function details(task) {
     el('h2', '', task.action),
     el('div', 'dates', ...(dates.length ? dates : [el('div', 'muted', 'No date yet')])),
     el('p', 'muted', (task.inferred ? 'Inferred year · ' : '') + 'Your status · ' + task.status));
+  if (task.status_review) {
+    pane.append(el('p', 'notice', 'Check the original notice for cancellation or postponement. BamiBERT cannot confirm school status.'));
+  }
   if (task.extraction_review) {
-    pane.append(el('p', 'notice', 'Repeated actions or deadlines found. Check the highlighted text and confirm the dates before using this task.'));
+    const fields = task.review_dates.map(key => dateNames[key]).join(', ') || 'dates';
+    pane.append(el('p', 'notice', 'Conflicting dates. Use Edit task to confirm ' + fields + '.'));
   }
   if (fresh(task).length) pane.append(chips(fresh(task)));
   const path = 'events/' + task.id;
-  if (task.source_status !== 'scheduled') {
+  if (['postponed', 'cancelled'].includes(task.source_status)) {
     const text = task.source_status === 'postponed'
       ? 'The school postponed this event. The old date no longer applies; wait for a new notice.'
       : 'The school cancelled this event.';
@@ -241,7 +250,7 @@ function render() {
   if (viewed && viewed.id !== selected) viewed = null;
   const open = events.filter(t => t.status === 'open');
   const filters = {All:events, 'For me':open.filter(t => t.decision.label === 'APPLIES'),
-    'To review':open.filter(t => t.decision.label === 'UNCLEAR' || t.suggestion),
+    'To review':open.filter(t => t.decision.label === 'UNCLEAR' || t.suggestion || t.status_review || t.extraction_review),
     Changed:events.filter(t => alertsOf(t).length),
     Closed:events.filter(t => t.status !== 'open')};
   $('#mode').textContent = events.some(t => t.synthetic) ? 'Student workspace · Demo' : 'Student workspace';
@@ -307,7 +316,11 @@ function editTask(task) {
   status.value = task.status;
   dialog('Edit task', form(data => {
     const patch = {version:task.version, status:data.get('status')};
-    for (const input of inputs) if (input.value && input.value !== task[input.name]) patch[input.name] = input.value;
+    for (const input of inputs) {
+      if (input.value && (input.value !== task[input.name] || task.review_dates.includes(input.name))) {
+        patch[input.name] = input.value;
+      }
+    }
     run(() => request('events/' + task.id,'PATCH',patch), 'Task saved');
   }, ...inputs.map(input => el('label', '', dateNames[input.name], input)),
     el('label','','Status',status), el('button','primary','Save task')));
