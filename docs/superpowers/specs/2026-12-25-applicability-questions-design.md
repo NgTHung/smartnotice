@@ -86,7 +86,7 @@ Confirmation has these rules:
 - `yes` and `no` decide the task. They take priority over a later model result, for example after a profile change.
 - `unsure` keeps the model's result and hides the prompt. The task stays under "To review" while it is `UNCLEAR`.
 - The student can change a recorded answer at any time. Choosing `unsure` withdraws a `yes` or `no`.
-- A revision keeps the answer when the audience and condition text are unchanged after case and whitespace folding. Otherwise the answer is dropped and the task is assessed again. A date change alone does not trigger a new question.
+- A revision keeps the answer when the audience and condition text are unchanged after case and whitespace folding. Otherwise the answer is dropped and the task is assessed again. A date change alone does not trigger a new question, unless it gives a study year such as `năm thứ hai` another meaning.
 - After a merge, the target task's answer follows the same rule. The folded task's answer is dropped.
 
 Questions appear on the task and under "To review". Nothing opens as a pop-up.

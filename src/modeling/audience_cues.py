@@ -101,6 +101,19 @@ def admission_year_for_study_year(year_of_study: int, reference_date: date | Non
     return academic_start - year_of_study + 1
 
 
+def study_year_period(texts: list[str], reference_date: date | None) -> tuple[str, int] | None:
+    """Return the period in which a study year in `texts` names the same students.
+
+    The period is an academic year, given by its first calendar year. Between July 1
+    and October 15 the academic year is unknown, so the period is that interval of the
+    calendar year. Return None without a study year or a reference date.
+    """
+    if reference_date is None or not any(_STUDY_CUE.search(fold_text(text)) for text in texts):
+        return None
+    start = admission_year_for_study_year(1, reference_date)
+    return ("unresolved", reference_date.year) if start is None else ("academic", start)
+
+
 def _cohort_year(text: str) -> int:
     return int(text) + (2000 if len(text) == 2 else 0)
 

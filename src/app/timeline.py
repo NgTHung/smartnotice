@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
 from hashlib import sha256
 
+from smartnotice.modeling.audience_cues import study_year_period
 from smartnotice.modeling.lexicon import fold_text
 from smartnotice.schemas import Annotation, Argument, Notice, Span
 
@@ -30,7 +31,7 @@ from .contracts import (
     Summary,
     Task,
 )
-from .decisions import Predictor, assess
+from .decisions import Predictor, assess, stated_on
 from .errors import Conflict, InvalidInput, SessionFull, UnknownEvent
 from .extraction import CANCELLED, POSTPONED, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
@@ -83,9 +84,20 @@ def _source_values(task: Evidence) -> tuple:
     )
 
 
-def _requirements(task: Fields) -> tuple[list[str], list[str]]:
-    """Return the audience and condition text that an applicability answer refers to."""
-    return [fold_text(s) for s in task.audience], [fold_text(s) for s in task.conditions]
+def _folded(texts: list[str]) -> list[str]:
+    return [fold_text(text) for text in texts]
+
+
+def _requirements(task: Evidence) -> list[tuple]:
+    """Return what an applicability answer refers to.
+
+    This is the audience and condition text, each with the period that fixes the
+    meaning of a study year such as `năm thứ hai`.
+    """
+    return [
+        (_folded(texts), study_year_period(texts, stated_on(task, label)))
+        for label, texts in (("AUDIENCE", task.audience), ("CONDITION", task.conditions))
+    ]
 
 
 def _earlier_details(old: Evidence, new: Evidence) -> dict:
@@ -93,9 +105,12 @@ def _earlier_details(old: Evidence, new: Evidence) -> dict:
 
     A notice without any detail keeps all of them. Follow-up mail often repeats only
     what changed, so mail without an audience keeps the earlier audience, and the
-    earlier condition unless it gives one. A web page states its full text, so a detail
-    missing there is a change. A merged task counts the details in its own `basis` as
-    stated. Each kept detail comes from the notice that supplies it to `old`.
+    earlier condition unless it gives one. Mail that repeats the audience also keeps
+    the earlier condition. A web page states its full text, so a detail missing there is
+    a change. A merged task is the exception: the condition can come from another
+    source, so a page that repeats the audience keeps it too. A folded task counts the
+    details in its own `basis` as stated. Each kept detail comes from the notice that
+    supplies it to `old`.
     """
     stated = {label for label, name in DETAILS.items() if getattr(new, name)}
     kept: set[str] = set()
@@ -103,6 +118,8 @@ def _earlier_details(old: Evidence, new: Evidence) -> dict:
         kept = set(DETAILS)
     elif new.source == "email" and "AUDIENCE" not in stated:
         kept = {"AUDIENCE", "CONDITION"} - stated
+    elif (new.source == "email" or old.merged) and _folded(new.audience) == _folded(old.audience):
+        kept = {"CONDITION"} - stated
     latest = Basis(
         doc_id=old.doc_id, reference_date=old.reference_date, text=old.text, spans=old.spans
     )
@@ -312,11 +329,12 @@ class Timeline:
         An older reference date than the current version produces an `ignored`
         change. A notice without audience, channel, condition or document spans
         keeps the task's values, with their evidence in `basis`. Mail that gives other
-        details but no audience keeps the earlier audience and condition. A user-corrected
-        date stays until the source changes that date. A cancellation without a date
-        keeps the known dates, so calendars can mark the event cancelled. A new date
-        after a word such as `dời` moves the event's only known date field. The
-        student's answer stays while the audience and condition text is unchanged.
+        details but no audience keeps the earlier audience and condition, and mail that
+        repeats the audience keeps the condition. A user-corrected date stays until the
+        source changes that date. A cancellation without a date keeps the known dates,
+        so calendars can mark the event cancelled. A new date after a word such as `dời`
+        moves the event's only known date field. The student's answer stays while the
+        audience and condition keep their text and the meaning of any study year.
         """
         if old.reference_date and new.reference_date and new.reference_date < old.reference_date:
             stale = new.model_copy(update={"version": old.version})
@@ -491,9 +509,10 @@ class Timeline:
         The target keeps its identity, action name and user status. The folded
         event's history stays under its own ID, listed in the target's `merged`.
         Details that the folded event kept from its own earlier notices count as its
-        values, and their evidence stays in `basis`. An older folded notice leaves the
-        target's source values unchanged. The student's answer to the folded event is
-        dropped. Events that share a stream stay separate, because one page or thread
+        values, and their evidence stays in `basis`. The target keeps its condition when
+        the folded event has the same audience and no condition. An older folded notice
+        leaves the target's source values unchanged. The student's answer to the folded
+        event is dropped. Events that share a stream stay separate, because one page or thread
         can list both.
         """
         source = self._current(event_id, merge.version)
@@ -505,8 +524,12 @@ class Timeline:
         target = self.events[target_id]
         if _streams(source) & _streams(target):
             raise Conflict("Notices in one stream describe separate events")
-        merged = target.merged + [event_id] + source.merged
-        streams = target.merged_streams + [source.stream] + source.merged_streams
+        target = target.model_copy(
+            update={
+                "merged": target.merged + [event_id] + source.merged,
+                "merged_streams": target.merged_streams + [source.stream] + source.merged_streams,
+            }
+        )
         evidence = Evidence(
             **source.model_dump(include=set(Evidence.model_fields))
             | {
@@ -526,7 +549,6 @@ class Timeline:
             update = _Update(target, "merged")
             update.task = target.model_copy(update={"version": target.version + 1})
         update.kind = "merged"
-        update.task = update.task.model_copy(update={"merged": merged, "merged_streams": streams})
         self._commit([update], removed=(event_id,))
         self.aliases |= dict.fromkeys([event_id] + source.merged, target.id)
 

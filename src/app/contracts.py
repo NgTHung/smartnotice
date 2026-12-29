@@ -251,7 +251,7 @@ class Evidence(Fields):
     revise this task. `basis` lists the earlier notices that supply details missing
     from this one, and the evidence for each label is in one notice. `confirmation` is
     the student's own answer to whether the task applies, and stays while the audience
-    and condition text is unchanged.
+    and condition keep their text and the meaning of any study year.
     """
 
     id: str

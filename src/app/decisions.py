@@ -89,10 +89,10 @@ def predictor_from_env() -> Predictor:
     return LightGBMAdapter(model.score, model.threshold)
 
 
-def _audience_date(task: Evidence) -> date | None:
-    """Return the reference date of the notice that states the task's audience."""
+def stated_on(task: Evidence, label: str) -> date | None:
+    """Return the reference date of the notice that states the task's `label` spans."""
     for notice in task.basis:
-        if any(span.label == "AUDIENCE" for span in notice.spans):
+        if any(span.label == label for span in notice.spans):
             return notice.reference_date
     return task.reference_date
 
@@ -113,7 +113,7 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         event_text=task.event_text,
         audience_texts=task.audience,
         condition_texts=task.conditions,
-        reference_date=_audience_date(task),
+        reference_date=stated_on(task, "AUDIENCE"),
         source_type=task.source,
         **profile.model_dump(),
     )

@@ -336,6 +336,102 @@ def test_merge_keeps_the_evidence_of_the_folded_audience(api, last):
     assert evidence(merged, "AUDIENCE") == merged["audience"] == ["K24"]
 
 
+GPA = "Nộp đơn | K24 | Hạn 28/12/2026 | Nếu GPA từ 3.0"
+
+
+def refused_web_task(open_api):
+    """Return a session for a K24 student who answered no to a web task with a condition."""
+    api = open_api(demo_decision)
+    api.send("PUT", "/v1/profile", {"cohort": 2024})
+    (web,) = api.post(GPA)
+    return api, api.answer(web, "applies", "no")
+
+
+def check_refusal(task):
+    assert evidence(task, "AUDIENCE") == task["audience"] == ["K24"]
+    assert evidence(task, "CONDITION") == task["conditions"] == ["Nếu GPA từ 3.0"]
+    assert (task["confirmation"], task["decision"]["label"]) == ("no", "NOT_APPLIES")
+
+
+def merge(api, folded, target):
+    body = {"version": folded["version"], "into": target["id"]}
+    response = api.send("POST", f"/v1/events/{folded['id']}/merge", body)
+    assert response.status_code == 200, response.text
+    return next(e for e in response.json()["events"] if e["id"] == target["id"])
+
+
+@pytest.mark.parametrize("last", ["Hạn 30/12/2026", "K24 | Hạn 30/12/2026"])
+def test_merged_mail_with_the_same_audience_keeps_the_condition(open_api, last):
+    api, web = refused_web_task(open_api)
+    api.mail("Nộp đơn | K24 | Hạn 28/12/2026", "Tue, 1 Dec 2026")
+    events = api.mail(f"Nộp đơn | {last}", "Wed, 2 Dec 2026")
+    merged = merge(api, next(e for e in events if e["source"] == "email"), web)
+    assert merged["due"] == "2026-12-30"
+    check_refusal(merged)
+
+
+def test_merged_page_with_the_same_audience_keeps_the_condition(open_api):
+    api, web = refused_web_task(open_api)
+    events = api.post("Nộp đơn | K24 | Hạn 30/12/2026", "office")
+    check_refusal(merge(api, next(e for e in events if e["stream"] == "office"), web))
+    # The office page never gave the condition, so its next version does not remove it.
+    (task,) = api.post("Nộp đơn | K24 | Hạn 31/12/2026", "office")
+    assert task["due"] == "2026-12-31"
+    check_refusal(task)
+
+
+def test_merged_mail_with_another_audience_drops_the_condition(open_api):
+    api, web = refused_web_task(open_api)
+    events = api.mail("Nộp đơn | K25 | Hạn 30/12/2026", "Wed, 2 Dec 2026")
+    merged = merge(api, next(e for e in events if e["source"] == "email"), web)
+    assert (merged["audience"], merged["conditions"]) == (["K25"], [])
+    assert merged["confirmation"] is None
+
+
+def test_mail_that_repeats_the_audience_keeps_the_condition(open_api):
+    api = open_api(demo_decision)
+    api.send("PUT", "/v1/profile", {"cohort": 2024})
+    (task,) = api.mail(GPA, "Tue, 1 Dec 2026")
+    api.answer(task, "applies", "no")
+    (task,) = api.mail("Nộp đơn | K24 | Hạn 30/12/2026", "Wed, 2 Dec 2026")
+    assert task["due"] == "2026-12-30"
+    check_refusal(task)
+    (task,) = api.mail("Nộp đơn | K25 | Hạn 30/12/2026", "Thu, 3 Dec 2026")
+    assert (task["conditions"], task["confirmation"]) == ([], None)
+
+
+def test_page_revision_can_remove_the_condition(api):
+    api.post(GPA)
+    (task,) = api.post("Nộp đơn | K24 | Hạn 28/12/2026")
+    assert (task["conditions"], task["basis"]) == ([], [])
+
+
+@pytest.mark.parametrize("group", ["{} | Hạn 28/12/2026", "Lớp A | Hạn 28/12/2026 | Nếu là {}"])
+@pytest.mark.parametrize(
+    ("first", "second", "kept"),
+    [
+        ("Mon, 15 Jun 2026", "Mon, 14 Dec 2026", False),
+        ("Mon, 14 Dec 2026", "Mon, 11 Jan 2027", True),
+        ("Mon, 15 Jun 2026", "Mon, 6 Jul 2026", False),
+        ("Mon, 6 Jul 2026", "Tue, 7 Jul 2026", True),
+        ("Mon, 6 Jul 2026", "Tue, 6 Jul 2027", False),
+    ],
+)
+def test_answer_ends_when_a_study_year_means_another_intake(api, group, first, second, kept):
+    text = "Nộp đơn | " + group.format("sinh viên năm thứ hai")
+    (task,) = api.mail(text, first)
+    api.answer(task, "applies", "yes")
+    (task,) = api.mail(text, second)
+    assert task["confirmation"] == ("yes" if kept else None)
+
+
+def test_answer_stays_while_a_kept_study_year_keeps_its_date(api):
+    (task,) = api.mail("Nộp đơn | Sinh viên năm thứ hai", "Mon, 15 Jun 2026")
+    api.answer(task, "applies", "yes")
+    (task,) = api.mail("Nộp đơn | Hạn 28/12/2026 | Moodle", "Mon, 14 Dec 2026")
+    assert task["confirmation"] == "yes"
+
+
 def test_mail_merged_into_a_web_task_keeps_its_audience(open_api):
     api = open_api(fixed(0.01, 0.98, 0.01))
     (web,) = api.post("Nộp đơn | K24 | Hạn 18/12/2026")
