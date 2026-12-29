@@ -38,16 +38,20 @@ class Vault:
 
     @classmethod
     def read(cls, path: Path) -> "Vault":
-        """Load a key file with one `id:base64` line per key.
+        """Load a UTF-8 key file with one `id:base64` line per key.
 
-        Raise ValueError for a missing, unreadable or invalid file, or for a key that
-        does not match its ID, as after a copying mistake. The message never quotes the
-        content of the file.
+        A byte order mark is allowed, because some Windows editors add one. Raise
+        ValueError for a missing, unreadable or invalid file, or for a key that does not
+        match its ID, as after a copying mistake. The message never quotes the content of
+        the file.
         """
         try:
-            lines = Path(path).read_text(encoding="ascii").split()
-        except (OSError, UnicodeDecodeError) as exc:
+            lines = Path(path).read_text(encoding="utf-8-sig").split()
+        except OSError as exc:
             raise ValueError("The data key file cannot be read") from exc
+        except UnicodeDecodeError:
+            # The original error holds the content of the file.
+            raise ValueError("The data key file must be saved as UTF-8 text") from None
         matches = [_LINE.fullmatch(line) for line in lines]
         if not matches or not all(matches):
             raise ValueError("The data key file is empty or invalid")

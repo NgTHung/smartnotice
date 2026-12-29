@@ -371,6 +371,50 @@ def test_the_key_must_match_the_database(settings, tmp_path, path, key_file, clo
     assert rows(path, "workspaces") == []
 
 
+def test_expired_workspaces_are_deleted_even_when_the_key_check_fails(
+    settings, tmp_path, path, accounts, owners, clock
+):
+    clock.now += RETENTION_SECONDS - DAY
+    accounts.login(BINH, PASSWORD)
+    clock.now += DAY  # Only the other workspace has expired.
+    create_key_file(tmp_path / "other.key")
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(tmp_path / "other.key"))
+    with pytest.raises(ValueError, match="lacks a key"):
+        open_from_env(clock=clock)
+    with connect(path) as db:
+        assert db.execute("SELECT account_id FROM workspaces").fetchall() == [(owners[1],)]
+
+
+@pytest.mark.usefixtures("owners")
+def test_a_missing_key_is_named(settings, tmp_path, path, key_file, clock):
+    other = tmp_path / "other.key"
+    create_key_file(other)
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(other))
+    with pytest.raises(ValueError) as caught:
+        open_from_env(clock=clock)
+    used, held = (file.read_text(encoding="ascii")[:8] for file in (key_file, other))
+    assert used in str(caught.value) and held not in str(caught.value)
+
+
+def test_a_key_file_can_start_with_a_byte_order_mark(key_file):
+    sealed = Vault.read(key_file).seal(STATE, "state")
+    key_file.write_bytes(b"\xef\xbb\xbf" + key_file.read_bytes())
+    assert Vault.read(key_file).open(sealed, "state") == STATE
+
+
+def test_a_key_file_in_another_encoding_is_explained(key_file):
+    key_file.write_text(key_file.read_text(encoding="ascii"), encoding="utf-16")
+    with pytest.raises(ValueError, match="UTF-8"):
+        Vault.read(key_file)
+
+
+def test_the_old_accounts_setting_is_reported_as_ignored(settings, tmp_path, caplog):
+    assert open_from_env() is None and not caplog.records
+    settings.setenv("SMARTNOTICE_ACCOUNTS", str(tmp_path / "accounts.sqlite3"))
+    assert open_from_env() is None
+    assert "SMARTNOTICE_ACCOUNTS" in caplog.text and str(tmp_path) not in caplog.text
+
+
 @pytest.mark.parametrize("with_key", [False, True])
 def test_a_database_of_an_older_version_is_refused_by_name(settings, path, key_file, with_key):
     with sqlite3.connect(path) as db:
@@ -389,8 +433,10 @@ def test_a_database_of_a_later_version_is_refused(settings, path, accounts):
     with sqlite3.connect(path) as db:
         db.execute("PRAGMA user_version = 99")
     db.close()
-    with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE"):
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE.* version 99") as caught:
         accounts.list()
+    # A new path would leave the accounts behind.
+    assert "new path" not in str(caught.value)
 
 
 @pytest.mark.parametrize("kind", ["text", "sqlite"])

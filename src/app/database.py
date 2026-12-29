@@ -1,5 +1,6 @@
 """Define the SQLite file that holds accounts and the private data they own."""
 
+import logging
 import os
 import sqlite3
 import time
@@ -7,7 +8,9 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .vault import ID_LENGTH, Vault
+from .vault import ID_LENGTH, Vault, key_id
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path("data/tracker/smartnotice.sqlite3")
 RETENTION_SECONDS = 180 * 24 * 3600
@@ -48,10 +51,14 @@ class WrongDatabase(sqlite3.DatabaseError, ValueError):
     storage failure in a running service.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, version: int | None = None) -> None:
+        """Take the schema version if another SmartNotice release wrote the file."""
         super().__init__(
             "SMARTNOTICE_DATABASE names a file with another format, such as an older"
             " accounts.sqlite3. Choose a new path."
+            if version is None
+            else f"SMARTNOTICE_DATABASE names a file with schema version {version}, but this"
+            f" release supports version {SCHEMA_VERSION}. Run a release that supports the file."
         )
 
 
@@ -93,6 +100,8 @@ def _create(db: sqlite3.Connection) -> None:
         found = _format(db)
         if found == (APPLICATION_ID, SCHEMA_VERSION):
             return
+        if found[0] == APPLICATION_ID:
+            raise WrongDatabase(found[1])
         if any(found) or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
             raise WrongDatabase
         for statement in SCHEMA:
@@ -112,7 +121,12 @@ def purge(db: sqlite3.Connection, now: float) -> None:
 
 
 def path_from_env() -> Path:
-    """Return the path in `SMARTNOTICE_DATABASE`, by default under `data/tracker/`."""
+    """Return the path in `SMARTNOTICE_DATABASE`, by default under `data/tracker/`.
+
+    Log a warning when `SMARTNOTICE_ACCOUNTS` is set, because its file is no longer read.
+    """
+    if os.environ.get("SMARTNOTICE_ACCOUNTS", "").strip():
+        logger.warning("SMARTNOTICE_ACCOUNTS is ignored. Set SMARTNOTICE_DATABASE instead.")
     return Path(os.environ.get("SMARTNOTICE_DATABASE", "").strip() or DEFAULT_PATH)
 
 
@@ -122,7 +136,8 @@ def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vaul
     Accounts need `SMARTNOTICE_DATA_KEY_FILE`. Raise ValueError when that file is
     invalid, when it lacks a key that the database uses, when it is not set although the
     database holds accounts, or when the database has another format. With a valid key
-    file, delete expired workspaces first, because they no longer need their key.
+    file, delete expired workspaces first, because they no longer need their key. They
+    stay deleted when the key check then fails.
     """
     path = path_from_env()
     key_file = os.environ.get("SMARTNOTICE_DATA_KEY_FILE", "").strip()
@@ -139,11 +154,15 @@ def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vaul
     if path.exists():
         with connect(path) as db:
             purge(db, clock())
+        # A separate transaction, so that a failed check does not restore deleted rows.
+        with connect(path) as db:
             query = f"SELECT substr(state, 1, {ID_LENGTH}) FROM workspaces UNION " + (
                 f"SELECT substr(calendar, 1, {ID_LENGTH}) FROM workspaces WHERE calendar NOT NULL"
             )
-            if not all(
-                vault.holds(name.decode("ascii", "replace")) for (name,) in db.execute(query)
-            ):
-                raise ValueError("SMARTNOTICE_DATA_KEY_FILE lacks a key that the database uses")
+            names = sorted(key_id(name) for (name,) in db.execute(query))
+        if missing := [name for name in names if not vault.holds(name)]:
+            raise ValueError(
+                "SMARTNOTICE_DATA_KEY_FILE lacks a key that the database uses."
+                f" Missing key IDs: {', '.join(missing)}"
+            )
     return path, vault
