@@ -75,7 +75,7 @@ One unusable article keeps its last accepted text and does not affect other arti
 
 A site that goes down after the first fetched article is reported in the next cycle. `code` holds `http_` and the status, or one of `network_error`, `layout_changed`, `redirect_refused`, `unsupported_content`, `invalid_response`, `robots_denied` and `internal`. Repeated failures double the delay up to six hours. A 403 listing waits six hours at once. `Retry-After` can extend a delay up to one day.
 
-`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost with the same title and text and `too_long` for text above 16,000 characters.
+`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost with the same title and text or a second link to the same page, and `too_long` for text above 16,000 characters.
 
 The feed does not extract events. Automatic redaction precedes every comparison, but no person reviews these notices. Decide on that review before sending them to a model or publishing them.
 

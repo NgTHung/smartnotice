@@ -1,21 +1,17 @@
 """Configure public university listings and find article links on them."""
 
-import re
-import string
 import unicodedata
 from dataclasses import dataclass
 from datetime import date
-from urllib.parse import quote, urldefrag, urljoin, urlsplit, urlunsplit
+from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, SoupStrainer, Tag
 
 from .articles import FILE_PATH, displayed_date, title_reason
-from .web import CollectionPolicyError, WebCollector, is_robots
+from .web import CollectionPolicyError, WebCollector, is_robots, normalize_url
 
 # Facebook, Google, Instagram, Mailchimp, Microsoft and Zalo add these to shared links.
 _TRACKING = {"fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "msclkid", "zarsrc"}
-_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
-_UNRESERVED = set(string.ascii_letters + string.digits + "-._~")
 
 
 @dataclass(frozen=True)
@@ -94,33 +90,17 @@ def _is_tracking(parameter: str) -> bool:
     return name in _TRACKING or name.startswith("utm_")
 
 
-def _plain_escapes(url: str) -> str:
-    """Give equivalent percent-encodings one spelling, as in RFC 3986 section 6.2.2.
-
-    Encoded separators such as %2F keep their encoding, because they change the meaning.
-    """
-
-    def respell(match: re.Match[str]) -> str:
-        character = chr(int(match[1], 16))
-        return character if character in _UNRESERVED else match[0].upper()
-
-    return quote(_ESCAPE.sub(respell, url), safe=string.punctuation)
-
-
 def page_url(url: str, source: Source) -> str | None:
     """Return the normalized address of a page on the source's site.
 
     Remove the fragment and the tracking parameters that shared links carry, and
-    normalize the default port and the percent-encoding. Keep the rest of the query,
-    which can identify an article. Return None for the listing itself, the robots rules,
-    another origin, embedded credentials, a malformed address or a file.
+    normalize the default port, the percent-encoding and dot segments. Keep the rest of
+    the query, which can identify an article. Return None for the listing itself, the
+    robots rules, another origin, embedded credentials, a malformed address or a file.
     """
     origin = WebCollector.origin(source.listing_url)
     try:
-        target = urlsplit(urldefrag(url.strip())[0])
-        target = target._replace(
-            path=_plain_escapes(target.path), query=_plain_escapes(target.query)
-        )
+        target = urlsplit(normalize_url(urldefrag(url.strip())[0]))
         if WebCollector.origin(target.geturl()) != origin or FILE_PATH.search(target.path):
             return None
         if is_robots(target.geturl()):
@@ -130,6 +110,31 @@ def page_url(url: str, source: Source) -> str | None:
     query = "&".join(item for item in target.query.split("&") if not _is_tracking(item))
     page = urlunsplit((*urlsplit(origin)[:2], target.path or "/", query, ""))
     return page if page != source.listing_url else None
+
+
+def canonical_url(raw: bytes, url: str, source: Source) -> str | None:
+    """Return the page_url of a fetched page, with the trailing slash its site prefers.
+
+    A site can serve one page with and without the slash. Follow the canonical link of
+    the page for this difference only: a wrong link must not join different notices.
+    """
+    page = page_url(url, source)
+    if page is None:
+        return None
+    head = BeautifulSoup(raw, "html.parser", parse_only=SoupStrainer("link"))
+    for link in head.select('link[rel~="canonical" i][href]'):
+        try:
+            named = page_url(urljoin(url, link["href"].strip()), source)
+        except ValueError:
+            continue
+        if named and _without_slash(named) == _without_slash(page):
+            return named
+    return page
+
+
+def _without_slash(page: str) -> str:
+    parts = urlsplit(page)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/")))
 
 
 def _listed_date(anchor: Tag, selector: str | None) -> date | None:

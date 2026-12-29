@@ -19,6 +19,7 @@ from smartnotice.collectors.sources import (
     SOURCES,
     ArticleLink,
     Source,
+    canonical_url,
     discover_links,
     next_listing,
     page_url,
@@ -224,10 +225,10 @@ def _prepare(
 ) -> tuple[Article, str, Notice]:
     """Return the article, its stream and the redacted notice, or raise NoticeRejected.
 
-    url is the address after redirects. It names the stream, so that a page has one
-    stream however it was reached.
+    url is the address after redirects. With the canonical link of the page, it names
+    the stream, so that a page has one stream however it was reached.
     """
-    page = page_url(url, source)
+    page = canonical_url(raw, url, source)
     if page is None:  # A removed article can redirect to the listing.
         raise NoticeRejected("body_selector_mismatch")
     article = parse_article(raw, source, listed_date=listed_date)
@@ -239,6 +240,12 @@ def _prepare(
     except NoticeTooLong as exc:
         raise NoticeRejected("too_long") from exc
     return article, stream, notice
+
+
+def _location(exc: Exception) -> str:
+    """Name the type and code location of a fault. Its message can quote page text."""
+    frame = traceback.extract_tb(exc.__traceback__)[-1]
+    return f"{type(exc).__name__} at {frame.filename}:{frame.lineno}"
 
 
 def _refusal(exc: Exception) -> str:
@@ -333,7 +340,7 @@ class _SourceFeed:
         return (found.stream, found.notice) if age < PAGE_FRESH else None
 
     def _redirected(self, stream: str) -> _Page | None:
-        """Find a listed page whose link redirects to the address of this stream."""
+        """Find the listed page that holds the notice of this stream."""
         pages = self.pages.values()
         return next((p for p in pages if p.notice and p.notice.stream == stream), None)
 
@@ -366,6 +373,8 @@ class _SourceFeed:
                 raise PageUnavailable(math.ceil(self.quiet_until - monotonic())) from exc
             if isinstance(exc, httpx.HTTPError) and not _missing(exc):
                 raise PageUnavailable from exc
+            if _classify(exc) == "invalid_response":  # A damaged response or a fault here.
+                logger.warning("%s: %s in a submitted page", self.name, _location(exc))
             raise PageRejected(_refusal(exc)) from exc
         self._replace_recent(url, stream)
         now = monotonic()
@@ -378,10 +387,10 @@ class _SourceFeed:
                 self.recent.popitem(last=False)
         return stream, notice
 
-    def _replace_recent(self, url: str, stream: str | None = None) -> None:
-        """Drop the submitted copies of a page that was just read, under all addresses."""
+    def _replace_recent(self, url: str, *streams: str) -> None:
+        """Drop the submitted copies of a page that was just checked, under all addresses."""
         with self.lock:
-            streams = {stream, self.recent.get(url, (0, None, None))[1]} - {None}
+            streams = {*streams, self.recent.get(url, (0, None, None))[1]} - {None}
             for address in [a for a, held in self.recent.items() if held[1] in streams]:
                 del self.recent[address]
 
@@ -424,11 +433,7 @@ class _SourceFeed:
     def _failed(self, exc: Exception, listed: bool) -> float:
         code = _classify(exc)
         if code == "internal":
-            # The message can quote page text, so log the type and location only.
-            frame = traceback.extract_tb(exc.__traceback__)[-1]
-            logger.error(
-                "%s: %s at %s:%s", self.name, type(exc).__name__, frame.filename, frame.lineno
-            )
+            logger.error("%s: %s", self.name, _location(exc))
         else:
             logger.warning("%s: %s", self.name, code)
         with self.lock:
@@ -516,6 +521,7 @@ class _SourceFeed:
         outages = 0
         for page in pages:
             tried = page.tried
+            known = [page.notice.stream] if page.notice else []
             self.turn += 1
             page.tried = self.turn
             try:
@@ -524,7 +530,7 @@ class _SourceFeed:
                 page.tried = tried  # Nothing was requested, so the page keeps its place.
                 raise
             except (httpx.HTTPError, ValueError) as exc:
-                self._replace_recent(page.link.url)
+                self._replace_recent(page.link.url, *known)
                 missing = self._missed(page, exc)
                 errors.append(exc)
                 outages += isinstance(exc, httpx.HTTPError) and not missing
@@ -532,8 +538,8 @@ class _SourceFeed:
                     raise
                 continue
             page.misses = 0
-            address = page_url(final, self.source)
-            self._replace_recent(page.link.url, _stream(address) if address else None)
+            address = canonical_url(raw, final, self.source)
+            self._replace_recent(page.link.url, *known, *([_stream(address)] if address else []))
             try:
                 self._publish(page, raw, final)
             except ValueError as exc:
@@ -562,7 +568,12 @@ class _SourceFeed:
         article, stream, notice = _prepare(raw, self.source, final, link.listed_date)
         title, _, _ = prepare_text(article.title, PrivacyRules())
         old, now = page.notice, datetime.now(UTC)
-        if old is None:
+        twin = self._redirected(stream)
+        if twin not in (None, page):
+            if twin.reason is None:
+                raise NoticeRejected("duplicate")
+            old = twin.notice  # That link fails now, so this one continues its notice.
+        elif old is None:
             # Different notices can share a short body, so a repost needs the same title too.
             others = (other.notice for other in self.pages.values() if other.notice)
             repost = (title, notice.text)
@@ -584,6 +595,8 @@ class _SourceFeed:
             checked_at=now,
         )
         with self.lock:
+            if twin:
+                twin.notice = None
             page.notice, page.reason = current, None
 
 

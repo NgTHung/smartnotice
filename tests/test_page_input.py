@@ -154,6 +154,7 @@ def test_a_page_read_by_the_poller_is_not_requested_again(site, feed, client):
         ROOT + "/robots.txt",
         ROOT + "/%72obots.txt?a=1",
         ROOT + "/a/../robots.txt",
+        ROOT + "/a/%2e%2e/robots.txt",
         SOURCES[NAME].listing_url,
     ],
 )
@@ -410,6 +411,102 @@ def test_spellings_of_one_address_name_one_page(site, client):
     ):
         board = submit(client, ROOT + path, headers).json()
     assert len(board["events"]) == len(board["changes"]) == 1
+
+
+@pytest.mark.parametrize("path", ["/x/../bai-viet/a", "/./bai-viet/a", "/x/%2e%2E/bai-viet/a"])
+def test_dot_segments_name_the_page_that_the_site_serves(site, client, path):
+    headers = bearer(client)
+    submit(client, headers=headers)
+    assert len(submit(client, ROOT + path, headers).json()["events"]) == 1
+    assert site.reads() == len(site.calls) - 1 == 1  # The other request read robots.txt.
+
+
+@pytest.mark.parametrize("path", ["/x/../bai-viet/a", "/./bai-viet/a", "/x/%2e%2E/bai-viet/a"])
+def test_dot_segments_do_not_bypass_the_robots_rules(site, client, path):
+    site.pages["/robots.txt"] = httpx.Response(200, text="User-agent: *\nDisallow: /bai-viet/")
+    site.pages["/go"] = httpx.Response(302, headers={"Location": path})
+    for address in (path, "/go"):
+        response = submit(client, ROOT + address)
+        assert (response.status_code, response.json()["code"]) == (422, "page_rejected")
+    assert site.calls == [ROOT + "/robots.txt", ROOT + "/go"]
+
+
+def linked(href, body=BODY):
+    return f'<link rel="canonical" href="{href}">' + article(body)
+
+
+def test_a_canonical_link_joins_the_spellings_with_and_without_a_slash(site, client):
+    site.pages["/bai-viet/a"] = site.pages["/bai-viet/a/"] = linked("/bai-viet/a")
+    headers = bearer(client)
+    submit(client, headers=headers)
+    assert len(submit(client, URL + "/", headers).json()["events"]) == 1
+
+
+@pytest.mark.parametrize(
+    "href", ["/", "/bai-viet", "https://example.org/bai-viet/a", "http://[::1"]
+)
+def test_a_wrong_canonical_link_does_not_join_pages(site, client, href):
+    site.pages["/bai-viet/a"] = linked(href)
+    site.pages["/bai-viet/b"] = linked(href, BODY.replace("30/12", "31/12"))
+    headers = bearer(client)
+    submit(client, headers=headers)
+    board = submit(client, ROOT + "/bai-viet/b", headers).json()
+    assert {task["due"] for task in board["events"]} == {"2026-12-30", "2026-12-31"}
+
+
+def redirected(site, *others):
+    links = "".join(f'<a href="{path}">{TITLE}</a>' for path in ("/content/7", *others))
+    site.pages["/loai-bai-viet/thong-bao-0"] = f'<div id="content">{links}</div>'
+    site.pages["/content/7"] = httpx.Response(301, headers={"Location": "/bai-viet/a"})
+
+
+def test_a_failed_check_of_a_redirecting_link_drops_the_submitted_copy(
+    site, feed, client, monkeypatch
+):
+    redirected(site)
+    feed.poll(NAME)
+    headers = bearer(client)
+    with monkeypatch.context() as patch:  # The copy of the poller is too old to answer.
+        patch.setattr(feed._feeds[NAME], "held", lambda url: None)
+        submit(client, headers=headers)
+    site.pages["/content/7"] = 500
+    site.pages["/bai-viet/a"] = article(BODY.replace("30/12", "31/12"))
+    feed.poll(NAME)
+    (task,) = submit(client, headers=headers).json()["events"]
+    assert task["due"] == "2026-12-31"
+
+
+def test_two_links_to_one_page_never_share_an_id(site, feed, fast):
+    redirected(site, "/bai-viet/a")
+    feed.poll(NAME)
+    (before,) = feed.notices(NAME)
+    site.pages["/bai-viet/a"] = article(BODY.replace("30/12", "31/12"))
+    working, site.pages["/content/7"] = site.pages["/content/7"], 500
+    feed.poll(NAME)
+    # The link that still works takes over, so the listing shows the current text.
+    (after,) = feed.notices(NAME)
+    assert (after.stream, after.revision) == (before.stream, before.revision + 1)
+    assert after.url == URL and "31/12" in after.notice.text
+    site.pages["/content/7"] = working
+    feed.poll(NAME)
+    assert feed.notices(NAME)[0].url == URL and len(feed.notices(NAME)) == 1
+
+
+def test_an_internal_fault_is_logged_without_page_text(client, monkeypatch, caplog):
+    def fail(*_, **__):
+        raise ValueError("Nguyen Van A")
+
+    monkeypatch.setattr(web_feed, "parse_article", fail)
+    assert submit(client).json()["code"] == "page_rejected"
+    (record,) = [r for r in caplog.records if r.name == web_feed.logger.name]
+    assert "ValueError at" in record.getMessage() and "test_page_input.py" in record.getMessage()
+    assert "Nguyen Van A" not in caplog.text and "bai-viet" not in caplog.text
+
+
+def test_a_refused_page_is_not_logged_as_a_fault(site, client, caplog):
+    site.pages["/bai-viet/a"] = article(body=ROSTER)
+    submit(client)
+    assert not [r for r in caplog.records if r.name == web_feed.logger.name]
 
 
 def test_an_encoded_separator_stays_encoded():

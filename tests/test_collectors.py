@@ -31,6 +31,23 @@ def test_robots_denial_prevents_page_request(fake_clock):
     assert requests == ["https://example.invalid/robots.txt"]
 
 
+def test_the_requested_address_is_the_one_that_robots_rules_allow(fake_clock):
+    requests = []
+
+    def handler(request):
+        requests.append(request.url.raw_path.decode())
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /a/\nDisallow: /a")
+        return httpx.Response(200, html="<p>Notice</p>")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        collector = WebCollector(client)
+        collector.fetch("https://example.invalid/a/x/..")
+        with pytest.raises(ValueError, match="disallows"):
+            collector.fetch("https://example.invalid/a/../a")
+    assert requests == ["/robots.txt", "/a/"]
+
+
 def test_redirect_checks_destination_robots(fake_clock):
     requests = []
 
