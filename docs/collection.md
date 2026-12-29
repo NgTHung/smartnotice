@@ -64,6 +64,8 @@ Comparison uses the redacted title and the prepared text. `revision` rises when 
 | `error` | The last cycle failed and no notice is available. |
 | `blocked` | Robots rules exclude the listing or every article. The next check follows a day later. |
 
+While no request may be sent to the site, `paused_until` holds the end of the pause, and the state keeps describing the last cycle. The site can ask for a pause with a 429, `Retry-After` or a failing robots.txt. An unreachable robots.txt pauses requests for one minute. A [submitted page](tracker.md#add-a-school-page) can cause a pause too.
+
 One unusable article keeps its last accepted text and does not affect other articles. The cycle fails in these cases:
 
 - The first listing page or robots.txt fails.
@@ -76,6 +78,8 @@ A site that goes down after the first fetched article is reported in the next cy
 `invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost with the same title and text and `too_long` for text above 16,000 characters.
 
 The feed does not extract events. Automatic redaction precedes every comparison, but no person reviews these notices. Decide on that review before sending them to a model or publishing them.
+
+**A user can already send one page to the model.** When a user [submits the address of a school page](tracker.md#add-a-school-page), the tracker sends its redacted, unreviewed text to the configured extractor. This includes a copy that the feed read earlier.
 
 ## Review the manifest
 

@@ -1,4 +1,4 @@
-import {request, startSession, connectWatcher, savedKey, rememberKey} from './api.js';
+import {request, sessions, startSession, connectWatcher, savedKey, rememberKey} from './api.js';
 import {downloadCalendar, feedLinks} from './calendar.js';
 
 const $ = selector => document.querySelector(selector);
@@ -14,7 +14,6 @@ const titles = {created: 'Added', revised: 'Source updated', edited: 'Edited', r
 const schoolStates = {starting: 'First check in progress', ok: 'Up to date', error: 'Unavailable',
   stale: 'Last check failed, earlier notices shown', blocked: 'The site does not allow automated reading'};
 let board, selected, filter = 'All', timer, busy = false;
-let sessions = 0;  // Counts replaced sessions, so a late answer to an earlier one is ignored.
 // The opened task and the alerts it had, shown until the user leaves it.
 let viewed;
 
@@ -391,8 +390,11 @@ function schoolSection(source, notices) {
   const checked = source.last_success ? ' · ' + new Date(source.last_success).toLocaleString('en-GB') : '';
   const site = Object.assign(el('a', '', new URL(source.listing_url).hostname),
     {href: source.listing_url, target: '_blank', rel: 'noopener noreferrer'});
+  const paused = source.paused_until
+    ? 'No page is read before ' + new Date(source.paused_until).toLocaleString('en-GB') + '. ' : '';
   return el('div', 'block', el('h3', '', source.institution + ' · ', site),
-    el('p', 'muted', schoolStates[source.state] + checked),
+    // During a pause no first check runs.
+    el('p', 'muted', paused + (paused && source.state === 'starting' ? '' : schoolStates[source.state] + checked)),
     notices.length ? el('ul', 'schools', ...notices.map(schoolNotice)) : el('p', 'muted', 'No notice to show yet.'));
 }
 
@@ -410,17 +412,20 @@ function pageForm() {
     progress.textContent = 'Reading the page. This can take half a minute…';
     try {
       const added = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
+      // The board already holds what the user did meanwhile. A newer last change is this page's.
+      const last = added.changes.at(-1);
+      const change = last?.seq > (board.changes.at(-1)?.seq ?? 0) ? last : null;
       while (busy) await new Promise(resolve => setTimeout(resolve, 100));
       if (started !== sessions) return;
       // Another action can have changed the timeline since the server answered.
       await run(async () => {
         const next = await request('timeline');
-        if (shown()) {
+        if (change && shown()) {
           filter = 'All';
-          selected = added.changes.at(-1)?.event_id;
+          selected = change.event_id;
         }
         return next;
-      }, 'School page read', () => !shown());
+      }, change ? 'School page read' : 'Nothing changed on this page', () => !shown());
     } catch (error) {
       if (started !== sessions) return;
       if (shown()) $('.error').textContent = error.message;
@@ -447,7 +452,6 @@ const showSchools = () => run(async () => {
 function reset(demo, key) {
   return run(async () => {
     const next = await startSession(demo, key);
-    sessions += 1;
     if (key) rememberKey(key);
     filter = 'All';
     selected = null;

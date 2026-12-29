@@ -159,9 +159,22 @@ The routes return the redacted title, the original link and dates, but no notice
 
 Open `School notices` and enter the address of a notice to read its tasks into the current timeline. The service accepts pages on the site of an enabled source only, and refuses any other address before sending a request. Paste the text of other pages instead.
 
-The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address. The date on the page is unverified, so a deadline without a year stays unresolved.
+The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address, and equivalent percent-encodings count as one address. The date on the page is unverified, so a deadline without a year stays unresolved.
 
-The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. The service reads four submitted pages at a time and requests at most 60 an hour from one source. When a site asks for a pause, both submissions and background checks wait until it ends.
+The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. When a site asks for a pause or its robots.txt cannot be reached, submissions and background checks both wait until the pause ends. `paused_until` in `GET /v1/sources` shows that time.
+
+These limits apply to pages that need a request:
+
+| Limit | Scope | Response above it |
+|---|---|---|
+| 20 pages an hour | One client address and source | `rate_limited` |
+| 60 pages an hour | One source | `rate_limited` |
+| 4 pages read or waiting | One source | `busy` |
+| 1 page at a time | One workspace | `busy` |
+
+Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
+
+The redacted text of a submitted page goes to the configured extractor, and no person reviews it first.
 
 The default extractor reads only the pipe-delimited format. An ordinary school page therefore returns `invalid_input` until the service runs with a [selected model](#connect-the-selected-models).
 
@@ -194,13 +207,13 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network holds or starts too many sessions, or too many pages of one school were submitted. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network holds or starts too many sessions, or too many pages of one school were submitted, by this network or in total. |
 | 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. The username or the client address made too many attempts. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 502 | `page_unavailable` | Retry later, after the `Retry-After` seconds if given. The school site failed or asked for a pause. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, the school site is slow, or the extractor, page readers, session pool or login check is full. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice or reading a page, the account has too many open sessions, the school site is slow, or the extractor, page readers, session pool or login check is full. |
 | 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models

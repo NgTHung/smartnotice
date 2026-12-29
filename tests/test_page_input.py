@@ -2,6 +2,7 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -9,7 +10,7 @@ from fastapi.testclient import TestClient
 from smartnotice.app import web_feed
 from smartnotice.app.api import create_app
 from smartnotice.app.web_feed import WebFeed
-from smartnotice.collectors.sources import SOURCES
+from smartnotice.collectors.sources import SOURCES, page_url
 
 NAME = "uit-student"
 ROOT = "https://ctsv.uit.edu.vn"
@@ -149,6 +150,7 @@ def test_a_page_read_by_the_poller_is_not_requested_again(site, feed, client):
         "file:///etc/passwd",
         "bai-viet/a",
         ROOT + "/files/a.pdf",
+        ROOT + "/files/a%2Epdf",
         ROOT + "/robots.txt",
         ROOT + "/%72obots.txt?a=1",
         ROOT + "/a/../robots.txt",
@@ -370,7 +372,7 @@ def test_a_listed_link_that_redirects_has_one_stream(site, feed, client):
 
 def test_a_held_copy_needs_no_turn_and_no_reader(feed, client):
     submit(client)
-    turn, readers = feed._feeds[NAME].collector.turn, feed._readers
+    turn, readers = feed._feeds[NAME].collector.turn, feed._feeds[NAME].readers
     entered, release = threading.Event(), threading.Event()
 
     def occupy():
@@ -396,6 +398,130 @@ def test_tracking_parameters_do_not_make_another_page(site, client):
     assert len(board["events"]) == site.reads() == 1
     site.pages["/index?id=7"] = article()
     assert submit(client, ROOT + "/index?utm_medium=a&id=7").status_code == 200
+
+
+def test_spellings_of_one_address_name_one_page(site, client):
+    site.pages["/th%C3%B4ng-b%C3%A1o?q=%C3%A1"] = article()
+    headers = bearer(client)
+    for path in (
+        "/thông-báo?q=á",
+        "/th%C3%B4ng-b%C3%A1o?q=%C3%A1",
+        "/%74h%c3%b4ng-b%c3%a1o?q=%c3%a1",
+    ):
+        board = submit(client, ROOT + path, headers).json()
+    assert len(board["events"]) == len(board["changes"]) == 1
+
+
+def test_an_encoded_separator_stays_encoded():
+    source = SOURCES[NAME]
+    assert page_url(ROOT + "/a%2fb?c=%26%25", source) == ROOT + "/a%2Fb?c=%26%25"
+    assert page_url(ROOT + "/a/b", source) != page_url(ROOT + "/a%2Fb", source)
+
+
+@pytest.mark.parametrize("listed", [False, True])
+def test_a_newer_copy_replaces_every_address_of_a_page(site, feed, client, listed):
+    for path in ("/node/7", "/content/7"):
+        site.pages[path] = httpx.Response(301, headers={"Location": "/bai-viet/a"})
+    if listed:
+        listing = f'<div id="content"><a href="/node/7">{TITLE}</a></div>'
+        site.pages["/loai-bai-viet/thong-bao-0"] = listing
+        feed.poll(NAME)
+    headers = bearer(client)
+    submit(client, ROOT + "/node/7", headers)
+    site.pages["/bai-viet/a"] = article(BODY.replace("30/12", "31/12"))
+    for path in ("/content/7", "/node/7"):
+        (task,) = submit(client, ROOT + path, headers).json()["events"]
+        assert (task["due"], task["version"]) == ("2026-12-31", 2)
+
+
+def test_one_client_cannot_use_up_the_limit_of_a_source(site, feed, monkeypatch):
+    monkeypatch.setattr(web_feed, "CLIENT_READS", 2)
+    monkeypatch.setattr(web_feed._FeedCollector, "_pause", lambda *_: None)
+    app = create_app(schools=feed)
+    mine, other = (TestClient(app, client=(host, 5000)) for host in ("192.0.2.1", "192.0.2.2"))
+    codes = [submit(mine, f"{ROOT}/missing/{n}").status_code for n in range(3)]
+    assert codes == [422, 422, 429]  # A new session does not reset the count.
+    refused = submit(mine)
+    assert refused.json()["code"] == "rate_limited"
+    assert 3500 < int(refused.headers["Retry-After"]) <= 3600
+    assert submit(other).status_code == 200
+    assert submit(mine).status_code == 200  # Held by now, so it needs no request.
+
+
+def test_a_slow_site_does_not_block_another(fast):
+    entered, release = threading.Event(), threading.Event()
+    body = (
+        f'<h1 class="page-title">{TITLE}</h1><article><div class="bs-desc">{BODY}</div></article>'
+    )
+
+    def respond(request):
+        if request.url.host == "dsa.ueh.edu.vn":
+            return httpx.Response(200 if "robots" not in request.url.path else 404, html=body)
+        entered.set()
+        release.wait(10)
+        return httpx.Response(404)
+
+    http = httpx.Client(transport=httpx.MockTransport(respond))
+    feed = WebFeed(http, {name: SOURCES[name] for name in (NAME, "ueh-student")})
+    client = TestClient(create_app(schools=feed))
+    with ThreadPoolExecutor(web_feed.PAGE_READERS) as pool:
+        try:
+            for n in range(web_feed.PAGE_READERS):
+                pool.submit(submit, client, f"{ROOT}/{n}")
+            assert entered.wait(5)
+            until = web_feed.monotonic() + 5
+            while feed._feeds[NAME].readers._value and web_feed.monotonic() < until:
+                threading.Event().wait(0.01)
+            response = submit(client, "https://dsa.ueh.edu.vn/hoc-bong/a")
+        finally:
+            release.set()
+    assert response.status_code == 200, response.text
+
+
+def test_a_workspace_stays_usable_while_a_page_is_read(site, fast):
+    entered, release = threading.Event(), threading.Event()
+
+    def hang(request):
+        entered.set()
+        release.wait(10)
+        return site.respond(request)
+
+    http = httpx.Client(transport=httpx.MockTransport(hang))
+    client = TestClient(create_app(schools=WebFeed(http, {NAME: SOURCES[NAME]})))
+    headers = bearer(client)
+    text = {"kind": "web", "stream": "course", "text": "Đăng ký hội thảo | K24 | Hạn 26/12/2026"}
+    with ThreadPoolExecutor(1) as pool:
+        page = pool.submit(submit, client, URL, headers)
+        try:
+            assert entered.wait(5)
+            added = client.post("/v1/notices", json=text, headers=headers)
+            # A second page could finish first and be replaced by the older one.
+            second = submit(client, ROOT + "/bai-viet/b", headers)
+        finally:
+            release.set()
+        assert added.status_code == 200, added.text
+        assert (second.status_code, second.json()["code"]) == (503, "busy")
+        assert len(page.result().json()["events"]) == 2
+
+
+def test_unreachable_robots_rules_pause_the_site_shortly(site, feed, client):
+    site.pages["/robots.txt"] = httpx.ConnectTimeout("slow")
+    responses = [submit(client, f"{ROOT}/bai-viet/{n}") for n in range(5)]
+    assert {r.json()["code"] for r in responses} == {"page_unavailable"}
+    assert len(site.calls) == 1
+    assert 50 < int(responses[-1].headers["Retry-After"]) <= 60
+    assert 50 < feed.poll(NAME) <= 60
+
+
+def test_the_status_shows_a_pause(site, client):
+    def paused():
+        return client.get("/v1/sources").json()[0]["paused_until"]
+
+    assert paused() is None
+    site.pages["/bai-viet/a"] = httpx.Response(429, headers={"Retry-After": "86400"})
+    submit(client)
+    left = datetime.fromisoformat(paused()) - datetime.now(UTC)
+    assert timedelta(hours=23) < left <= timedelta(hours=24, seconds=1)
 
 
 def test_the_reads_of_one_source_are_limited_per_hour(site, client, monkeypatch):

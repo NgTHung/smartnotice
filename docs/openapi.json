@@ -628,7 +628,7 @@
       },
       "SchoolSource": {
         "additionalProperties": false,
-        "description": "Report how the last check of one followed school listing went.\n\n`stale` keeps earlier notices after a failed check, while `error` has none.\n`blocked` means that robots rules exclude the site. `code` names the failure.\n`skipped` counts listed pages without a usable text by reason.",
+        "description": "Report how the last check of one followed school listing went.\n\n`stale` keeps earlier notices after a failed check, while `error` has none.\n`blocked` means that robots rules exclude the site. `code` names the failure.\n`skipped` counts listed pages without a usable text by reason. No page is read\nbefore `paused_until`, because the site asked for a pause or its robots.txt could not\nbe reached.",
         "properties": {
           "code": {
             "anyOf": [
@@ -669,6 +669,18 @@
             "title": "Notices",
             "type": "integer"
           },
+          "paused_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Until"
+          },
           "skipped": {
             "additionalProperties": {
               "type": "integer"
@@ -696,7 +708,8 @@
           "code",
           "last_success",
           "notices",
-          "skipped"
+          "skipped",
+          "paused_until"
         ],
         "title": "SchoolSource",
         "type": "object"

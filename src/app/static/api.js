@@ -1,5 +1,6 @@
 // The session secret stays in this tab's memory. No profile or source goes into a URL.
 let token;
+export let sessions = 0;  // Counts replaced sessions, so a late answer to an earlier one is ignored.
 const KEY = 'smartnotice.workspace';
 
 // Uvicorn and proxies can answer without JSON, for example at their connection limit.
@@ -34,6 +35,7 @@ export async function startSession(demo, key) {
   const options = key ? {key} : {demo};
   if (token) options.replaces = token;
   token = (await request('sessions', 'POST', options)).token;
+  sessions += 1;  // The timeline below can fail, but the earlier session is already closed.
   return request('timeline');
 }
 

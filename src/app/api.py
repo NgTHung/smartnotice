@@ -101,11 +101,15 @@ ICS = {200: {"description": "iCalendar text", "content": {"text/calendar": {}}}}
 
 @dataclass
 class _Workspace:
-    """Share one timeline, its lock and its import claim between sessions."""
+    """Share one timeline, its lock and its claims between sessions.
+
+    claims holds "import" while a notice is imported and "page" while a school page is
+    read for this workspace.
+    """
 
     tracker: Timeline
     lock: Lock = field(default_factory=Lock)
-    importing: bool = False
+    claims: set[str] = field(default_factory=set)
     key_hash: str | None = None
     feed: str | None = None
     state: str | None = None  # The snapshot JSON last written to the store.
@@ -129,8 +133,8 @@ class _SessionState:
             yield self.workspace
 
     def expired(self) -> bool:
-        """Report idleness. A session whose workspace runs an import is in use."""
-        return not self.workspace.importing and monotonic() - self.touched >= IDLE_SECONDS
+        """Report idleness. A session whose workspace imports or reads a page is in use."""
+        return not self.workspace.claims and monotonic() - self.touched >= IDLE_SECONDS
 
 
 def _hash(key: str) -> str:
@@ -280,29 +284,28 @@ def create_app(
         return _Workspace(tracker, key_hash=key_hash, feed=feed, state=state)
 
     @contextmanager
-    def one_import(session: _SessionState) -> Iterator[None]:
-        # Claim before preparing the notice. Otherwise a later revision can commit
-        # first, or a client retry can take a second extraction slot.
+    def claim(session: _SessionState, name: str, refusal: str) -> Iterator[None]:
+        claims = session.workspace.claims
         with guard:
-            if session.workspace.importing:
-                raise Busy("This workspace is importing a notice. Retry when it finishes.")
-            session.workspace.importing = True
+            if name in claims:
+                raise Busy(refusal + " Retry when it finishes.")
+            claims.add(name)
         try:
             yield
         finally:
             with guard:
-                session.workspace.importing = False
+                claims.discard(name)
                 session.touched = monotonic()
 
-    def prepare(data: Submission) -> tuple[str, Notice]:
-        if data.kind == "url":
-            if schools is None:
-                raise InvalidInput("This server follows no school site")
-            return schools.read_page(data.url)
-        try:
-            return data.stream, prepare_input(data)
-        except (ValueError, LookupError) as exc:
-            raise InvalidInput from exc
+    def one_import(session: _SessionState):
+        # Claim before preparing the notice. Otherwise a later revision can commit
+        # first, or a client retry can take a second extraction slot.
+        return claim(session, "import", "This workspace is importing a notice.")
+
+    def one_page(session: _SessionState):
+        # Hold this claim until the page is committed. Otherwise an older copy of a page
+        # can replace a newer one. Other notices need only the import claim meanwhile.
+        return claim(session, "page", "This workspace is reading a school page.")
 
     def run_limited(notice: Notice) -> Annotation:
         if not slots.acquire(blocking=False):
@@ -311,6 +314,18 @@ def create_app(
             return run_extractor(extract, notice)
         finally:
             slots.release()
+
+    def import_notice(
+        session: _SessionState, stream: str, notice: Notice, *, current: bool = False
+    ) -> Board:
+        """Extract and commit a prepared notice. Callers hold the import claim."""
+        with session.use() as space:
+            if not space.tracker.accepts(stream, notice, current=current):
+                return publish(space)  # A retry also repeats a failed save.
+        annotation = run_limited(notice)
+        with session.use() as space:
+            space.tracker.commit(stream, notice, annotation)
+            return publish(space)
 
     async def cleanup():
         while True:
@@ -551,15 +566,19 @@ def create_app(
     @app.post("/v1/notices", tags=["ingestion"])
     def ingest(data: Submission, session: Current) -> Board:
         """Process web text, a school page or a consent-referenced MIME snapshot idempotently."""
+        if data.kind == "url":
+            if schools is None:
+                raise InvalidInput("This server follows no school site")
+            with one_page(session):
+                stream, notice = schools.read_page(data.url, session.client)
+                with one_import(session):
+                    return import_notice(session, stream, notice, current=True)
         with one_import(session):
-            stream, notice = prepare(data)
-            with session.use() as space:
-                if not space.tracker.accepts(stream, notice, current=data.kind == "url"):
-                    return publish(space)  # A retry also repeats a failed save.
-            annotation = run_limited(notice)
-            with session.use() as space:
-                space.tracker.commit(stream, notice, annotation)
-                return publish(space)
+            try:
+                notice = prepare_input(data)
+            except (ValueError, LookupError) as exc:
+                raise InvalidInput from exc
+            return import_notice(session, data.stream, notice)
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
     def poll(source: Source, session: Current) -> Board:

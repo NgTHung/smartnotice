@@ -66,6 +66,7 @@ def test_sources_and_notices_are_readable_without_a_session(fast):
             "code": None,
             "notices": 1,
             "skipped": {},
+            "paused_until": None,
         }
         assert (ueh["id"], ueh["state"], ueh["code"]) == (OTHER, "error", "network_error")
         assert (ueh["last_success"], ueh["notices"]) == (None, 0)

@@ -320,7 +320,9 @@ class SchoolSource(Record):
 
     `stale` keeps earlier notices after a failed check, while `error` has none.
     `blocked` means that robots rules exclude the site. `code` names the failure.
-    `skipped` counts listed pages without a usable text by reason.
+    `skipped` counts listed pages without a usable text by reason. No page is read
+    before `paused_until`, because the site asked for a pause or its robots.txt could not
+    be reached.
     """
 
     id: str
@@ -331,6 +333,7 @@ class SchoolSource(Record):
     last_success: datetime | None
     notices: int
     skipped: dict[str, int]
+    paused_until: datetime | None
 
 
 class SchoolNotice(Record):
