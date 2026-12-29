@@ -2,7 +2,8 @@
 
 import os
 import sqlite3
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from .vault import ID_LENGTH, Vault
 
 DEFAULT_PATH = Path("data/tracker/smartnotice.sqlite3")
 RETENTION_SECONDS = 180 * 24 * 3600
+APPLICATION_ID = 0x536D4E6F  # Stored in the file, so other programs' databases are refused.
 SCHEMA_VERSION = 1  # Stored as user_version. Raise it with every change to SCHEMA.
 # Private tables reference the random account ID, so deleting an account deletes their
 # rows, and a later account with the same username does not inherit them.
@@ -39,39 +41,63 @@ SCHEMA = (
 )
 
 
+class WrongDatabase(sqlite3.DatabaseError, ValueError):
+    """Report a configured file that this version did not create.
+
+    As a ValueError it stops startup and the CLI. As a DatabaseError it counts as a
+    storage failure in a running service.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "SMARTNOTICE_DATABASE names a file with another format, such as an older"
+            " accounts.sqlite3. Choose a new path."
+        )
+
+
 @contextmanager
 def connect(path: Path) -> Iterator[sqlite3.Connection]:
     """Open one transaction, creating a private file and its tables when needed.
 
-    Raise ValueError for a file that another version or program created.
+    Raise WrongDatabase for a file that another version or program created.
     """
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch(mode=0o600)
     with closing(sqlite3.connect(path)) as db:
-        db.execute("PRAGMA foreign_keys = ON")
-        db.execute("PRAGMA secure_delete = ON")  # Overwrite deleted rows in the file.
-        if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-            _create(db)
+        try:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("PRAGMA secure_delete = ON")  # Overwrite deleted rows in the file.
+            if _format(db) != (APPLICATION_ID, SCHEMA_VERSION):
+                _create(db)
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", None) == sqlite3.SQLITE_NOTADB:
+                raise WrongDatabase from exc
+            raise
         with db:
             yield db
 
 
+def _format(db: sqlite3.Connection) -> tuple[int, int]:
+    """Return the application ID and schema version, which are zero in a new file."""
+    return tuple(
+        db.execute(f"PRAGMA {name}").fetchone()[0] for name in ("application_id", "user_version")
+    )
+
+
 def _create(db: sqlite3.Connection) -> None:
-    """Add the tables to an empty file, or raise ValueError for any other file."""
+    """Add the tables to an empty file, or raise WrongDatabase for any other file."""
     with db:
         # The service and the CLI can open a new file at the same time.
         db.execute("BEGIN IMMEDIATE")
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == SCHEMA_VERSION:
+        found = _format(db)
+        if found == (APPLICATION_ID, SCHEMA_VERSION):
             return
-        if version or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
-            raise ValueError(
-                "SMARTNOTICE_DATABASE names a file with another format, such as an older"
-                " accounts.sqlite3. Choose a new path."
-            )
+        if any(found) or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            raise WrongDatabase
         for statement in SCHEMA:
             db.execute(statement)
+        db.execute(f"PRAGMA application_id = {APPLICATION_ID}")
         db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 
@@ -90,12 +116,13 @@ def path_from_env() -> Path:
     return Path(os.environ.get("SMARTNOTICE_DATABASE", "").strip() or DEFAULT_PATH)
 
 
-def open_from_env() -> tuple[Path, Vault] | None:
+def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vault] | None:
     """Return the database path and its vault, or None when accounts are not enabled.
 
     Accounts need `SMARTNOTICE_DATA_KEY_FILE`. Raise ValueError when that file is
     invalid, when it lacks a key that the database uses, when it is not set although the
-    database holds accounts, or when the database has another format.
+    database holds accounts, or when the database has another format. With a valid key
+    file, delete expired workspaces first, because they no longer need their key.
     """
     path = path_from_env()
     key_file = os.environ.get("SMARTNOTICE_DATA_KEY_FILE", "").strip()
@@ -111,6 +138,7 @@ def open_from_env() -> tuple[Path, Vault] | None:
         raise ValueError(f"SMARTNOTICE_DATA_KEY_FILE: {exc}") from exc
     if path.exists():
         with connect(path) as db:
+            purge(db, clock())
             query = f"SELECT substr(state, 1, {ID_LENGTH}) FROM workspaces UNION " + (
                 f"SELECT substr(calendar, 1, {ID_LENGTH}) FROM workspaces WHERE calendar NOT NULL"
             )

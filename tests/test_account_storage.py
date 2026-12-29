@@ -9,6 +9,7 @@ import sys
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import accounts as module
+from smartnotice.app import vault as vault_module
 from smartnotice.app.accounts import Accounts
 from smartnotice.app.api import create_app
 from smartnotice.app.database import RETENTION_SECONDS, connect, open_from_env
@@ -303,6 +304,27 @@ def test_an_existing_key_file_is_never_replaced(key_file):
     assert key_file.read_bytes() == before
 
 
+def test_a_failed_write_leaves_no_key_file(monkeypatch, tmp_path):
+    path = tmp_path / "data.key"
+
+    def full_disk(*args, **options):
+        file = os.fdopen(*args, **options)
+
+        def write(text):
+            raise OSError(28, "No space left on device")
+
+        file.write = write
+        return file
+
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_module, "os", type("Os", (), vars(os) | {"fdopen": full_disk}))
+        with pytest.raises(OSError, match="No space"):
+            create_key_file(path)
+    assert not path.exists()
+    create_key_file(path)
+    Vault.read(path)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not use POSIX modes")
 def test_only_the_owner_can_read_the_key_and_the_database(path, key_file, owners):
     assert {file.stat().st_mode & 0o777 for file in (path, key_file)} == {0o600}
@@ -336,13 +358,17 @@ def test_an_unusable_key_file_is_an_error(settings, tmp_path, present):
 
 
 @pytest.mark.usefixtures("owners")
-def test_the_key_must_match_the_database(settings, tmp_path, path, key_file):
+def test_the_key_must_match_the_database(settings, tmp_path, path, key_file, clock):
     settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key_file))
-    assert open_from_env()[0] == path
+    assert open_from_env(clock=clock)[0] == path
     create_key_file(tmp_path / "other.key")
     settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(tmp_path / "other.key"))
     with pytest.raises(ValueError, match="lacks a key"):
-        open_from_env()
+        open_from_env(clock=clock)
+    # Expired workspaces no longer need their key.
+    clock.now += RETENTION_SECONDS
+    assert open_from_env(clock=clock)[0] == path
+    assert rows(path, "workspaces") == []
 
 
 @pytest.mark.parametrize("with_key", [False, True])
@@ -365,6 +391,36 @@ def test_a_database_of_a_later_version_is_refused(settings, path, accounts):
     db.close()
     with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE"):
         accounts.list()
+
+
+@pytest.mark.parametrize("kind", ["text", "sqlite"])
+def test_a_file_of_another_program_is_refused_by_name(settings, path, key_file, kind):
+    if kind == "text":
+        path.write_text("An invented note, not a database.\n" * 50)
+    else:
+        with sqlite3.connect(path) as db:
+            db.execute("CREATE TABLE notes (text TEXT)")
+            db.execute("PRAGMA user_version = 1")
+        db.close()
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE"):
+        Accounts.without_key().list()
+    settings.setenv("SMARTNOTICE_DATA_KEY_FILE", str(key_file))
+    with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE"):
+        open_from_env()
+    assert path.read_bytes() == before
+
+
+def test_a_database_replaced_while_the_service_runs_is_a_storage_failure(path, accounts):
+    accounts.add(ANN, PASSWORD)
+    with TestClient(create_app(accounts=accounts), raise_server_exceptions=False) as client:
+        with sqlite3.connect(path) as db:
+            db.execute("PRAGMA user_version = 99")
+        db.close()
+        # Opening a session runs the periodic cleanup, which must survive the failure.
+        assert client.post("/v1/sessions", json={}).status_code == 201
+        login = client.post("/v1/auth/login", json={"username": ANN, "password": PASSWORD})
+    assert (login.status_code, login.json()["code"]) == (503, "storage_unavailable")
 
 
 def test_importing_the_factory_ignores_stored_accounts(tmp_path, path, owners):

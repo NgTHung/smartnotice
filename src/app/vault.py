@@ -94,11 +94,15 @@ def create_key_file(path: Path) -> None:
     """Write a new random key that only the current user can read on POSIX systems.
 
     Raise FileExistsError instead of replacing a file, because a lost key makes the
-    data unreadable.
+    data unreadable. A failed write leaves no file.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     key = secrets.token_bytes(KEY_BYTES)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as file:
-        file.write(f"{_name(key)}:{base64.b64encode(key).decode()}\n")
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as file:
+            file.write(f"{_name(key)}:{base64.b64encode(key).decode()}\n")
+    except BaseException:
+        path.unlink(missing_ok=True)  # O_EXCL ensures that this call created the file.
+        raise
