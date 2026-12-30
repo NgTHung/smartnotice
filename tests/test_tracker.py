@@ -97,7 +97,7 @@ def test_lightgbm_abstention_can_survive_an_answer():
             json={"version": 1, "field": "cohort", "value": 2024},
         ).json()["events"][0]
         assert after["decision"]["label"] == "UNCLEAR"
-        assert after["question"] is None
+        assert after["question"]["field"] == "applies"
     with pytest.raises(ValueError):
         LightGBMAdapter(lambda row: [0.1, 0.2, 0.3])({})
 
@@ -117,7 +117,11 @@ def test_follow_up_rescores_session_and_preserves_uncertainty(client):
         "APPLIES",
         "UNCLEAR",
     ]
-    assert all(e["question"] is None for e in result["events"])
+    assert [e["question"] and e["question"]["field"] for e in result["events"]] == [
+        None,
+        None,
+        "applies",
+    ]
     assert client.post(url, json=answer).status_code == 409
     assert client.put("/v1/profile", json={}).json()["events"][1]["question"]
 
@@ -307,7 +311,7 @@ def remote_import(client, monkeypatch):
 
     monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
 
-    def submit(text, rows, role="DEADLINE"):
+    def submit(text, rows, role="DEADLINE", stream="course"):
         def span(value, label, offset=0):
             i = text.index(value, offset)
             return dict(start=i, end=i + len(value), label=label, text=value)
@@ -325,7 +329,7 @@ def remote_import(client, monkeypatch):
             events.append(dict(action=anchor, arguments=args))
         monkeypatch.setattr(bamibert, "_request", lambda *_: {"events": events})
         result = client.post(
-            "/v1/notices", json=dict(kind="web", stream="course", text=text, use_bamibert=True)
+            "/v1/notices", json=dict(kind="web", stream=stream, text=text, use_bamibert=True)
         )
         assert result.status_code == 200, result.text
         return result.json()
@@ -446,3 +450,82 @@ def test_identical_deadlines_in_one_remote_action(client, remote_import):
     task = remote_import(text, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")] * 2)])["events"][0]
     assert task["due"] == "2026-12-25" and not task["extraction_review"]
     assert "STATUS:TENTATIVE" in client.get("/v1/events/" + task["id"] + "/calendar").text
+
+
+def test_review_superseded_notice_cannot_roll_back(client, remote_import):
+    first = "Nộp hồ sơ | K24 | Hạn 20/12/2026"
+    _post(client, first)
+    latest = _post(client, first.replace("20/", "27/"))
+    assert remote_import(first, [("Nộp hồ sơ", [("20/12/2026", "2026-12-20")])]) == latest
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_review_remote_missing_date(remote_import, cancelled):
+    remote_import("Nộp hồ sơ trước 20/12/2026.", [("Nộp hồ sơ", [("20/12/2026", "2026-12-20")])])
+    text = "Nộp hồ sơ đã bị hủy." if cancelled else "Nộp hồ sơ theo hướng dẫn."
+    board = remote_import(text, [("Nộp hồ sơ", [])])
+    if cancelled:
+        assert board["events"][0]["due"] == "2026-12-20"
+        assert board["events"][0]["status_review"]
+    else:
+        assert "removed" in board["changes"][-1]["alerts"]
+
+
+@pytest.mark.parametrize("field,alert", [("Hủy", "cancelled"), ("Hạn 25/12/2026", "date_added")])
+def test_review_extractor_switch_reports_changes(client, remote_import, field, alert):
+    text = "Đăng ký hội thảo | " + field
+    remote_import(text, [("Đăng ký hội thảo", [])])
+    board = _post(client, text)
+    assert alert in board["changes"][-1]["alerts"]
+    assert alert in board["events"][0]["attention"]
+
+
+def test_review_postponed_new_date_needs_check(client, remote_import):
+    _post(client, "Đăng ký hội thảo | Tạm hoãn")
+    board = remote_import(
+        "Đăng ký hội thảo ngày 27/12/2026.",
+        [("Đăng ký hội thảo", [("27/12/2026", "2026-12-27")])],
+        "EVENT_TIME",
+    )
+    task = board["events"][0]
+    assert task["source_status"] == "postponed" and task["status_review"]
+    assert "resumed" not in board["changes"][-1]["alerts"]
+
+
+def test_review_ack_status_explicitly(client, remote_import):
+    task = remote_import("Nộp hồ sơ, quá hạn sẽ bị hủy.", [("Nộp hồ sơ", [])])["events"][0]
+    path = "/v1/events/" + task["id"] + "/seen"
+    assert client.post(path, json={"version": 1}).json()["events"][0]["status_review"]
+    result = client.post(path, json={"version": 1, "confirm_status_review": True})
+    assert result.status_code == 200 and not result.json()["events"][0]["status_review"]
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_review_merge_remote_source(client, remote_import, cancelled):
+    target = _post(client, "Nộp hồ sơ | Hạn 25/12/2026", stream="other")["events"][0]
+    text = "Nộp hồ sơ | " + ("Hủy" if cancelled else "Hạn 20/12/2026")
+    source = next(e for e in _post(client, text)["events"] if e["stream"] == "course")
+    if cancelled:
+        board = remote_import(text, [("Nộp hồ sơ", [])])
+    else:
+        assert (
+            client.patch(
+                "/v1/events/" + source["id"], json=dict(version=1, due="2026-12-18")
+            ).status_code
+            == 200
+        )
+        board = remote_import(
+            "Nộp hồ sơ trước 20/12/2026 hoặc 25/12/2026.",
+            [("Nộp hồ sơ", [("20/12/2026", "2026-12-20"), ("25/12/2026", "2026-12-25")])],
+        )
+    current = next(e for e in board["events"] if e["id"] == source["id"])
+    result = client.post(
+        "/v1/events/" + source["id"] + "/merge",
+        json=dict(into=target["id"], version=current["version"]),
+    )
+    assert result.status_code == 200, result.text
+    task = result.json()["events"][0]
+    if cancelled:
+        assert task["source_status"] == "cancelled" and "cancelled" in task["attention"]
+    else:
+        assert task["due"] == "2026-12-18" and "due" in task["edited"]

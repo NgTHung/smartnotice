@@ -5,6 +5,8 @@ from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
 from hashlib import sha256
 
+from smartnotice.modeling.audience_cues import study_year_period
+from smartnotice.modeling.lexicon import fold_text
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .contracts import (
@@ -20,6 +22,7 @@ from .contracts import (
     Fields,
     Merge,
     NoticeInput,
+    Seen,
     Snapshot,
     Source,
     SourceDate,
@@ -29,14 +32,20 @@ from .contracts import (
     Summary,
     Task,
 )
-from .decisions import Predictor, assess
+from .decisions import Predictor, assess, stated_on
 from .errors import Conflict, InvalidInput, SessionFull, UnknownEvent
 from .extraction import CANCELLED, POSTPONED, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
+from .questions import normalize_profile
 
 DATE_ROLES: dict[str, DateField] = {"DEADLINE": "due", "START": "start", "EVENT_TIME": "event_date"}
 DATE_FIELDS: tuple[DateField, ...] = ("due", "start", "event_date")
-CONTEXT_LABELS = {"AUDIENCE", "CHANNEL", "CONDITION", "DOCUMENT"}
+DETAILS = {
+    "AUDIENCE": "audience",
+    "CHANNEL": "channel",
+    "CONDITION": "conditions",
+    "DOCUMENT": "documents",
+}
 ALERT_ORDER: tuple[Alert, ...] = (
     "cancelled",
     "postponed",
@@ -44,6 +53,7 @@ ALERT_ORDER: tuple[Alert, ...] = (
     "edit_overridden",
     "later",
     "removed",
+    "date_added",
     "resumed",
 )
 MATCH_RATIO = 0.75
@@ -64,6 +74,15 @@ def _key(stream: str, notice: Notice, remote: bool) -> tuple:
     return (stream, notice.source_type, notice.raw_sha256, notice.reference_date)
 
 
+def _current_notice(task: Task, stream: str, notice: Notice) -> bool:
+    return (
+        (task.notice_stream or task.stream) == stream
+        and task.source == notice.source_type
+        and task.doc_id == notice.doc_id
+        and task.reference_date == notice.reference_date
+    )
+
+
 def _summary(task: Task) -> Summary:
     return Summary.model_validate(task, from_attributes=True)
 
@@ -77,6 +96,71 @@ def _source_values(task: Evidence) -> tuple:
         [(span.label, span.text) for span in task.spans],
         [(arg.role, arg.normalized_date, arg.inferred) for arg in task.arguments],
     )
+
+
+def _folded(texts: list[str]) -> list[str]:
+    return [fold_text(text) for text in texts]
+
+
+def _requirements(task: Evidence) -> list[tuple]:
+    """Return what an applicability answer refers to.
+
+    This is the audience and condition text, each with the period that fixes the
+    meaning of a study year such as `năm thứ hai`.
+    """
+    return [
+        (_folded(texts), study_year_period(texts, stated_on(task, label)))
+        for label, texts in (("AUDIENCE", task.audience), ("CONDITION", task.conditions))
+    ]
+
+
+def _earlier_details(old: Evidence, new: Evidence) -> dict:
+    """Return the details that `new` leaves out and the notices in `basis` that state them.
+
+    A notice without any detail keeps all of them. Follow-up mail often repeats only
+    what changed, so mail without an audience keeps the earlier audience, and the
+    earlier condition unless it gives one. Mail that repeats the audience also keeps
+    the earlier condition. A web page states its full text, so a detail missing there is
+    a change. A merged task is the exception: a page that repeats the audience keeps a
+    condition that another stream gave, or whose stream is unknown. A folded task counts
+    the details in its own `basis` as stated. Each kept detail comes from the notice
+    that supplies it to `old`.
+    """
+    latest = Basis(
+        stream=old.notice_stream,
+        doc_id=old.doc_id,
+        reference_date=old.reference_date,
+        text=old.text,
+        spans=old.spans,
+    )
+    earlier = [latest, *old.basis]
+    stated = {label for label, name in DETAILS.items() if getattr(new, name)}
+    kept: set[str] = set()
+    if not stated:
+        kept = set(DETAILS)
+    elif new.source == "email" and "AUDIENCE" not in stated:
+        kept = {"AUDIENCE", "CONDITION"} - stated
+    elif _folded(new.audience) == _folded(old.audience):
+        givers = {n.stream for n in earlier if any(s.label == "CONDITION" for s in n.spans)}
+        if new.source == "email" or (old.merged and new.notice_stream not in givers):
+            kept = {"CONDITION"} - stated
+    basis = list(new.basis)
+    for notice in earlier:
+        if spans := [span for span in notice.spans if span.label in kept]:
+            basis.append(notice.model_copy(update={"spans": spans}))
+    return {DETAILS[label]: getattr(old, DETAILS[label]) for label in kept} | {"basis": basis}
+
+
+def _with_streams(task: Task) -> Task:
+    """Name the stream of each notice in a task that an older version saved.
+
+    Notices of a task that was never merged come from its own stream. A merged task
+    does not show which stream gave each notice, so those stay unknown.
+    """
+    if task.merged or task.notice_stream:
+        return task
+    basis = [notice.model_copy(update={"stream": task.stream}) for notice in task.basis]
+    return task.model_copy(update={"notice_stream": task.stream, "basis": basis})
 
 
 def _anchor(task: Fields) -> date | None:
@@ -167,7 +251,7 @@ def _alerts(before: Fields, after: Fields) -> list[Alert]:
     elif moves:
         alerts.append("later")
     dropped = any(getattr(before, n) and not getattr(after, n) for n in DATE_FIELDS)
-    if dropped and after.source_status == "scheduled":
+    if dropped and after.source_status in {"scheduled", "unknown"}:
         alerts.append("removed")
     if after.source_status != before.source_status and not (
         before.source_status == "unknown" and after.source_status == "scheduled"
@@ -240,7 +324,7 @@ class Timeline:
         return cls(
             predict,
             profile=snapshot.profile,
-            events={task.id: task for task in snapshot.events},
+            events={task.id: _with_streams(task) for task in snapshot.events},
             changes=list(snapshot.changes),
             seen={tuple(key) for key in snapshot.seen},
             pending=list(snapshot.pending),
@@ -296,10 +380,15 @@ class Timeline:
 
         An older reference date than the current version produces an `ignored`
         change. A notice without audience, channel, condition or document spans
-        keeps those values from the previous notice in `basis`. A user-corrected
-        date stays until the source changes that date. A cancellation without a date
-        keeps the known dates, so calendars can mark the event cancelled. A new date
-        after a word such as `dời` moves the event's only known date field.
+        keeps the task's values, with their evidence in `basis`. Mail that gives other
+        details but no audience keeps the earlier audience and condition, and mail that
+        repeats the audience keeps the condition. In a merged task, a page that repeats
+        the audience removes only a condition from its own stream. A user-corrected date
+        stays until the source changes that date. A cancellation without a date keeps
+        the known dates, so calendars can mark the event cancelled. A new date after a
+        word such as `dời` moves the event's only known date field. The student's answer
+        stays while the audience and condition keep their text and the meaning of any
+        study year.
         """
         if old.reference_date and new.reference_date and new.reference_date < old.reference_date:
             stale = new.model_copy(update={"version": old.version})
@@ -318,10 +407,14 @@ class Timeline:
             and not new.edited
         )
         remote = new.extractor == "bamibert-space"
-        if remote:
+        if remote and new.source_status == "unknown":
+            dated_after_pause = old.source_status in {"cancelled", "postponed"} and any(
+                item.date for item in new.source_dates.values()
+            )
             new = new.model_copy(
                 update={
                     "source_status": old.source_status,
+                    "status_review": new.status_review or dated_after_pause,
                     "status_text": old.status_text,
                 }
             )
@@ -351,28 +444,21 @@ class Timeline:
                     "edited": [name] if "event_date" in new.edited else [],
                 }
             )
-        if not any(span.label in CONTEXT_LABELS for span in new.spans):
-            basis = old.basis
-            context = [span for span in old.spans if span.label in CONTEXT_LABELS]
-            if basis is None and context:
-                basis = Basis(doc_id=old.doc_id, text=old.text, spans=context)
-            if basis:
-                values |= {
-                    "basis": basis,
-                    "audience": old.audience,
-                    "channel": old.channel,
-                    "conditions": old.conditions,
-                    "documents": old.documents,
-                }
+        values |= _earlier_details(old, new)
         before, after = old.source_dates, dict(new.source_dates)
         for name in new.review_dates:
+            if name in new.edited:
+                continue
             if name in before:
                 after[name] = before[name]
             values[name] = getattr(old, name)
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.
         edited = set(new.edited)
-        if new.source_status == "cancelled" and not any(s.date for s in after.values()):
+        preserve_dates = new.source_status == "cancelled" or (
+            remote and new.status_review and CANCELLED.search(new.event_text)
+        )
+        if preserve_dates and not any(s.date for s in after.values()):
             after = before
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
         for name in set(old.edited) - edited:
@@ -386,16 +472,24 @@ class Timeline:
         values["edited"] = [name for name in DATE_FIELDS if name in edited]
         values["inferred"] = any(s.inferred for n, s in after.items() if n not in edited)
         candidate = new.model_copy(update=values)
-        if switching:
-            replacement = candidate.model_copy(update={"attention": old.attention})
-            return _Update(assess(replacement, self.profile, self.predict), "reextracted")
-        unchanged = _source_values(candidate) == _source_values(old)
-        if unchanged and candidate.basis == old.basis and not new.edited:
+        if _requirements(candidate) == _requirements(old):
+            candidate = candidate.model_copy(update={"confirmation": old.confirmation})
+        if switching and any(
+            not getattr(old, name) and getattr(candidate, name) for name in DATE_FIELDS
+        ):
+            alerts.append("date_added")
+        unchanged = (
+            _source_values(candidate) == _source_values(old)
+            and candidate.source_status == old.source_status
+            and candidate.status_review == old.status_review
+        )
+        if not switching and unchanged and candidate.basis == old.basis and not new.edited:
             return None
         alerts = _attention([], _alerts(old, candidate) + alerts)
         current = [a for a in old.attention if a != "removed" or _anchor(candidate) is None]
         candidate = candidate.model_copy(update={"attention": _attention(current, alerts)})
-        return _Update(assess(candidate, self.profile, self.predict), "revised", alerts)
+        kind = "reextracted" if switching else "revised"
+        return _Update(assess(candidate, self.profile, self.predict), kind, alerts)
 
     def accepts(self, stream: str, notice: Notice, *, remote: bool = False) -> bool:
         """Return False for a replay. Raise if this session cannot take the notice."""
@@ -403,7 +497,9 @@ class Timeline:
             raise Conflict("Reserved demo stream")
         if _key(stream, notice, remote) in self.seen:
             return False
-        if len(self.seen) >= 300 and _key(stream, notice, not remote) not in self.seen:
+        if _key(stream, notice, not remote) in self.seen:
+            return any(_current_notice(t, stream, notice) for t in self.events.values())
+        if len(self.seen) >= 300:
             raise SessionFull("Snapshot limit reached. Start a new session.")
         return True
 
@@ -427,10 +523,14 @@ class Timeline:
             event_id = sha256(identity.encode()).hexdigest()[:20]
             event_id = self.aliases.get(event_id, event_id)
             groups.setdefault(event_id, []).append(event)
+        switching = _key(stream, notice, not remote) in self.seen
         for event_id, group in groups.items():
+            # A multi-action document may still be current for only some tasks.
+            old = self.events.get(event_id)
+            if switching and (old is None or not _current_notice(old, stream, notice)):
+                continue
             if len(group) > 1 and not remote:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
-            old = self.events.get(event_id)
             actions = [spans[e.action_span_id] for e in group]
             action = actions[0]
             arguments = [arg for e in group for arg in e.arguments]
@@ -458,6 +558,7 @@ class Timeline:
                 version=old.version + 1 if old else 1,
                 action=old.action if old else action.text,
                 stream=old.stream if old else stream,
+                notice_stream=stream,
                 source=notice.source_type,
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,
@@ -527,10 +628,15 @@ class Timeline:
             [_Update(task.model_copy(update=changes | {"version": task.version + 1}), "edited")]
         )
 
-    def acknowledge(self, event_id: str, ack: Ack) -> None:
+    def acknowledge(self, event_id: str, ack: Seen) -> None:
         """Clear unacknowledged alerts on the displayed version without a new version."""
         task = self._current(event_id, ack.version)
-        self.events[event_id] = task.model_copy(update={"attention": []})
+        self.events[event_id] = task.model_copy(
+            update={
+                "attention": [],
+                "status_review": task.status_review and not ack.confirm_status_review,
+            }
+        )
 
     def separate(self, event_id: str, ack: Ack) -> None:
         """Dismiss a pending merge suggestion and keep both events."""
@@ -544,8 +650,12 @@ class Timeline:
 
         The target keeps its identity, action name and user status. The folded
         event's history stays under its own ID, listed in the target's `merged`.
-        An older folded notice leaves the target's source values unchanged. Events
-        that share a stream stay separate, because one page or thread can list both.
+        Details that the folded event kept from its own earlier notices count as its
+        values, and their evidence stays in `basis`. The target keeps its condition when
+        the folded event has the same audience and no condition. An older folded notice
+        leaves the target's source values unchanged. The student's answer to the folded
+        event is dropped. Events that share a stream stay separate, because one page or thread
+        can list both.
         """
         source = self._current(event_id, merge.version)
         target_id = self.aliases.get(merge.into, merge.into)
@@ -556,8 +666,12 @@ class Timeline:
         target = self.events[target_id]
         if _streams(source) & _streams(target):
             raise Conflict("Notices in one stream describe separate events")
-        merged = target.merged + [event_id] + source.merged
-        streams = target.merged_streams + [source.stream] + source.merged_streams
+        target = target.model_copy(
+            update={
+                "merged": target.merged + [event_id] + source.merged,
+                "merged_streams": target.merged_streams + [source.stream] + source.merged_streams,
+            }
+        )
         evidence = Evidence(
             **source.model_dump(include=set(Evidence.model_fields))
             | {
@@ -567,7 +681,7 @@ class Timeline:
                 "stream": target.stream,
                 "attention": [],
                 "suggestion": None,
-                "basis": None,
+                "confirmation": None,
                 "merged": [],
                 "merged_streams": [],
             }
@@ -577,25 +691,48 @@ class Timeline:
             update = _Update(target, "merged")
             update.task = target.model_copy(update={"version": target.version + 1})
         update.kind = "merged"
-        update.task = update.task.model_copy(update={"merged": merged, "merged_streams": streams})
         self._commit([update], removed=(event_id,))
         self.aliases |= dict.fromkeys([event_id] + source.merged, target.id)
 
     def answer(self, event_id: str, answer: Answer) -> None:
-        """Reject stale questions before replacing the missing profile value."""
+        """Store a profile value, or the student's own decision about one task.
+
+        A profile value needs a matching pending question. `applies` needs an
+        unclear task or an earlier answer to change. Raise Conflict otherwise.
+        """
         task = self._current(event_id, answer.version)
-        if not task.question or task.question.field != answer.field:
-            raise Conflict("No matching question is pending")
-        self.replace_profile(self.profile.model_copy(update={answer.field: answer.value}))
+        if answer.field != "applies":
+            if not task.question or task.question.field != answer.field:
+                raise Conflict("No matching question is pending")
+            self.replace_profile(self.profile.model_copy(update={answer.field: answer.value}))
+            return
+        if task.decision.label != "UNCLEAR" and task.confirmation is None:
+            raise Conflict("This task already has a decision")
+        if task.confirmation == answer.value:
+            return
+        answered = task.model_copy(
+            update={"confirmation": answer.value, "version": task.version + 1}
+        )
+        self._commit([_Update(assess(answered, self.profile, self.predict), "reassessed")])
 
     def replace_profile(self, profile: Student) -> None:
-        """Rescore every task atomically and record changed assessments only."""
-        tasks = []
+        """Rescore every task atomically and record changed decisions only.
+
+        A new confidence, hint or question replaces the old one without a new
+        version, so repeated profile edits do not fill the change history.
+        """
+        profile = normalize_profile(profile)
+        updates, silent = [], []
         for old in self.events.values():
             new = assess(old, profile, self.predict)
-            if new != old:
-                tasks.append(
-                    _Update(new.model_copy(update={"version": old.version + 1}), "reassessed")
-                )
-        self._commit(tasks)
+            if (new.decision.label, new.decision.provider) != (
+                old.decision.label,
+                old.decision.provider,
+            ):
+                revised = new.model_copy(update={"version": old.version + 1})
+                updates.append(_Update(revised, "reassessed"))
+            elif new != old:
+                silent.append(new)
+        self._commit(updates)
+        self.events |= {task.id: task for task in silent}
         self.profile = profile

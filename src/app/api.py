@@ -48,15 +48,18 @@ from .contracts import (
     LoginRequest,
     Merge,
     NoticeInput,
+    Option,
+    ProfileField,
     SchoolNotice,
     SchoolSource,
+    Seen,
     Session,
     SessionRequest,
     Snapshot,
     Source,
     Student,
 )
-from .decisions import Predictor, demo_decision
+from .decisions import Predictor, demo_decision, predictor_from_env
 from .errors import (
     Busy,
     Conflict,
@@ -76,6 +79,8 @@ from .errors import (
 from .extraction import Extractor, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
 from .ical import calendar, has_dates, subscribed
+from .questions import PROFILE_OPTIONS
+from .settings import flag_from_env
 from .store import Store, StoreFull
 from .timeline import Timeline
 from .web_feed import WebFeed
@@ -176,6 +181,7 @@ def create_app(
     require_login: bool = False,
     schools: WebFeed | None = None,
     clients: ClientLimit | None = None,
+    api_reference: bool = False,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
@@ -198,6 +204,10 @@ def create_app(
     notices reach neither the extractor nor a workspace.
 
     clients bounds the sessions of each network address, by default with ClientLimit().
+
+    api_reference serves the Swagger and ReDoc pages. They run scripts from a CDN on
+    the dashboard's origin, so keep them off in a public deployment. /openapi.json is
+    always served.
     """
     limit = clients or ClientLimit()
     if require_login and accounts is None:
@@ -356,8 +366,10 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="1.3.0",
+        version="1.4.0",
         lifespan=lifespan,
+        docs_url="/docs" if api_reference else None,
+        redoc_url="/redoc" if api_reference else None,
         description="Academic task timeline. Default predictions use demo rules.",
         responses={
             code: {"model": Error} for code in (401, 404, 409, 413, 422, 429, 500, 502, 503)
@@ -379,7 +391,7 @@ def create_app(
                 logger.error("internal: %s", _origin(exc))
                 response = _failure(500, "internal", "Unexpected service error")
         response.headers.update(HEADERS)
-        if not request.url.path.startswith(API_REFERENCE):
+        if not (api_reference and request.url.path.startswith(API_REFERENCE)):
             response.headers["Content-Security-Policy"] = CONTENT_POLICY
         return response
 
@@ -601,8 +613,8 @@ def create_app(
             return publish(space)
 
     @app.post("/v1/events/{event_id}/seen", tags=["events"])
-    def seen(event_id: EventId, ack: Ack, session: Current) -> Board:
-        """Clear the change alerts the user has seen on the displayed version."""
+    def seen(event_id: EventId, ack: Seen, session: Current) -> Board:
+        """Clear alerts and optionally acknowledge the status warning for this version."""
         with session.use() as space:
             space.tracker.acknowledge(event_id, ack)
             return publish(space)
@@ -636,6 +648,11 @@ def create_app(
             headers={"Content-Disposition": 'attachment; filename="smartnotice.ics"'},
         )
 
+    @app.get("/v1/profile-options", tags=["applicability"])
+    def profile_options() -> dict[ProfileField, list[Option]]:
+        """List the values offered for each profile field except the admission year."""
+        return PROFILE_OPTIONS
+
     @app.put("/v1/profile", tags=["applicability"])
     def profile(profile: Student, session: Current) -> Board:
         """Replace the workspace profile and recompute applicability."""
@@ -645,7 +662,11 @@ def create_app(
 
     @app.post("/v1/events/{event_id}/answer", tags=["applicability"])
     def answer(event_id: EventId, answer: Answer, session: Current) -> Board:
-        """Apply a pending follow-up answer and rescore the entire profile."""
+        """Store a profile value and rescore every task, or decide this task only.
+
+        `applies` takes yes, no or unsure for an unclear or already answered task.
+        Other fields must match the pending question.
+        """
         with session.use() as space:
             space.tracker.answer(event_id, answer)
             return publish(space)
@@ -713,9 +734,11 @@ def create_app(
 
 
 app = create_app(
+    predict=predictor_from_env(),
     store=Store.from_env(),
     accounts=Accounts.from_env(),
     schools=WebFeed.from_env(),
     clients=ClientLimit.from_env(),
     require_login=login_required_from_env(),
+    api_reference=flag_from_env("SMARTNOTICE_API_REFERENCE"),
 )

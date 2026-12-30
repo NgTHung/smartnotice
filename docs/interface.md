@@ -131,14 +131,20 @@ Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
 The counter resets on restart. Use a shared proxy limit for multiple workers.
 
 Switching extractors on the same document and reference date records `reextracted`
-for matched tasks and keeps user corrections and context from prior notices.
+for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
+replace its newer revision by changing extractors. Switching can add a `date_added`
+alert or signal a moved date, removed date or changed school status.
 Repeated actions share one task. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
-list names the affected fields. Editing a field confirms it, even if its value stays the same.
+list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
+or a checked confirmation box. A status-only edit leaves date conflicts open.
 
 BamiBERT does not determine school status. The tracker keeps the last known status
 or uses `unknown` for new tasks (tentative in calendar exports). Cancellation and
 postponement cues set `status_review` without changing status or reassigning time roles.
-Invalid evidence returns 502. Missing credentials or an
+A cancellation cue without a date keeps prior dates. A new date after postponement
+or cancellation also needs a status check. To dismiss that warning, POST the current
+`version` and `confirm_status_review: true` to `/v1/events/{event_id}/seen`.
+Opening the task alone only clears ordinary alerts. Invalid evidence returns 502. Missing credentials or an
 unavailable Space return 503. The tracker identifies predictions with
 `extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.

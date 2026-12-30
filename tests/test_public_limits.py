@@ -308,10 +308,47 @@ def test_every_response_carries_the_security_headers(method, path, status):
     assert "unsafe" not in policy
 
 
-def test_the_api_reference_pages_may_load_their_scripts():
+def test_the_api_reference_pages_are_off_by_default():
     client = TestClient(create_app())
+    for path in ("/docs", "/docs/oauth2-redirect", "/redoc"):
+        response = client.get(path)
+        assert response.status_code == 404 and response.json()["code"] == "not_found"
+        assert "Content-Security-Policy" in response.headers
+    assert client.get("/openapi.json").status_code == 200
+    assert 'href="/docs"' not in client.get("/").text
+
+
+def test_the_api_reference_pages_may_load_their_scripts_when_enabled():
+    client = TestClient(create_app(api_reference=True))
     for path in ("/docs", "/redoc"):
         response = client.get(path)
         assert response.status_code == 200 and "cdn.jsdelivr.net" in response.text
         assert "Content-Security-Policy" not in response.headers
         assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert "Content-Security-Policy" in client.get("/").headers
+
+
+@pytest.mark.parametrize(
+    ("value", "status"), [(None, 404), ("", 404), ("0", 404), ("1", 200), ("yess", None)]
+)
+def test_the_default_service_reads_the_api_reference_setting(tmp_path, value, status):
+    env = os.environ | {
+        "SMARTNOTICE_STORE": str(tmp_path / "workspaces.sqlite3"),
+        "SMARTNOTICE_ACCOUNTS": str(tmp_path / "accounts.sqlite3"),
+    }
+    env.pop("SMARTNOTICE_API_REFERENCE", None)
+    if value is not None:
+        env["SMARTNOTICE_API_REFERENCE"] = value
+    code = (
+        "from fastapi.testclient import TestClient; from smartnotice.app.api import app; "
+        "print(TestClient(app).get('/docs').status_code)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60
+    )
+    if status is None:
+        assert result.returncode == 1
+        last = result.stderr.splitlines()[-1]
+        assert "SMARTNOTICE_API_REFERENCE" in last and value not in last
+    else:
+        assert result.stdout.strip() == str(status), result.stderr
