@@ -108,8 +108,8 @@ def _submitted_label(task: Evidence, profile: Student) -> Applicability:
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
     """Decide the task again and attach a question when the decision stays open.
 
-    Mail normally reaches only the students it concerns, so mail that names no
-    audience applies unless it states a condition. The student's own yes or no
+    Mail reaches the students it concerns, so it always applies, whatever audience or
+    condition it names, and the predictor is not called. The student's own yes or no
     replaces the automatic decision, which moves to `prediction`. A submitted checklist
     does the same when its answers settle the task. The predictor reads
     a study year in the audience from the date of the notice that states it. A failing
@@ -126,9 +126,8 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         source_type=task.source,
         **profile.model_dump(),
     )
-    if task.source == "email" and not task.audience:
-        label = "UNCLEAR" if task.conditions else "APPLIES"
-        decision = Decision(label=label, provider="mail-recipient")
+    if task.source == "email":
+        decision = Decision(label="APPLIES", provider="mail-recipient")
     else:
         with model_errors():
             decision = predict(row)

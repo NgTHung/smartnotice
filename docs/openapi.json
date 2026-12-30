@@ -163,7 +163,7 @@
       },
       "Basis": {
         "additionalProperties": false,
-        "description": "Keep an earlier notice that supplies audience, channel, condition or document spans.\n\nA short follow-up notice may repeat only the action and a new date. Offsets in\n`spans` index `text` of the earlier notice in Unicode code points. A study year in\nthe audience counts from `reference_date`, the date of the earlier notice. The date\nis None when that notice had none or an older version saved the workspace. `stream`\nnames the stream of the earlier notice, or is None when an older version saved a\nmerged task.",
+        "description": "Keep an earlier notice that supplies audience, channel, condition or document spans.\n\nA short follow-up notice may repeat only the action and a new date. Offsets in\n`spans` index `text` of the earlier notice in Unicode code points. A study year in\nthe audience counts from `reference_date`, the date of the earlier notice. The date\nis None when that notice had none or an older version saved the workspace. `stream`\nnames the stream of the earlier notice, or is None when an older version saved a\nmerged task. `source` tells mail from web notices and is None when an older version\nsaved the workspace.",
         "properties": {
           "doc_id": {
             "title": "Doc Id",
@@ -180,6 +180,21 @@
               }
             ],
             "title": "Reference Date"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "enum": [
+                  "web",
+                  "email"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
           },
           "spans": {
             "items": {
@@ -360,6 +375,133 @@
           "after"
         ],
         "title": "Change",
+        "type": "object"
+      },
+      "Checklist": {
+        "additionalProperties": false,
+        "description": "Hold the questions that a language model wrote for one task, and the answers.\n\nEach route lists the items of one complete way to qualify. The checklist decides\nthe task only while `submitted` is true. `outdated` means that the notice changed:\nthe answers then only carry over to equal questions of the next checklist.",
+        "properties": {
+          "answers": {
+            "additionalProperties": {
+              "enum": [
+                "yes",
+                "no",
+                "unsure"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "title": "Answers",
+            "type": "object"
+          },
+          "id": {
+            "pattern": "^[a-f0-9]{20}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChecklistItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "outdated": {
+            "default": false,
+            "title": "Outdated",
+            "type": "boolean"
+          },
+          "prompt_version": {
+            "title": "Prompt Version",
+            "type": "string"
+          },
+          "routes": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Routes",
+            "type": "array"
+          },
+          "submitted": {
+            "default": false,
+            "title": "Submitted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "items",
+          "routes",
+          "model",
+          "prompt_version"
+        ],
+        "title": "Checklist",
+        "type": "object"
+      },
+      "ChecklistItem": {
+        "additionalProperties": false,
+        "description": "Ask whether the student meets one requirement of a notice.\n\n`quote` equals the text of notice `doc_id` from `start` to `end`, in Unicode code\npoints. `expects` is the answer that meets the requirement. `profile` lets the\nprofile answer instead of the student.",
+        "properties": {
+          "doc_id": {
+            "title": "Doc Id",
+            "type": "string"
+          },
+          "end": {
+            "title": "End",
+            "type": "integer"
+          },
+          "expects": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Expects",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProfileRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "quote": {
+            "title": "Quote",
+            "type": "string"
+          },
+          "start": {
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "quote",
+          "question",
+          "expects",
+          "doc_id",
+          "start",
+          "end"
+        ],
+        "title": "ChecklistItem",
         "type": "object"
       },
       "Decision": {
@@ -882,6 +1024,109 @@
           "password"
         ],
         "title": "PasswordConfirmation",
+        "type": "object"
+      },
+      "ProfileRule": {
+        "additionalProperties": false,
+        "description": "State a requirement on one profile field, with the terms of `AudienceConstraint`.\n\nCohorts are admission years, given as a list or as inclusive bounds.",
+        "properties": {
+          "cohort_max": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1900.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cohort Max"
+          },
+          "cohort_min": {
+            "anyOf": [
+              {
+                "maximum": 2100.0,
+                "minimum": 1900.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cohort Min"
+          },
+          "cohorts": {
+            "default": [],
+            "items": {
+              "maximum": 2100.0,
+              "minimum": 1900.0,
+              "type": "integer"
+            },
+            "title": "Cohorts",
+            "type": "array"
+          },
+          "degree_levels": {
+            "default": [],
+            "items": {
+              "enum": [
+                "undergraduate",
+                "master",
+                "doctoral"
+              ],
+              "type": "string"
+            },
+            "title": "Degree Levels",
+            "type": "array"
+          },
+          "excluded_statuses": {
+            "default": [],
+            "items": {
+              "enum": [
+                "active",
+                "on_leave",
+                "suspended",
+                "defended",
+                "graduated"
+              ],
+              "type": "string"
+            },
+            "title": "Excluded Statuses",
+            "type": "array"
+          },
+          "majors": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Majors",
+            "type": "array"
+          },
+          "programs": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Programs",
+            "type": "array"
+          },
+          "statuses": {
+            "default": [],
+            "items": {
+              "enum": [
+                "active",
+                "on_leave",
+                "suspended",
+                "defended",
+                "graduated"
+              ],
+              "type": "string"
+            },
+            "title": "Statuses",
+            "type": "array"
+          }
+        },
+        "title": "ProfileRule",
         "type": "object"
       },
       "Question": {
@@ -1505,6 +1750,16 @@
             },
             "title": "Channel",
             "type": "array"
+          },
+          "checklist": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Checklist"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "conditions": {
             "items": {
