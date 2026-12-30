@@ -14,6 +14,7 @@ from smartnotice.labeling.llm import (
 )
 from smartnotice.schemas import Notice, Provider
 
+FEATHERLESS_URL = "https://api.featherless.ai/v1"
 ENV_NAMES = ("GEMINI_MODEL", "GEMINI_KEY", "FEATHERLESS_MODEL", "FEATHERLESS_KEY")
 
 
@@ -50,6 +51,44 @@ def configured_model(provider: Provider) -> str:
     if not model:
         raise ValueError(f"Set {name} in the environment or .env")
     return model
+
+
+def chat_completion(
+    client: httpx.Client,
+    *,
+    base_url: str,
+    key: str,
+    model: str,
+    messages: list[dict[str, str]],
+    max_tokens: int,
+) -> str:
+    """Return the text of one OpenAI-compatible chat completion.
+
+    HTTP and connection failures raise their httpx error. An answer that is empty,
+    malformed or cut off raises ValueError, whose message holds no response text.
+    """
+    response = client.post(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {key}"},
+        json={
+            "model": model,
+            "messages": messages,
+            "temperature": TEMPERATURE,
+            "max_tokens": max_tokens,
+        },
+    )
+    response.raise_for_status()
+    try:
+        choice = response.json()["choices"][0]
+        finished = choice.get("finish_reason") == "stop"
+        content = choice["message"]["content"]
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        raise ValueError("The provider returned a malformed answer") from None
+    if not finished:
+        raise ValueError("The provider did not finish its answer")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("The provider returned no text")
+    return content
 
 
 def generate_draft(
@@ -94,35 +133,27 @@ def generate_draft(
                 },
             )
         else:
-            response = client.post(
-                "https://api.featherless.ai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
-                json={
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": "Return only valid JSON. No markdown."},
-                        {"role": "user", "content": build_prompt(notice)},
-                    ],
-                    "temperature": TEMPERATURE,
-                    "max_tokens": MAX_OUTPUT_TOKENS,
-                },
+            return chat_completion(
+                client,
+                base_url=FEATHERLESS_URL,
+                key=key,
+                model=model,
+                messages=[
+                    {"role": "system", "content": "Return only valid JSON. No markdown."},
+                    {"role": "user", "content": build_prompt(notice)},
+                ],
+                max_tokens=MAX_OUTPUT_TOKENS,
             )
         response.raise_for_status()
         payload = response.json()
-        if provider == "gemini":
-            candidate = payload["candidates"][0]
-            if candidate.get("finishReason") != "STOP":
-                raise ValueError(f"{provider} generation did not finish normally")
-            content = "".join(
-                part.get("text", "")
-                for part in candidate["content"]["parts"]
-                if not part.get("thought")
-            )
-        else:
-            choice = payload["choices"][0]
-            if choice.get("finish_reason") != "stop":
-                raise ValueError(f"{provider} generation did not finish normally")
-            content = choice["message"]["content"]
+        candidate = payload["candidates"][0]
+        if candidate.get("finishReason") != "STOP":
+            raise ValueError(f"{provider} generation did not finish normally")
+        content = "".join(
+            part.get("text", "")
+            for part in candidate["content"]["parts"]
+            if not part.get("thought")
+        )
         if not isinstance(content, str) or not content.strip():
             raise ValueError("Provider returned empty text")
         return content

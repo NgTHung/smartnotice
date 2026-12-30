@@ -77,19 +77,33 @@ git commit -m "docs: design and plan the requirement checklist"
 ```python
 def chat(respond):
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        return chat_completion(client, base_url="https://llm.example/v1", key="secret",
-            model="m", messages=[{"role": "user", "content": "x"}], max_tokens=9)
+        return chat_completion(
+            client,
+            base_url="https://llm.example/v1",
+            key="secret",
+            model="m",
+            messages=[{"role": "user", "content": "x"}],
+            max_tokens=9,
+        )
+
 
 def test_chat_completion_sends_an_openai_compatible_request():
     sent = []
+
     def respond(request):
         sent.append(request)
         return httpx.Response(200, json=payload("featherless", "{}"))
+
     assert chat(respond) == "{}"
     assert str(sent[0].url) == "https://llm.example/v1/chat/completions"
     assert sent[0].headers["authorization"] == "Bearer secret"
-    assert json.loads(sent[0].content) == {"model": "m", "temperature": 0.0, "max_tokens": 9,
-        "messages": [{"role": "user", "content": "x"}]}
+    assert json.loads(sent[0].content) == {
+        "model": "m",
+        "temperature": 0.0,
+        "max_tokens": 9,
+        "messages": [{"role": "user", "content": "x"}],
+    }
+
 
 def test_chat_completion_rejects_a_truncated_answer_without_quoting_it():
     with pytest.raises(ValueError) as caught:
@@ -115,7 +129,7 @@ def test_chat_completion_rejects_a_truncated_answer_without_quoting_it():
 - Produces, in `contracts.py`:
 
 ```python
-class ProfileRule(Record):      # The AudienceConstraint fields that name one profile field.
+class ProfileRule(Record):  # The AudienceConstraint fields that name one profile field.
     degree_levels: list[DegreeLevel] = []
     cohorts: list[Year] = []
     cohort_min: Year | None = None
@@ -124,6 +138,7 @@ class ProfileRule(Record):      # The AudienceConstraint fields that name one pr
     programs: list[str] = []
     statuses: list[StudentStatus] = []
     excluded_statuses: list[StudentStatus] = []
+
 
 class ChecklistItem(Record):
     id: str
@@ -135,8 +150,9 @@ class ChecklistItem(Record):
     start: int
     end: int
 
+
 class Checklist(Record):
-    id: EventId                 # First 20 hex digits of the SHA-256 of the draft JSON.
+    id: EventId  # First 20 hex digits of the SHA-256 of the draft JSON.
     items: list[ChecklistItem]
     routes: list[list[str]]
     answers: dict[str, Confirmation] = {}
@@ -162,11 +178,32 @@ class Checklist(Record):
 
 ```python
 TEXT = "Menu: sinh viên Khoa CNTT\nNộp hồ sơ. Đối tượng: sinh viên Khoa CNTT, khóa 2022 trở về sau, không bị kỷ luật."
-GOOD = {"items": [
-    {"id": "a", "quote": "sinh viên Khoa CNTT", "question": "Bạn thuộc Khoa CNTT?", "expects": "yes", "profile": None},
-    {"id": "b", "quote": "khóa 2022 trở về sau", "question": "Bạn nhập học từ năm 2022?", "expects": "yes", "profile": {"cohort_min": 2022}},
-    {"id": "c", "quote": "không bị kỷ luật", "question": "Bạn có đang bị kỷ luật không?", "expects": "no", "profile": None}],
-  "routes": [["a", "b", "c"]]}
+GOOD = {
+    "items": [
+        {
+            "id": "a",
+            "quote": "sinh viên Khoa CNTT",
+            "question": "Bạn thuộc Khoa CNTT?",
+            "expects": "yes",
+            "profile": None,
+        },
+        {
+            "id": "b",
+            "quote": "khóa 2022 trở về sau",
+            "question": "Bạn nhập học từ năm 2022?",
+            "expects": "yes",
+            "profile": {"cohort_min": 2022},
+        },
+        {
+            "id": "c",
+            "quote": "không bị kỷ luật",
+            "question": "Bạn có đang bị kỷ luật không?",
+            "expects": "no",
+            "profile": None,
+        },
+    ],
+    "routes": [["a", "b", "c"]],
+}
 ```
 
 | Test | Assertion |

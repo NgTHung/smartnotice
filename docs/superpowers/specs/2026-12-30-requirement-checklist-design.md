@@ -174,7 +174,7 @@ The [Featherless documentation](https://featherless.ai/docs/api-overview-and-com
 | `src/app/checklist.py` (new) | Prompt, response schema, checks, result from answers, cache and limits |
 | `src/labeling/providers.py` | Move the OpenAI-compatible request into one function that `generate_draft` and the checklist share |
 | `src/app/contracts.py`, `src/app/api.py`, `src/app/settings.py` | Contract, routes and settings above |
-| `src/app/timeline.py`, `src/app/decisions.py` | The `school_page` flag, storing, keeping and dropping a checklist, decision order |
+| `src/app/timeline.py`, `src/app/decisions.py` | The `source` of each `basis` entry, storing, keeping and dropping a checklist, decision order |
 | `src/app/static/app.js` | Form, result and "change answers" control |
 | `docs/tracker.md`, `docs/interface.md`, `README.md`, `docs/openapi.json` | Behavior, provider exception and settings |
 

@@ -7,7 +7,12 @@ import pytest
 from smartnotice.cli import main
 from smartnotice.io import read_jsonl, write_jsonl
 from smartnotice.labeling.llm import parse_proposal, require_provider_approval, text_sha256
-from smartnotice.labeling.providers import configured_model, generate_draft, load_local_env
+from smartnotice.labeling.providers import (
+    chat_completion,
+    configured_model,
+    generate_draft,
+    load_local_env,
+)
 from smartnotice.labeling.studio import export_prediction_task, import_reviewed_tasks
 from smartnotice.labeling.workflow import suggest_tasks
 from smartnotice.preprocessing.text import segment_sentences
@@ -176,6 +181,58 @@ def test_provider_errors_do_not_log_keys_or_response_bodies(notices, monkeypatch
             generate_draft(notices[0], provider="featherless", model="test-model", client=client)
     assert "private response" not in str(error.value)
     assert "do-not-log-key" not in str(error.value)
+
+
+def chat(respond):
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        return chat_completion(
+            client,
+            base_url="https://llm.example/v1",
+            key="secret",
+            model="m",
+            messages=[{"role": "user", "content": "x"}],
+            max_tokens=9,
+        )
+
+
+def test_chat_completion_sends_an_openai_compatible_request():
+    sent = []
+
+    def respond(request):
+        sent.append(request)
+        return httpx.Response(200, json=payload("featherless", "{}"))
+
+    assert chat(respond) == "{}"
+    assert str(sent[0].url) == "https://llm.example/v1/chat/completions"
+    assert sent[0].headers["authorization"] == "Bearer secret"
+    assert json.loads(sent[0].content) == {
+        "model": "m",
+        "messages": [{"role": "user", "content": "x"}],
+        "temperature": 0.0,
+        "max_tokens": 9,
+    }
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        payload("featherless", "PRIVATE", finish="length"),
+        payload("featherless", " "),
+        payload("featherless", None),
+        {"choices": []},
+        {"error": "PRIVATE"},
+        ["PRIVATE"],
+    ],
+)
+def test_chat_completion_rejects_an_unusable_answer_without_quoting_it(body):
+    with pytest.raises(ValueError) as caught:
+        chat(lambda request: httpx.Response(200, json=body))
+    assert "PRIVATE" not in str(caught.value)
+
+
+def test_chat_completion_passes_http_errors_through():
+    with pytest.raises(httpx.HTTPStatusError):
+        chat(lambda request: httpx.Response(429))
 
 
 def test_env_loading_uses_user_names_and_preserves_process_values(tmp_path, monkeypatch):
