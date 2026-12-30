@@ -13,7 +13,14 @@ from time import monotonic
 from .clients import MAX_SESSIONS, ClientLimit
 from .contracts import Board, Snapshot
 from .decisions import Predictor
-from .errors import Busy, Conflict, LoginRequired, SessionRequired, WorkspaceRequired
+from .errors import (
+    Busy,
+    Conflict,
+    LoginRequired,
+    SessionRequired,
+    WorkspaceRequired,
+    origin,
+)
 from .feeds import FEEDS
 from .timeline import Timeline
 from .workspaces import AccountWorkspaces
@@ -22,14 +29,6 @@ IDLE_SECONDS = 1800
 CACHE_SECONDS = 300  # An idle account timeline is read from storage again after this time.
 DEMO_PREFIX = "demo-"  # Distinguishes an ended demo from an ended login.
 logger = logging.getLogger(__name__)
-
-
-def origin(exc: BaseException) -> str:
-    """Name the type and location of an error, whose message can quote private text."""
-    frame = exc.__traceback__
-    while frame.tb_next:
-        frame = frame.tb_next
-    return f"{type(exc).__name__} at {frame.tb_frame.f_code.co_filename}:{frame.tb_lineno}"
 
 
 def calendar_path(token: str) -> str:
@@ -306,6 +305,28 @@ class Spaces:
                 self._lost(space)
             space.tracker, space.state, space.calendar = restored, state, calendar
             return space.view()
+
+    @contextmanager
+    def one_submission(self, space: Workspace) -> Iterator[None]:
+        """Count one submitted notice of a demo; an account has no such limit.
+
+        Raise RateLimited or Busy above a limit. A submission that ends with Busy does
+        not count toward the hourly limit, because no work was done for it.
+        """
+        if space.client is None:
+            yield
+            return
+        with self._guard:
+            self.limit.submit(space.client)
+        try:
+            yield
+        except Busy:
+            with self._guard:
+                self.limit.refund_submission(space.client)
+            raise
+        finally:
+            with self._guard:
+                self.limit.finish(space.client)
 
     @contextmanager
     def _claim(self, space: Workspace, name: str, refusal: str) -> Iterator[None]:

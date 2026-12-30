@@ -9,9 +9,12 @@ import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import api as service
 from smartnotice.app import spaces
+from smartnotice.app.accounts import Accounts
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit
 from smartnotice.app.extraction import extract_demo
+from smartnotice.app.vault import Vault
+from smartnotice.app.workspaces import AccountWorkspaces
 from smartnotice.schemas import Annotation
 
 TEXT = "Đăng ký học phần | K24 | Hạn 18/12/2026 | Cổng đào tạo"
@@ -100,11 +103,10 @@ def test_session_runs_one_import_at_a_time(held):
         assert (response.status_code, response.json()["code"]) == (503, "busy")
         assert int(response.headers["retry-after"]) > 0
     assert extract.calls == 1
-    assert _import(client, _open(client), newer).status_code == 200
     extract.release[TEXT].set()
     first = pending.result(WAIT).json()
     assert _import(client, headers).json() == first | {"changed": []}
-    assert extract.calls == 2
+    assert extract.calls == 1
     (event,) = _import(client, headers, newer).json()["events"]
     assert (event["due"], event["version"]) == ("2026-12-22", 2)
 
@@ -161,6 +163,27 @@ def test_full_extractor_rejects_work_without_blocking_demo_sessions(pool):
             extract.release[TEXT].set()
         assert pending.result(WAIT).status_code == 200
         assert _import(client, other).status_code == 200
+
+
+def test_demos_leave_an_extraction_slot_to_accounts(pool, tmp_path):
+    path = tmp_path / "smartnotice.sqlite3"
+    storage = AccountWorkspaces(path, Vault({"0" * 8: bytes(32)}))
+    extract = HeldExtractor(TEXT)
+    with TestClient(
+        create_app(extract=extract, accounts=Accounts(path), workspaces=storage)
+    ) as client:
+        credentials = {"username": "student-01", "password": "an invented phrase"}
+        token = client.post("/v1/auth/register", json=credentials).json()["token"]
+        owner = {"Authorization": "Bearer " + token}
+        client.put("/v1/workspace", json={"terms_version": 1}, headers=owner)
+        pending = pool.submit(_import, client, _open(client))
+        try:
+            assert extract.started[TEXT].wait(WAIT)
+            assert _import(client, _open(client), "Nộp đơn | K24").json()["code"] == "busy"
+            assert _import(client, owner, "Nộp đơn | K24").status_code == 200
+        finally:
+            extract.release[TEXT].set()
+        assert pending.result(WAIT).status_code == 200
 
 
 def _empty(notice):

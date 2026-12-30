@@ -1,5 +1,6 @@
 """Check registration and account-owned timelines with invented credentials and notices."""
 
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -417,7 +418,9 @@ def test_an_old_workspace_moves_to_an_account_once(client):
     ann, binh = join(client), join(client, BINH)
     move(client, ann).raise_for_status()
     assert board(client, ann) == before | {"calendar": path}
-    assert client.get(path).text == old_feed.text
+    # DTSTAMP holds the time of the request.
+    moved, kept = (re.sub("DTSTAMP:.*", "", feed.text) for feed in (client.get(path), old_feed))
+    assert moved == kept
     refused(move(client, binh), 404, "not_found")
     post(client, ann, LATER).raise_for_status()
     assert "20261222" in client.get(path).text

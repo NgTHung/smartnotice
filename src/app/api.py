@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import sqlite3
-from contextlib import asynccontextmanager, suppress
+from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,12 +55,14 @@ from .errors import (
     StorageUnavailable,
     TrackerError,
     UnknownEvent,
+    origin,
 )
 from .extraction import Extractor, extract_demo, prepare_input, run_extractor
 from .ical import calendar, has_dates, subscribed
+from .model_processes import EXTRACTION_SECONDS, ModelProcesses
 from .questions import PROFILE_OPTIONS
 from .settings import flag_from_env, refuse_removed_login_setting, whole_number_from_env
-from .spaces import DEMO_PREFIX, IDLE_SECONDS, Spaces, Workspace, log_storage_failure, origin
+from .spaces import DEMO_PREFIX, IDLE_SECONDS, Spaces, Workspace, log_storage_failure
 from .store import Store
 from .vault import DecryptionError
 from .web_feed import WebFeed
@@ -92,6 +94,7 @@ def _failure(status: int, code: ErrorCode, detail: str, headers=None) -> JSONRes
 def create_app(
     *,
     extract: Extractor = extract_demo,
+    models: ModelProcesses | None = None,
     predict: Predictor = demo_decision,
     max_extractions: int = 2,
     accounts: Accounts | None = None,
@@ -106,9 +109,13 @@ def create_app(
     """Build an isolated, single-process app with injectable model callables.
 
     At most max_extractions submitted notices are extracted at once, one per
-    workspace. Further submissions receive a retryable error, which keeps worker
-    threads available.
-    Synthetic feeds always use the demo extractor.
+    workspace, and at most one of them comes from a demo. Further submissions receive a
+    retryable error, which keeps worker threads available. Synthetic feeds always use the
+    demo extractor.
+
+    models runs the extractor in separate processes instead of extract, and the app
+    starts and stops them. Use it for a real model, because nothing can stop a call to
+    extract that hangs. models start once, so the app then supports a single lifespan.
 
     accounts and workspaces belong together and use one database. With them, users
     register, log in and own one stored workspace each, which all their logins share.
@@ -133,6 +140,9 @@ def create_app(
         raise ValueError("Configure accounts and workspaces together")
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
     slots = BoundedSemaphore(max_extractions)
+    demo_slot = BoundedSemaphore(1)  # Demos must leave a slot to signed-in users.
+    if models:
+        extract = models.extract
     logged_in = login_checker(accounts)
 
     def expire():
@@ -145,13 +155,13 @@ def create_app(
                 # Expired rows are deleted on the next access; memory cleanup must continue.
                 log_storage_failure(exc)
 
-    def run_limited(notice: Notice) -> Annotation:
-        if not slots.acquire(blocking=False):
-            raise Busy("The extractor is busy. Retry shortly.")
-        try:
+    def run_limited(space: Workspace, notice: Notice) -> Annotation:
+        with ExitStack() as held:
+            for slot in (slots,) if space.account else (demo_slot, slots):
+                if not slot.acquire(blocking=False):
+                    raise Busy("The extractor is busy. Retry shortly.")
+                held.callback(slot.release)
             return run_extractor(extract, notice)
-        finally:
-            slots.release()
 
     def import_notice(
         space: Workspace, stream: str, notice: Notice, *, current: bool = False
@@ -160,7 +170,7 @@ def create_app(
         with space.use() as tracker:
             if not tracker.accepts(stream, notice, current=current):
                 return space.view()
-        annotation = run_limited(notice)
+        annotation = run_limited(space, notice)
         with space.use() as tracker:
             changed = tracker.commit(stream, notice, annotation)
             return spaces.publish(space, changed)
@@ -177,11 +187,15 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app):
         worker = asyncio.create_task(cleanup())
+        if models:
+            models.start()
         if schools:
             schools.start()
         try:
             yield
         finally:
+            if models:
+                await asyncio.to_thread(models.stop)
             if schools:
                 await asyncio.to_thread(schools.stop)
             worker.cancel()
@@ -228,7 +242,7 @@ def create_app(
     @app.exception_handler(TrackerError)
     async def rejected(request, exc):
         if isinstance(exc, ModelInvalidOutput | ModelUnavailable):
-            logger.warning("%s: %s", exc.code, origin(exc.__cause__ or exc))
+            logger.warning("%s: %s", exc.code, exc.location or origin(exc.__cause__ or exc))
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
         return _failure(exc.status, exc.code, str(exc), headers)
 
@@ -344,19 +358,20 @@ def create_app(
     @app.post("/v1/notices", tags=["ingestion"])
     def ingest(data: Submission, space: Current, request: Request) -> Board:
         """Process web text, a school page or a consent-referenced MIME snapshot idempotently."""
-        if data.kind == "url":
-            if schools is None:
-                raise InvalidInput("This server follows no school site")
-            with spaces.one_page(space):
-                stream, notice = schools.read_page(data.url, address(request))
-                with spaces.one_import(space):
-                    return import_notice(space, stream, notice, current=True)
-        with spaces.one_import(space):
-            try:
-                notice = prepare_input(data)
-            except (ValueError, LookupError) as exc:
-                raise InvalidInput from exc
-            return import_notice(space, data.stream, notice)
+        with spaces.one_submission(space):
+            if data.kind == "url":
+                if schools is None:
+                    raise InvalidInput("This server follows no school site")
+                with spaces.one_page(space):
+                    stream, notice = schools.read_page(data.url, address(request))
+                    with spaces.one_import(space):
+                        return import_notice(space, stream, notice, current=True)
+            with spaces.one_import(space):
+                try:
+                    notice = prepare_input(data)
+                except (ValueError, LookupError) as exc:
+                    raise InvalidInput from exc
+                return import_notice(space, data.stream, notice)
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
     def poll(source: Source, space: Current) -> Board:
@@ -491,8 +506,10 @@ def __getattr__(name: str) -> FastAPI:
     refuse_removed_login_setting()
     registration = flag_from_env("SMARTNOTICE_REGISTRATION", default=True)
     max_accounts = whole_number_from_env("SMARTNOTICE_MAX_ACCOUNTS", MAX_ACCOUNTS, 100000)
+    timeout = whole_number_from_env("SMARTNOTICE_EXTRACTION_TIMEOUT", EXTRACTION_SECONDS, 600)
     opened = open_from_env()
     globals()["app"] = service = create_app(
+        models=ModelProcesses(timeout=timeout),
         predict=predictor_from_env(),
         accounts=Accounts(opened[0]) if opened else None,
         workspaces=AccountWorkspaces(*opened) if opened else None,

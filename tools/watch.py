@@ -30,7 +30,9 @@ def main() -> None:
     token = getpass.getpass("Token from the Account menu: ").strip()
     with (
         httpx.Client(trust_env=False, timeout=15) as external,
-        httpx.Client(base_url="http://127.0.0.1:8000", trust_env=False, timeout=30) as local,
+        httpx.Client(
+            base_url="http://127.0.0.1:8000", trust_env=False, timeout=660
+        ) as local,  # Extraction can take ten minutes.
     ):
         local.headers["Authorization"] = "Bearer " + token
         watcher = WebWatcher(external, args.url, args.selector) if args.url else None

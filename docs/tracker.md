@@ -29,7 +29,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | Owner | Entry point | Integration boundary |
 |---|---|---|
 | A | [Dashboard](../src/app/static/app.js), [API client](../src/app/static/api.js), [calendar export](../src/app/static/calendar.js) | Render `Board`, preserve event versions and show old and new values. FastAPI serves the assets directly. |
-| B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
+| B | [Input preparation and extraction](../src/app/extraction.py) | Provide an importable function that loads the model and returns a callable from `Notice` to `Annotation`. The [model processes](../src/app/model_processes.py) call it once each. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
 | E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [account database](../src/app/database.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
@@ -292,22 +292,25 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network holds or starts too many demos, or too many pages of one school were submitted, by this network or in total. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network opened too many demos or submitted too many demo notices, or too many pages of one school were submitted, by this network or in total. |
 | 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login, registration, account deletion or move. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
 | 502 | `page_unavailable` | Retry later, after the `Retry-After` seconds if given. The school site failed or asked for a pause. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The timeline is importing another notice or reading a page, the school site is slow, or the extractor, page readers, demo pool or password check is full. |
+| 503 | `extraction_timeout` | Offer to submit the notice again. Its extraction reached the time limit and nothing was saved. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The timeline is importing another notice or reading a page, the school site is slow, or the extractor, page readers, demo pool, demo notices or password check are at their limit. |
 | 503 | `storage_unavailable` | Tell the user that nothing was saved and send the request again later. Accounts have no data key, the account limit is reached, or the database cannot be read or written. |
 
 ## Connect the selected models
 
-Call `create_app(extract=extractor, predict=LightGBMAdapter(score))` at service startup. The default `app` uses `extract_demo`, and `demo_decision` unless you [load the applicability model](#load-the-applicability-model). Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
+Call `create_app(models=ModelProcesses(load), predict=LightGBMAdapter(score))` at service startup. `load` is a function without arguments that loads the extraction model and returns the extractor. Python must be able to import it by name, because each [model process](../src/app/model_processes.py) starts fresh and calls it once. The default `app` runs `extract_demo` in these processes, and uses `demo_decision` unless you [load the applicability model](#load-the-applicability-model). Tests can pass a callable as `create_app(extract=extractor)`, which runs inside the service and has no time limit. Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
 
 The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The timeline rejects a notice with two deadlines in one event and uses the earliest of repeated start or event dates. A missing reference year remains unresolved. Inferred years appear in the UI.
 
-Extraction runs outside the workspace lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time, one per workspace; change `max_extractions` in `create_app` to match the model's capacity. Set a timeout inside the extractor because the service cannot stop a running call. The scorer runs inside the workspace lock and rescores every task after a profile change, so keep it short.
+Extraction runs outside the workspace lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time, one per workspace and at most one from a demo. To change this, set `count` in `ModelProcesses` and `max_extractions` in `create_app` to the same number. Each process holds its own copy of the model, so check the memory of the host first. The scorer runs inside the workspace lock and rescores every task after a profile change, so keep it short.
+
+An extraction that takes longer than `SMARTNOTICE_EXTRACTION_TIMEOUT` seconds returns `extraction_timeout`. The service then kills that process and starts another, while the API and the second process continue. A process that crashes returns `model_unavailable` and is replaced as well. A process that fails to load its model is started again after a delay that grows from one second to one minute. The health check does not report this; the service log does. A submission waits up to five seconds for a loaded process and then returns `busy`.
 
 Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extractor cannot accept a notice, for example because of its length. `ValueError`, `LookupError` and `TypeError` count as invalid model output. Other exceptions count as an unavailable model.
 
@@ -378,9 +381,9 @@ Mail polling reads a flat directory of exported `.eml` files in modification ord
 docker compose up --build
 ```
 
-The [image](../Dockerfile) runs one Uvicorn process as an unprivileged user and contains only the installed package. Its base images are pinned by digest. Compose binds localhost port 8000, keeps the filesystem read-only and limits memory, processes and log size. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
+The [image](../Dockerfile) runs one Uvicorn process and its two model processes as an unprivileged user and contains only the installed package. Its base images are pinned by digest. Compose binds localhost port 8000, keeps the filesystem read-only and limits memory, processes and log size. The memory limit of 512 MB suits the demo extractor; raise `mem_limit` before loading an extraction model. Check [service health](http://127.0.0.1:8000/health). Run `docker compose down` to stop it.
 
-The process holds at most 64 demos in memory. The browser requests deletion when leaving the page. Idle demos end after 30 minutes, and a cleanup task runs every 30 seconds. Restarting the service clears all demos and keeps accounts and their timelines. Compose keeps the databases in the `saved-workspaces` volume; `docker compose down -v` deletes them. Keep this configuration single-process, because all logins of one account share a timeline in memory.
+The process holds at most 64 demos in memory. The browser requests deletion when leaving the page. Idle demos end after 30 minutes, and a cleanup task runs every 30 seconds. Restarting the service clears all demos and keeps accounts and their timelines. Compose keeps the databases in the `saved-workspaces` volume; `docker compose down -v` deletes them. Keep a single Uvicorn process, because all logins of one account share a timeline in memory.
 
 ## Prepare a public deployment
 
@@ -395,12 +398,15 @@ Anyone who can reach the service can open a demo and, with a data key file, regi
 | `SMARTNOTICE_API_REFERENCE` | `0` | `1` serves the Swagger and ReDoc pages. Keep `0` in a public deployment. |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open demos allowed per client address, from 1 to 64 |
 | `SMARTNOTICE_CLIENT_STARTS` | `600` | Demos that one client address can start in an hour, from 1 to 10000 |
+| `SMARTNOTICE_DEMO_SUBMISSIONS` | `120` | Notices that all demos of one client address can submit in an hour, from 1 to 10000 |
+| `SMARTNOTICE_DEMO_PENDING` | `8` | Demo notices of one client address in progress at the same time, from 1 to 16 |
+| `SMARTNOTICE_EXTRACTION_TIMEOUT` | `120` | Seconds before the service stops an extraction, from 1 to 600 |
 | `SMARTNOTICE_APPLICABILITY_MODEL` | empty | Directory of the [applicability model](#load-the-applicability-model). Empty uses the demo rules. |
 | `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File with [timelines saved under a key](#move-a-timeline-saved-under-a-key) by earlier versions |
 
 Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.
 
-Each opened or restarted demo counts as a start, so 600 starts an hour allow 30 people behind one router 20 each. A refused start returns `rate_limited`. Starts that fail do not count. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all demos. They do not stop an attacker with many addresses.
+Each opened or restarted demo counts as a start, so 600 starts an hour allow 30 people behind one router 20 each. A refused start returns `rate_limited`. Starts that fail do not count. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all demos. A demo submission counts when it fails, except when the service answers `busy`. All demos together have at most 16 notices in progress and one in extraction, which leaves a model process to signed-in users. Accounts have no hourly submission limit. The demo limits do not stop an attacker with many addresses.
 
 Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. Idle connections count too, so one client could block every request, including the health check. The proxy must limit the connections per address and close idle ones. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
 

@@ -9,11 +9,11 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
-from smartnotice.app import spaces
+from smartnotice.app import clients, spaces
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit, client_key
 from smartnotice.app.decisions import demo_decision
-from smartnotice.app.errors import RateLimited
+from smartnotice.app.errors import Busy, RateLimited
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 PROXY = "10.0.0.5"
@@ -193,6 +193,54 @@ def test_a_refused_start_does_not_extend_the_wait():
     limit.admit("a", 0)
 
 
+def send(client, opened, forwarded, text="Nộp đơn | K24"):
+    headers = bearer(opened) | {"X-Forwarded-For": forwarded}
+    body = {"kind": "web", "stream": "course", "text": text}
+    return client.post("/v1/notices", json=body, headers=headers)
+
+
+def test_new_demos_do_not_reset_the_hourly_submissions():
+    now = [0.0]
+    client = proxied(ClientLimit(submissions=2, clock=lambda: now[0]))
+    for text in ("Nộp đơn | K24", "Văn bản tự do"):  # An unusable notice costs work too.
+        send(client, start(client, "203.0.113.7"), "203.0.113.7", text)
+    refused = send(client, start(client, "203.0.113.7"), "203.0.113.7")
+    assert (refused.status_code, refused.json()["code"]) == (429, "rate_limited")
+    assert int(refused.headers["Retry-After"]) == 3600
+    assert send(client, start(client, "198.51.100.9"), "198.51.100.9").status_code == 200
+    now[0] = 3600
+    assert send(client, start(client, "203.0.113.7"), "203.0.113.7").status_code == 200
+
+
+def test_a_busy_service_does_not_use_up_the_submissions():
+    limit = ClientLimit(submissions=1)
+    space = spaces.Workspace(tracker=None, client="a")
+    demos = spaces.Spaces(demo_decision, limit)
+    for _ in range(3):
+        with pytest.raises(Busy), demos.one_submission(space):
+            raise Busy("full")
+    with demos.one_submission(space):
+        assert limit.unfinished == {"a": 1}
+    assert not limit.unfinished
+    with pytest.raises(RateLimited), demos.one_submission(space):
+        pass
+
+
+def test_unfinished_submissions_are_limited_per_client_and_in_total(monkeypatch):
+    monkeypatch.setattr(clients, "MAX_PENDING", 3)
+    limit = ClientLimit(pending=2)
+    limit.submit("a")
+    limit.submit("a")
+    with pytest.raises(RateLimited):
+        limit.submit("a")
+    limit.submit("b")
+    with pytest.raises(Busy):
+        limit.submit("c")
+    limit.finish("a")
+    limit.submit("c")
+    assert len(limit.submitted["a"]) == 2
+
+
 @pytest.mark.parametrize(
     ("host", "key"),
     [
@@ -240,6 +288,8 @@ def test_a_public_address_gives_no_proxy_hint(caplog):
     [
         ("SMARTNOTICE_CLIENT_SESSIONS", "sessions", 32, 64),
         ("SMARTNOTICE_CLIENT_STARTS", "starts", 600, 10000),
+        ("SMARTNOTICE_DEMO_SUBMISSIONS", "submissions", 120, 10000),
+        ("SMARTNOTICE_DEMO_PENDING", "pending", 8, 16),
     ],
 )
 def test_the_limits_come_from_the_environment(monkeypatch, name, field, default, highest):

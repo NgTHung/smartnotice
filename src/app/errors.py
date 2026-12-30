@@ -6,12 +6,24 @@ from contextlib import contextmanager
 from .contracts import ErrorCode
 
 
+def origin(exc: BaseException) -> str:
+    """Name the type and location of an error, whose message can quote private text."""
+    frame = exc.__traceback__
+    while frame.tb_next:
+        frame = frame.tb_next
+    return f"{type(exc).__name__} at {frame.tb_frame.f_code.co_filename}:{frame.tb_lineno}"
+
+
 class TrackerError(Exception):
-    """Carry a client-safe message with its HTTP status and stable code."""
+    """Carry a client-safe message with its HTTP status and stable code.
+
+    `location` names where a model process failed, because its traceback stays there.
+    """
 
     status = 500
     code: ErrorCode = "internal"
     retry_after: int | None = None
+    location: str | None = None
 
 
 class SessionRequired(TrackerError):
@@ -132,6 +144,15 @@ class ModelUnavailable(TrackerError):
     """Report a model that failed to answer."""
 
     status, code = 503, "model_unavailable"
+
+
+class ExtractionTimeout(TrackerError):
+    """Report a notice whose extraction was stopped at the time limit."""
+
+    status, code = 503, "extraction_timeout"
+
+    def __init__(self) -> None:
+        super().__init__("Reading this notice took too long. Submit it again.")
 
 
 class Busy(TrackerError):

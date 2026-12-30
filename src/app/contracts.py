@@ -27,6 +27,7 @@ ErrorCode = Literal[
     "no_events",
     "model_invalid_output",
     "model_unavailable",
+    "extraction_timeout",
     "busy",
     "storage_unavailable",
     "internal",
