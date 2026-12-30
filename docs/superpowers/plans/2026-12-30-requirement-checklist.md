@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- Work in `D:/HCMUS/ML/smartnotice-checklist` on branch `feat/requirement-checklist`. Do not push. No attribution lines in commits.
+- Work on branch `feat/requirement-checklist` in a separate worktree. No attribution lines in commits.
 - Never send or log a profile value, answer, account name, workspace ID or key. Log an error type and HTTP status only.
 - Send a task only when it and every `basis` entry come from the web. Never send mail.
 - Every mail task is `APPLIES` from `mail-recipient` unless the student answered it.

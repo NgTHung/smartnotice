@@ -187,6 +187,24 @@ def test_refuses_an_answer_that_is_not_the_object(content):
         parse_draft(content, build_request(make_task()))
 
 
+@pytest.mark.parametrize(
+    ("expects", "rule", "kept"),
+    [
+        ("no", {"statuses": ["on_leave"]}, False),
+        ("no", {"cohort_max": 2021}, False),
+        ("no", {"excluded_statuses": ["on_leave"]}, True),
+        ("no", {"statuses": ["active"], "excluded_statuses": ["on_leave"]}, False),
+        ("yes", {"statuses": ["active"]}, True),
+    ],
+)
+def test_a_rule_that_could_be_inverted_is_dropped(expects, rule, kept):
+    # A model can describe the excluded students instead of those who qualify.
+    content = copy.deepcopy(GOOD)
+    content["items"][2] |= {"expects": expects, "profile": rule}
+    item = draft(content=content).items[2]
+    assert (item.profile is not None) == kept
+
+
 def test_twelve_items_and_six_routes_are_accepted():
     content = repeated(12)
     content["items"][11]["quote"] = "không bị kỷ luật"

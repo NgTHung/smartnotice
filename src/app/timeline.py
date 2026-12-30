@@ -365,13 +365,19 @@ class Timeline:
 
     @classmethod
     def restore(cls, snapshot: Snapshot, predict: Predictor) -> "Timeline":
-        """Rebuild a workspace from `snapshot` without rescoring stored decisions."""
+        """Rebuild a workspace from `snapshot` without rescoring stored decisions.
+
+        Mail is the exception: an earlier version scored its audience, and it needs no
+        predictor to apply. An answer of the student stays.
+        """
         times = {change.event_id: change.at for change in snapshot.changes}
         events = {}
         for task in map(_with_streams, snapshot.events):
             if task.changed_at is None:  # An older version saved it.
                 changed_at = times.get(task.id) or datetime.now(UTC)
                 task = task.model_copy(update={"changed_at": changed_at})
+            if task.source == "email":
+                task = assess(task, snapshot.profile, predict)
             events[task.id] = task
         return cls(
             predict,
@@ -802,15 +808,24 @@ class Timeline:
         return build_request(task)
 
     def store_checklist(
-        self, event_id: str, version: int, draft: ChecklistDraft, model: str
+        self,
+        event_id: str,
+        version: int,
+        request: ChecklistRequest,
+        draft: ChecklistDraft,
+        model: str,
     ) -> None:
-        """Attach the draft that was written for this version, without a new version.
+        """Attach the draft that was written for `request`, without a new version.
 
-        Raise Conflict when the task changed or was decided in the meantime. A checklist
-        that is already current stays.
+        Raise Conflict when the task changed or was decided in the meantime. A removed
+        task that a corrected notice added again has the same ID and version, so the
+        request must match too. A checklist that is already current stays.
         """
-        if self.checklist_request(event_id, version) is None:
+        current = self.checklist_request(event_id, version)
+        if current is None:
             return
+        if current != request:
+            raise Conflict("The task changed. Refresh before retrying.")
         task = self.events[event_id]
         update = {"checklist": attach(task, draft, model)}
         self.events[event_id] = task.model_copy(update=update)

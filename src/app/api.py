@@ -496,7 +496,7 @@ def create_app(
                     return described(space, tracker, event_id)
             draft = checklists.write(space.account, wanted)
             with space.use() as tracker:
-                tracker.store_checklist(event_id, ack.version, draft, checklists.model)
+                tracker.store_checklist(event_id, ack.version, wanted, draft, checklists.model)
                 spaces.publish(space)
                 return described(space, tracker, event_id)
 

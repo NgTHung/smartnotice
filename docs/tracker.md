@@ -338,7 +338,7 @@ docker compose -f compose.yaml -f compose.model.yaml up --build
 
 The [packaging record](../reports/validation-2026-12-25-applicability-model.md) lists the inputs and hashes of the current model. Its vocabulary comes from participant mail and web notices. Do not commit or share the directory before a person has reviewed that vocabulary for personal information.
 
-A stored timeline keeps its decisions when the setting changes. The next profile change rescores all of them, and a revised notice rescores its own task.
+A stored timeline keeps its decisions when the setting changes, except that mail always applies. The next profile change rescores all of them, and a revised notice rescores its own task.
 
 ## Ask about unclear tasks
 
@@ -368,7 +368,7 @@ A profile change adds a history entry and a new version only when a label or pro
 
 A profile cannot tell whether a student has 90 credits or belongs to a poor household. With a configured language model, the service splits the audience and condition of a web notice into short questions, each with a quote from the notice. The student answers them, and code derives the decision from the answers.
 
-`checklist_available` in the task detail is true when the service can write a checklist. The task is then unclear, comes from web notices only, names an audience or a condition, belongs to an account and waits for no profile field. The dashboard requests the checklist when the user opens such a task. The user can answer the general question meanwhile, and that answer wins.
+`checklist_available` in the task detail is true when the service can write a checklist. The task is then open and unclear, comes from web notices only, names an audience or a condition, belongs to an account and waits for no profile field. The dashboard requests the checklist when the user opens such a task. The user can answer the general question meanwhile, and that answer wins.
 
 ### Read a checklist
 
@@ -378,7 +378,7 @@ Each item holds a `quote` with its offsets, a `question`, the answer that `expec
 - `NOT_APPLIES` when each route has an item that is not met.
 - Otherwise the automatic decision stays. This covers `unsure` and missing answers.
 
-An item with a profile rule takes its answer from the profile unless the student answers it. `profile_answers` in the task detail lists those answers. A checklist decides nothing before the student submits it.
+An item with a profile rule takes its answer from the profile unless the student answers it. The service drops a rule from an item that expects `no`, unless the rule lists `excluded_statuses`, because a model can describe the excluded students there and reverse the decision. `profile_answers` in the task detail lists those answers. A checklist decides nothing before the student submits it.
 
 A revision keeps the checklist while the audience and condition keep their meaning and every quote remains in the notice. Otherwise `outdated` becomes true and the decision falls back to the automatic one. A new checklist takes over the answers of items with the same quote and question.
 

@@ -79,7 +79,8 @@ def store(tracker, task, *items):
     items = items or (FACULTY, CREDITS)
     content = written(items)
     request = tracker.checklist_request(task.id, task.version)
-    tracker.store_checklist(task.id, task.version, parse_draft(content, request), "model")
+    draft = parse_draft(content, request)
+    tracker.store_checklist(task.id, task.version, request, draft, "model")
     return tracker.events[task.id]
 
 
@@ -130,13 +131,14 @@ def test_storing_keeps_the_version_and_history(tracker):
 
 def test_storing_on_a_changed_task_conflicts(tracker):
     task = web(tracker)
-    draft = parse_draft(written([FACULTY, CREDITS]), tracker.checklist_request(task.id, 1))
+    request = tracker.checklist_request(task.id, 1)
+    draft = parse_draft(written([FACULTY, CREDITS]), request)
     tracker.edit(task.id, Edit(version=1, due=date(2026, 12, 20)))
     with pytest.raises(Conflict):
-        tracker.store_checklist(task.id, 1, draft, "model")
+        tracker.store_checklist(task.id, 1, request, draft, "model")
     confirm(tracker, tracker.events[task.id], "yes")
     with pytest.raises(Conflict):
-        tracker.store_checklist(task.id, 3, draft, "model")
+        tracker.store_checklist(task.id, 3, request, draft, "model")
     assert tracker.events[task.id].checklist is None
 
 
@@ -284,3 +286,39 @@ def test_the_detail_names_what_the_profile_answers(tracker):
     assert tracker.detail(task.id).profile_answers == {"a": "yes"}
     tracker.replace_profile(Student())
     assert tracker.detail(task.id).profile_answers == {}
+
+
+def test_a_draft_for_a_removed_task_does_not_fit_its_successor(tracker):
+    task = web(tracker, "Nộp đơn | Sinh viên Khoa CNTT")
+    request = tracker.checklist_request(task.id, task.version)
+    draft = parse_draft(written([FACULTY]), request)
+    tracker.remove(task.id, task.version)
+    again = web(tracker)
+    assert (again.id, again.version) == (task.id, task.version)
+    with pytest.raises(Conflict):
+        tracker.store_checklist(task.id, task.version, request, draft, "model")
+    assert tracker.events[task.id].checklist is None
+
+
+def test_a_closed_task_asks_nothing(tracker):
+    task = web(tracker)
+    tracker.edit(task.id, Edit(version=task.version, status="done"))
+    assert not tracker.wants_checklist(task.id)
+    tracker.edit(task.id, Edit(version=task.version + 1, status="open"))
+    assert tracker.wants_checklist(task.id)
+
+
+def test_mail_from_an_older_snapshot_applies(tracker):
+    task = mail(tracker)
+    saved = tracker.snapshot().model_dump(mode="json")
+    (old,) = saved["events"]
+    old["decision"] = {"label": "NOT_APPLIES", "provider": "lightgbm", "confidence": 0.97}
+
+    def fail(row):
+        raise AssertionError("Mail needs no predictor")
+
+    restored = Timeline.restore(Snapshot.model_validate(saved), fail)
+    assert restored.events == tracker.events
+    old |= {"confirmation": "no", "decision": {"label": "NOT_APPLIES", "provider": "student"}}
+    restored = Timeline.restore(Snapshot.model_validate(saved), fail)
+    assert restored.events[task.id].decision.label == "NOT_APPLIES"
