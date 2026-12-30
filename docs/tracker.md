@@ -32,7 +32,7 @@ The demo accepts one action per prepared sentence with fields separated by pipes
 | B | [Input preparation and extraction](../src/app/extraction.py) | Provide a packaged callable from `Notice` to `Annotation`. Load model artifacts once when building the service. |
 | C | [Timeline](../src/app/timeline.py), [iCalendar output](../src/app/ical.py) | Match actions, record revisions and school status changes, handle corrections and merges, and return the sorted timeline and change feed. |
 | D | [Decisions](../src/app/decisions.py), [mail snapshots](../src/app/watchers.py) | Package the fitted feature transforms with LightGBM, extend questions and connect authorized mail sources. |
-| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
+| E | [Service](../src/app/api.py), [contracts](../src/app/contracts.py), [saved workspaces](../src/app/store.py), [accounts](../src/app/accounts.py), [account database](../src/app/database.py), [web snapshots](../src/app/watchers.py), [school listings](../src/app/web_feed.py), [Compose](../compose.yaml) | Own API compatibility, user authentication, the web collector boundary, image build and deployment. The [application design](system-design-2026-12-22.md#settle-the-team-decisions) records the team decisions. |
 
 ## Use the API without the dashboard
 
@@ -45,7 +45,7 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `POST /v1/auth/login` | Exchange a username and password for a login token. |
 | `POST /v1/auth/logout` | End the login sent as the bearer token and the sessions opened with it. |
 | `GET /v1/timeline` | Return the profile, current events, ordered changes, remaining demo snapshots and the saved calendar path. Undated events sort last. |
-| `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each input needs a non-identifying stream ID. |
+| `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each of these needs a non-identifying stream ID. Send `{"kind":"url","url":"<address>"}` for a [page of a followed school](#add-a-school-page). |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
 | `GET /v1/changes?after=2` | Return transitions with a session sequence above 2. Use the last received sequence as the next cursor. |
 | `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
@@ -75,6 +75,15 @@ uv run pytest tests/test_tracker.py tests/test_watchers.py
 
 Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
 
+Accounts need a data key file, which encrypts what the service stores for them. Create it once, outside the repository and apart from the database:
+
+```powershell
+$env:SMARTNOTICE_DATA_KEY_FILE = "$HOME\.smartnotice\data.key"
+uv run smartnotice account create-key $env:SMARTNOTICE_DATA_KEY_FILE
+```
+
+Set the same variable for the service and the commands below. Without it, the service offers the demo and sessions without a login, and `POST /v1/auth/login` returns `storage_unavailable`. See [Protect stored account data](#protect-stored-account-data) for the backup and for errors at startup.
+
 ```powershell
 uv run smartnotice account add student-01
 uv run smartnotice account list
@@ -86,13 +95,18 @@ uv run smartnotice account delete student-01
 
 `add` and `reset-password` prompt for the password twice without showing it. Scripts can send one UTF-8 line with `--password-stdin`. A username has 3 to 32 characters from `a-z`, `0-9`, `.`, `_` and `-`. Choose names that do not identify a student. A password has 12 to 128 characters.
 
-With Docker, run the same commands in the container:
+With Docker, add `compose.accounts.yaml`, which mounts the key file from the path in `SMARTNOTICE_DATA_KEY_FILE`, and run the account commands in the container:
 
 ```powershell
-docker compose exec tracker /app/.venv/bin/smartnotice account add student-01
+docker compose -f compose.yaml -f compose.accounts.yaml up --build -d
+docker compose -f compose.yaml -f compose.accounts.yaml exec tracker /app/.venv/bin/smartnotice account add student-01
 ```
 
-Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
+Pass both files to every Compose command. A plain `docker compose up` starts the service without the key, and it then refuses a database that holds accounts.
+
+On a Linux host, the container user 10001 must be able to read the key file: `sudo chown 10001 <key file>`.
+
+Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. It needs a data key file. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
 
 1. Send `POST /v1/auth/login` with `{"username":"student-01","password":"..."}`. The response holds a `token` and `expires_in`, in seconds.
 2. Send `POST /v1/sessions` with `Authorization: Bearer <login token>`. Use the session token it returns for all session requests. The two tokens are not interchangeable.
@@ -106,7 +120,36 @@ Each client address can send 100 logins in 15 minutes, right or wrong, before it
 
 Behind a proxy, set `FORWARDED_ALLOW_IPS` to the [exact address of the proxy](#prepare-a-public-deployment). Otherwise all visitors share the limit of the proxy's address, and one of them can block every login. Do not use `*`, because clients could then forge their address. These limits do not stop an attacker with many addresses, so a public deployment also needs request limits at its proxy.
 
-Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/tracker/accounts.sqlite3`. It holds usernames, creation times, disabled states, salted scrypt password hashes and SHA-256 hashes of login tokens. The scrypt parameters N=2^14, r=8 and p=5 follow the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html). Each check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row.
+### Protect stored account data
+
+Accounts live in a SQLite file at `SMARTNOTICE_DATABASE`, by default `data/tracker/smartnotice.sqlite3`. Each account has a random ID that is never reused. The [schema](../src/app/database.py) links every private row to that ID, so deleting an account deletes its logins, workspace and calendar token, and a later account with the same username inherits nothing.
+
+| Data | Stored form |
+|---|---|
+| Usernames, creation and login times, disabled states | Readable |
+| Passwords | Salted scrypt hashes with N=2^14, r=8 and p=5 from the [OWASP Password Storage Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) |
+| Login tokens | SHA-256 hashes |
+| Workspace of an account | Encrypted with AES-256-GCM |
+| Calendar token of an account | Encrypted, with a SHA-256 hash for lookup |
+
+Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row. An account workspace ends 180 days after the last login. A running service deletes ended workspaces every 30 seconds, but older database backups still hold them.
+
+**No route uses account workspaces yet.** They are the storage for step 2 of the [application design](system-design-2026-12-22.md#build-in-steps). Until then, [saved workspaces](#subscribe-to-a-calendar) stay in their own unencrypted file.
+
+Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it. Copy whole lines: the ID before the colon is derived from the key, so a damaged or mixed line is refused. Save the file as UTF-8. In Windows PowerShell 5.1, `>` writes UTF-16, which the service refuses.
+
+The service refuses to start when the key file is missing or invalid, when it lacks a key that the database uses, or when the database holds accounts but `SMARTNOTICE_DATA_KEY_FILE` is not set. `add`, `reset-password` and `enable` stop for the same reasons. The error lists the IDs of missing keys, and `account list` shows under `data_keys` which accounts need them. Ended workspaces are deleted before the key check, also when it then fails, so they do not need their old key. `list`, `disable` and `delete` need no key, so an operator who lost it can still remove an account. With Docker, the service does not run without the key, so run these commands in a one-off container with the base file only:
+
+```powershell
+docker compose run --rm tracker /app/.venv/bin/smartnotice account list
+docker compose run --rm tracker /app/.venv/bin/smartnotice account delete student-01
+```
+
+The service and the account commands also stop when `SMARTNOTICE_DATABASE` and `SMARTNOTICE_STORE` name the same file.
+
+Disabling an account ends its logins and stops its calendar link. Its workspace stays until retention ends, and `enable` makes the same link work again.
+
+Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set or an `accounts.sqlite3` file is beside the database. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
 
 ## Follow changes to an event
 
@@ -157,7 +200,30 @@ Compose passes both variables to the container. An unknown source or an invalid 
 
 All sessions share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
 
-The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline on their own, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+
+### Add a school page
+
+Open `School notices` and enter the address of a notice to read its tasks into the current timeline. The service accepts pages on the site of an enabled source only, and refuses any other address before sending a request. Paste the text of other pages instead.
+
+The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address, and equivalent percent-encodings and dot segments count as one address. Addresses with and without a trailing slash count as one page only if its canonical link names one of them. The date on the page is unverified, so a deadline without a year stays unresolved.
+
+The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. When a site asks for a pause or its robots.txt cannot be read, submissions and background checks both wait until the pause ends. `paused_until` in `GET /v1/sources` shows that time.
+
+These limits apply to pages that need a request:
+
+| Limit | Scope | Response above it |
+|---|---|---|
+| 20 pages an hour | One client address and source | `rate_limited` |
+| 60 pages an hour | One source | `rate_limited` |
+| 4 pages read or waiting | One source | `busy` |
+| 1 page at a time | One workspace | `busy` |
+
+Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
+
+The redacted text of a submitted page goes to the configured extractor, and no person reviews it first.
+
+The default extractor reads only the pipe-delimited format. An ordinary school page therefore returns `invalid_input` until the service runs with a [selected model](#connect-the-selected-models).
 
 ## Subscribe to a calendar
 
@@ -186,14 +252,16 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 409 | `session_full` | Start a new session. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
+| 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `rate_limited` | Wait for the `Retry-After` seconds before starting a session. This network holds or starts too many. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network holds or starts too many sessions, or too many pages of one school were submitted, by this network or in total. |
 | 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login. The username or the client address made too many attempts. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
+| 502 | `page_unavailable` | Retry later, after the `Retry-After` seconds if given. The school site failed or asked for a pause. |
 | 503 | `model_unavailable` | Retry later. |
-| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice, the account has too many open sessions, or the extractor, session pool or login check is full. |
-| 503 | `storage_unavailable` | Tell the user that saving failed. Saving or accounts are disabled, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The workspace is importing another notice or reading a page, the account has too many open sessions, the school site is slow, or the extractor, page readers, session pool or login check is full. |
+| 503 | `storage_unavailable` | Tell the user that saving failed. Saving is disabled, accounts have no data key, the store is full or the database cannot be written. An open session keeps its data in memory; the next change or a repeated import saves it. |
 
 ## Connect the selected models
 
@@ -286,8 +354,9 @@ Login is off by default, so anyone who can reach the service can create a sessio
 | `PORT` | `8000` | Port inside the container. Compose does not pass it. |
 | `FORWARDED_ALLOW_IPS` | `127.0.0.1` | Comma-separated addresses or networks of the proxies in front of the service |
 | `SMARTNOTICE_REQUIRE_LOGIN` | `0` | `1` requires a login for every new session |
+| `SMARTNOTICE_DATABASE` | `/data/smartnotice.sqlite3` | File for [accounts and their encrypted data](#protect-stored-account-data) |
+| `SMARTNOTICE_DATA_KEY_FILE` | empty | Data key file. Accounts are off without it. |
 | `SMARTNOTICE_API_REFERENCE` | `0` | `1` serves the Swagger and ReDoc pages. Keep `0` in a public deployment. |
-| `SMARTNOTICE_ACCOUNTS` | `/data/accounts.sqlite3` | File for accounts and login hashes |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open sessions allowed per client address, from 1 to 64 |
 | `SMARTNOTICE_CLIENT_STARTS` | `600` | Sessions that one client address can start in an hour, from 1 to 10000 |
 | `SMARTNOTICE_APPLICABILITY_MODEL` | empty | Directory of the [applicability model](#load-the-applicability-model). Empty uses the demo rules. |

@@ -67,7 +67,11 @@ def calendar(tasks: Iterable[Task], *, now: datetime | None = None) -> str:
     for task in tasks:
         cancelled = task.source_status == "cancelled"
         status = "CANCELLED" if cancelled else "CONFIRMED"
-        if task.source_status == "unknown":
+        if not cancelled and (
+            task.source_status in {"unknown", "postponed"}
+            or task.status_review
+            or task.extraction_review
+        ):
             status = "TENTATIVE"
         marker = "[Hủy] " if cancelled else "[Xong] " if task.status == "done" else ""
         for name, prefix in PREFIXES.items():

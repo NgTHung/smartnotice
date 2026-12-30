@@ -643,3 +643,85 @@ def test_acknowledged_status_stays_clear_after_neutral_notice(client, remote_imp
     )
     assert response.status_code == 200
     assert not remote_import("Nộp hồ sơ theo hướng dẫn.", rows)["events"][0]["status_review"]
+
+
+@pytest.mark.parametrize("suffix", ["", "\nNộp bài | Hạn 28/12/2026"])
+def test_switch_current_page_after_other_line_changes(client, remote_import, suffix):
+    line = "Đăng ký hội thảo | Hạn 20/12/2026"
+    first = line + "\nNộp bài | Hạn 29/12/2026"
+    _post(client, first)
+    current = _post(client, line + suffix)
+    rows = [("Đăng ký hội thảo", [])]
+    assert remote_import(first, rows) == current
+    board = remote_import(line + suffix, rows)
+    task = next(t for t in board["events"] if t["action"] == "Đăng ký hội thảo")
+    assert task["extractor"] == "bamibert-space"
+    assert task["due"] is None
+
+
+def test_switch_nested_revision(client, remote_import):
+    text = "Đăng ký hội thảo | Hạn 20/12/2026"
+    original = remote_import(text, [("Đăng ký", [])])["events"][0]
+    _post(client, text)
+    (task,) = _post(client, text.replace("20/", "27/"))["events"]
+    assert task["id"] == original["id"] and task["due"] == "2026-12-27"
+
+
+def _conflicting_notice(remote_import):
+    return remote_import(
+        "Nộp hồ sơ trước 20/12/2026 hoặc 25/12/2026.",
+        [("Nộp hồ sơ", [("20/12/2026", "2026-12-20"), ("25/12/2026", "2026-12-25")])],
+    )
+
+
+def test_merge_disputed_deadline_into_undated(client, remote_import):
+    target = remote_import("Nộp hồ sơ.", [("Nộp hồ sơ", [])], stream="other")["events"][0]
+    _post(client, "Nộp hồ sơ | Hạn 20/12/2026")
+    source = next(
+        t for t in _conflicting_notice(remote_import)["events"] if t["stream"] == "course"
+    )
+    result = client.post(
+        "/v1/events/" + source["id"] + "/merge",
+        json=dict(into=target["id"], version=source["version"]),
+    )
+    assert result.status_code == 200, result.text
+    (task,) = result.json()["events"]
+    assert task["due"] == "2026-12-20" and task["review_dates"] == ["due"]
+
+
+@pytest.mark.parametrize("calendar", [True, False])
+def test_postponed_remote_date(client, remote_import, calendar):
+    action = "Đăng ký hội thảo"
+    _post(client, action + " | Tạm hoãn")
+    task = remote_import(
+        action + " ngày 27/12/2026.", [(action, [("27/12/2026", "2026-12-27")])], "EVENT_TIME"
+    )["events"][0]
+    if calendar:
+        assert "STATUS:TENTATIVE" in client.get("/v1/events/" + task["id"] + "/calendar").text
+    else:
+        board = remote_import(action + " theo hướng dẫn.", [(action, [])])
+        assert "removed" in board["changes"][-1]["alerts"]
+
+
+def test_remote_action_named_cancel(remote_import):
+    action = "Hủy học phần"
+    task = remote_import(
+        action + " trước ngày 20/12/2026.", [(action, [("20/12/2026", "2026-12-20")])]
+    )["events"][0]
+    assert not task["status_review"]
+    board = remote_import(action + " theo hướng dẫn.", [(action, [])])
+    assert "removed" in board["changes"][-1]["alerts"]
+
+
+def test_notice_agrees_with_confirmation(client, remote_import):
+    task = _conflicting_notice(remote_import)["events"][0]
+    assert (
+        client.patch(
+            "/v1/events/" + task["id"], json=dict(version=task["version"], due="2026-12-25")
+        ).status_code
+        == 200
+    )
+    board = remote_import(
+        "Nộp hồ sơ trước 25/12/2026.", [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])]
+    )
+    assert "edit_overridden" not in board["changes"][-1]["alerts"]

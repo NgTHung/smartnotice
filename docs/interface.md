@@ -134,7 +134,12 @@ Switching extractors on the same document and reference date records `reextracte
 for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
 replace its newer revision by changing extractors. Newly detected actions create tasks.
 When switching on the same document, one unambiguous nested action span can match
-an existing task in either direction. Exact matches take precedence.
+an existing task in either direction. Exact matches take precedence. Later notices
+in the same stream can use either matched wording to revise that task.
+A page that repeats a task unchanged updates the action offsets used for matching
+without adding a task version. Saved workspaces keep these offsets in
+`confirmed_actions`, keyed by task ID with the stream, document ID and action spans.
+Older workspaces without this field use the versioned task evidence.
 Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
 Repeated actions share one task. For each role, matching dates count once. Conflicting
@@ -145,8 +150,9 @@ An omitted field keeps its review flag until confirmation or a clear replacement
 A carried school status does not copy a quotation from another document.
 
 BamiBERT does not determine school status. The tracker keeps the last known status
-or uses `unknown` for new tasks (tentative in calendar exports). Cancellation and
-postponement cues set `status_review` without changing status or reassigning time roles.
+or uses `unknown` for new tasks. Calendar exports mark unknown or postponed tasks
+and tasks awaiting status or date review as `TENTATIVE`. Cancelled tasks remain
+`CANCELLED`. Cancellation and postponement cues outside annotated spans set `status_review` without changing status or reassigning time roles.
 A cancellation cue without a date keeps prior dates. A new date after postponement
 or cancellation also needs a status check, even when the dates conflict. To dismiss that warning, POST the current
 `version` and `confirm_status_review: true` to `/v1/events/{event_id}/seen`.

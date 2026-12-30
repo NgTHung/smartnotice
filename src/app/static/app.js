@@ -1,4 +1,4 @@
-import {request, startSession, connectWatcher, savedKey, rememberKey} from './api.js';
+import {request, sessions, startSession, connectWatcher, savedKey, rememberKey} from './api.js';
 import {downloadCalendar, feedLinks} from './calendar.js';
 
 const $ = selector => document.querySelector(selector);
@@ -44,7 +44,7 @@ function notify(message) {
 let importing = false;
 let refreshAfterImport = false;
 
-async function run(action, message) {
+async function run(action, message, keepDialog = () => false) {
   const owner = modal.open ? $('#dialog-body').firstElementChild : null;
   if (busy) {
     const wait = 'Another request is still running. Wait for it to finish, then try again.';
@@ -57,7 +57,7 @@ async function run(action, message) {
     const next = await action();
     if (next) {
       board = next;
-      if (owner && owner === $('#dialog-body').firstElementChild) modal.close();
+      if (!keepDialog() && owner && owner === $('#dialog-body').firstElementChild) modal.close();
       render();
     }
     if (message) notify(message);
@@ -156,7 +156,7 @@ function alertsOf(task) {
 }
 
 function previousDate(task) {
-  const moved = changesFor(task).filter(c => c.before && ['revised', 'merged'].includes(c.kind)
+  const moved = changesFor(task).filter(c => c.before && ['revised', 'reextracted', 'merged'].includes(c.kind)
     && anchor(c.before) && anchor(c.before) !== anchor(c.after)).at(-1);
   return moved && anchor(moved.before);
 }
@@ -556,9 +556,52 @@ function schoolSection(source, notices) {
   const checked = source.last_success ? ' · ' + new Date(source.last_success).toLocaleString('en-GB') : '';
   const site = Object.assign(el('a', '', new URL(source.listing_url).hostname),
     {href: source.listing_url, target: '_blank', rel: 'noopener noreferrer'});
+  const paused = source.paused_until
+    ? 'No page is read before ' + new Date(source.paused_until).toLocaleString('en-GB') + '. ' : '';
   return el('div', 'block', el('h3', '', source.institution + ' · ', site),
-    el('p', 'muted', schoolStates[source.state] + checked),
+    // During a pause no first check runs.
+    el('p', 'muted', paused + (paused && source.state === 'starting' ? '' : schoolStates[source.state] + checked)),
     notices.length ? el('ul', 'schools', ...notices.map(schoolNotice)) : el('p', 'muted', 'No notice to show yet.'));
+}
+
+function pageForm() {
+  const url = Object.assign(el('input', ''), {type: 'url', required: true, maxLength: 2000, placeholder: 'https://'});
+  const submit = el('button', 'primary', 'Read page');
+  const progress = el('p', 'muted');
+  progress.setAttribute('role', 'status');
+  // Reading takes too long to hold the busy lock, so the user can work in other dialogs.
+  const node = form(async () => {
+    const started = sessions;
+    const shown = () => modal.open && node.isConnected;
+    submit.disabled = true;
+    $('.error').textContent = '';
+    progress.textContent = 'Reading the page. This can take half a minute…';
+    try {
+      const added = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
+      // The board already holds what the user did meanwhile. A newer last change is this page's.
+      const last = added.changes.at(-1);
+      const change = last?.seq > (board.changes.at(-1)?.seq ?? 0) ? last : null;
+      while (busy) await new Promise(resolve => setTimeout(resolve, 100));
+      if (started !== sessions) return;
+      // Another action can have changed the timeline since the server answered.
+      await run(async () => {
+        const next = await request('timeline');
+        if (change && shown()) {
+          filter = 'All';
+          selected = change.event_id;
+        }
+        return next;
+      }, change ? 'School page read' : 'Nothing changed on this page', () => !shown());
+    } catch (error) {
+      if (started !== sessions) return;
+      if (shown()) $('.error').textContent = error.message;
+      else notify(error.message);
+    } finally {
+      submit.disabled = false;
+      progress.textContent = '';
+    }
+  }, el('label', '', 'Add tasks from a page of these schools', url), progress, submit);
+  return node;
 }
 
 const showSchools = () => run(async () => {
@@ -566,8 +609,9 @@ const showSchools = () => run(async () => {
   const notices = await Promise.all(list.map(source => request('sources/' + source.id + '/notices')));
   dialog('School notices', el('p', 'muted', list.length
     ? 'Collected automatically from public pages. Open the original before acting: dates are not verified, ' +
-      'and these notices do not change your timeline.'
+      'and these notices change your timeline only when you add their address here.'
     : 'This server does not follow any school page.'),
+    ...(list.length ? [pageForm()] : []),
     el('div', 'school-list', ...list.map((source, i) => schoolSection(source, notices[i]))));
 });
 
