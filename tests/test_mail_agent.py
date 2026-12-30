@@ -78,6 +78,14 @@ def test_a_name_known_only_from_the_header_is_masked():
     assert prepare_upload(raw, KEY).text == "Hồ sơ của [NAME] đã được duyệt."
 
 
+def test_a_personal_greeting_and_password_are_masked():
+    raw = mail(body="Hi Bích,\r\nMật khẩu đăng nhập: q7abc4x9").replace(
+        "Trần Thị Bích".encode(), Header("Trần Thị Bích", "utf-8").encode().encode()
+    )
+    text = prepare_upload(raw, KEY).text
+    assert "Bích" not in text and "q7abc4x9" not in text
+
+
 def test_stream_follows_the_thread_and_needs_the_local_key():
     first = prepare_upload(mail(1), KEY).stream
     reply = mail(2, extra="In-Reply-To: <1@example.invalid>\r\n")

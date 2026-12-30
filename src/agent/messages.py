@@ -43,7 +43,7 @@ def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
         raise MailRejected("too_large")
     try:
         message = parse_email_details(raw)
-        privacy = PrivacyRules()
+        privacy = PrivacyRules(personal_mail=True)
         privacy.learn(message.identities, message.text)
         text, count, _ = prepare_text(message.text, privacy)
     except (ValueError, LookupError):
