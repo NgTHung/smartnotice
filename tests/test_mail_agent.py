@@ -1,0 +1,447 @@
+"""Verify the local mail agent with synthetic mail and a fake IMAP server."""
+
+import imaplib
+import json
+import os
+import ssl
+from datetime import date
+from email.header import Header
+
+import keyring.backends.fail
+import keyring.backends.null
+import pytest
+from imap_server import FakeImap
+from keyring.backend import KeyringBackend
+from smartnotice.agent import cli as agent_cli
+from smartnotice.agent.delivery import ServiceRefused, deliver
+from smartnotice.agent.errors import AgentError, MailRejected
+from smartnotice.agent.messages import MAX_RAW_BYTES, prepare_upload
+from smartnotice.agent.secrets import SecretStore, system_backend
+from smartnotice.agent.sources import FolderSource, GmailSource, connect_gmail, encode_label
+from smartnotice.agent.state import AgentState
+from smartnotice.cli import main
+
+KEY = b"k" * 32
+START = date(2026, 12, 1)
+USER, PASSWORD = "student@example.invalid", "abcdefghijklmnop"
+
+
+def mail(number=1, body="Nộp hồ sơ trước ngày 05/01/2027.", extra=""):
+    return (
+        f"Message-ID: <{number}@example.invalid>\r\n{extra}"
+        "From: Phòng Đào tạo <office@example.invalid>\r\n"
+        "To: Trần Thị Bích <20999999@student.hcmus.edu.vn>\r\n"
+        "Subject: Private subject\r\n"
+        "Date: Wed, 30 Dec 2026 08:00:00 +0700\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n"
+        "Content-Transfer-Encoding: 8bit\r\n\r\n"
+        f"{body}\r\n"
+    ).encode()
+
+
+# Uploads
+
+
+def test_upload_holds_redacted_text_and_no_header_or_attachment():
+    raw = (
+        "Message-ID: <1@example.invalid>\r\n"
+        "From: Phòng Đào tạo <office@example.invalid>\r\n"
+        "To: Trần Thị Bích <20999999@student.hcmus.edu.vn>\r\n"
+        "Subject: Private subject\r\nDate: Wed, 30 Dec 2026 08:00:00 +0700\r\n"
+        'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+        "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+        "Chào Trần Thị Bích, MSSV 20999999. Nộp đơn trước 05/01/2027.\r\n"
+        "--b\r\nContent-Type: text/plain; name=secret.txt\r\n"
+        "Content-Disposition: attachment; filename=secret.txt\r\n\r\nAttached secret\r\n--b--\r\n"
+    ).encode()
+    upload = prepare_upload(raw, KEY)
+    sent = upload.model_dump_json()
+    assert "Nộp đơn trước 05/01/2027." in upload.text
+    assert upload.reference_date == date(2026, 12, 30)
+    assert upload.redaction_count >= 2
+    for private in ("Bích", "20999999", "office", "example.invalid", "subject", "secret"):
+        assert private not in sent
+    assert set(upload.model_dump()) == {
+        "text",
+        "redaction_count",
+        "reference_date",
+        "stream",
+        "parser_warnings",
+        "filter_version",
+    }
+
+
+def test_a_name_known_only_from_the_header_is_masked():
+    raw = mail(body="Hồ sơ của Khánh Vy đã được duyệt.").replace(
+        "Trần Thị Bích".encode(), Header("Khánh Vy", "utf-8").encode().encode()
+    )
+    assert prepare_upload(raw, KEY).text == "Hồ sơ của [NAME] đã được duyệt."
+
+
+def test_stream_follows_the_thread_and_needs_the_local_key():
+    first = prepare_upload(mail(1), KEY).stream
+    reply = mail(2, extra="In-Reply-To: <1@example.invalid>\r\n")
+    assert prepare_upload(reply, KEY).stream == first
+    assert prepare_upload(mail(2), KEY).stream != first
+    assert prepare_upload(mail(1), b"x" * 32).stream != first
+
+
+@pytest.mark.parametrize(
+    ("raw", "code"),
+    [
+        (b"Message-ID: <a@example.invalid>\r\n\r\n", "unreadable"),
+        (mail(body="từ " * 6000), "too_long"),
+        (b"x" * (MAX_RAW_BYTES + 1), "too_large"),
+    ],
+    ids=["empty", "long", "large"],
+)
+def test_unusable_mail_has_a_code(raw, code):
+    with pytest.raises(MailRejected) as caught:
+        prepare_upload(raw, KEY)
+    assert caught.value.code == code
+
+
+# Folder
+
+
+def folder(tmp_path, *bodies):
+    path = tmp_path / "mail"
+    path.mkdir()
+    for index, raw in enumerate(bodies):
+        file = path / f"{len(bodies) - index}.eml"
+        file.write_bytes(raw)
+        os.utime(file, (1_798_000_000 + index, 1_798_000_000 + index))
+    return path
+
+
+def test_folder_reads_oldest_first_and_skips_files_before_the_start(tmp_path):
+    path = folder(tmp_path, mail(1), mail(2), mail(3))
+    os.utime(path / "3.eml", (1_600_000_000, 1_600_000_000))
+    (path / "note.txt").write_text("ignored")
+    with FolderSource(path, START) as source:
+        assert [item.read() for item in source.items()] == [mail(2), mail(3)]
+
+
+def test_a_locked_file_is_tried_again(tmp_path, monkeypatch):
+    path = folder(tmp_path, mail(1), mail(2))
+    current, read = state(tmp_path), FolderSource._read
+
+    def locked(file):
+        if file.name == "2.eml":
+            raise MailRejected("file_unavailable", final=False)
+        return read(file)
+
+    with FolderSource(path, START) as source:
+        monkeypatch.setattr(source, "_read", locked)
+        assert deliver(source, current, KEY, lambda _: None, lambda: None) == {
+            "file_unavailable": 1,
+            "sent": 1,
+        }
+        monkeypatch.undo()
+        assert deliver(source, current, KEY, lambda _: None, lambda: None) == {"sent": 1}
+
+
+def test_a_missing_folder_is_reported(tmp_path):
+    with pytest.raises(AgentError, match="folder"):
+        FolderSource(tmp_path / "none", START).__enter__()
+
+
+# Gmail
+
+
+def gmail(server, label="SmartNotice", password=PASSWORD):
+    return GmailSource(
+        USER, password, label, START, connect=lambda: imaplib.IMAP4("127.0.0.1", server.port)
+    )
+
+
+def test_gmail_reads_one_label_oldest_first_without_changing_it():
+    labels = {"SmartNotice": [(5, mail(5)), (9, mail(9))], "INBOX": [(1, mail(1))]}
+    with FakeImap(labels) as server, gmail(server) as source:
+        items = list(source.items())
+        assert [item.read() for item in items] == [mail(5), mail(9)]
+        assert len({item.key for item in items}) == 2
+    assert 'EXAMINE "SmartNotice"' in server.commands
+    assert "UID SEARCH SINCE 01-Dec-2026" in server.commands
+    fetches = [c for c in server.commands if "BODY" in c]
+    assert fetches and all("BODY.PEEK[]" in c for c in fetches)
+    used = {c.split()[0] if not c.startswith("UID") else c.split()[1] for c in server.commands}
+    assert used == {"CAPABILITY", "LOGIN", "EXAMINE", "SEARCH", "FETCH", "LOGOUT"}
+
+
+def test_gmail_does_not_download_oversized_mail():
+    with FakeImap({"SmartNotice": [(5, MAX_RAW_BYTES + 1)]}) as server, gmail(server) as source:
+        with pytest.raises(MailRejected) as caught:
+            next(iter(source.items())).read()
+    assert caught.value.code == "too_large"
+    assert not [c for c in server.commands if "BODY" in c]
+
+
+def test_gmail_reports_a_message_that_disappeared():
+    with FakeImap({"SmartNotice": [(5, mail())]}) as server, gmail(server) as source:
+        item = next(iter(source.items()))
+        source._fetch = lambda *_: None
+        with pytest.raises(MailRejected) as caught:
+            item.read()
+    assert caught.value.code == "gone"
+
+
+def test_gmail_login_errors_hide_the_server_text_and_password():
+    with FakeImap({"SmartNotice": []}) as server:
+        with pytest.raises(AgentError) as caught:
+            gmail(server, password="wrong").__enter__()
+    assert "app password" in str(caught.value)
+    assert "Invalid credentials" not in str(caught.value)
+    assert "wrong" not in repr(gmail(server, password="wrong"))
+
+
+def test_gmail_reports_a_missing_label_and_a_lost_connection():
+    with FakeImap({"INBOX": []}) as server:
+        with pytest.raises(AgentError, match="label"):
+            gmail(server).__enter__()
+    with pytest.raises(AgentError, match="reach"):
+        gmail(server).__enter__()
+
+
+@pytest.mark.parametrize(
+    ("label", "encoded"),
+    [
+        ("SmartNotice", '"SmartNotice"'),
+        ("R&D", '"R&-D"'),
+        ("Trường", '"Tr&AbAe3Q-ng"'),
+        ('a"b\\c', '"a\\"b\\\\c"'),
+        ("台北", '"&U,BTFw-"'),
+    ],
+)
+def test_labels_use_imap_utf7(label, encoded):
+    assert encode_label(label) == encoded
+
+
+def test_labels_cannot_inject_commands():
+    with pytest.raises(AgentError):
+        encode_label("a\r\nx DELETE b")
+
+
+def test_gmail_connection_verifies_the_certificate(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", lambda host, **options: seen.update(options, h=host))
+    connect_gmail()
+    assert seen["h"] == "imap.gmail.com"
+    assert seen["ssl_context"].verify_mode == ssl.CERT_REQUIRED
+    assert seen["ssl_context"].check_hostname
+    assert seen["timeout"]
+
+
+# State and delivery
+
+
+def state(tmp_path, connector="folder", target="mail"):
+    return AgentState(connector=connector, target=target, since=START)
+
+
+def test_state_round_trips_without_message_content(tmp_path):
+    path = tmp_path / "private" / "agent.json"
+    saved = state(tmp_path)
+    saved.finished.add("abc")
+    saved.save(path)
+    assert AgentState.load(path) == saved
+    assert set(json.loads(path.read_text(encoding="utf-8"))) == {
+        "connector",
+        "target",
+        "since",
+        "finished",
+    }
+    path.write_text("{", encoding="utf-8")
+    with pytest.raises(AgentError):
+        AgentState.load(path)
+
+
+def test_delivery_continues_past_rejected_mail_and_does_not_repeat_it(tmp_path):
+    path = folder(tmp_path, mail(1), b"\r\n", mail(2), mail(3))
+    current, saves, texts = state(tmp_path), [], []
+
+    def send(upload):
+        texts.append(upload)
+        if len(texts) == 2:
+            raise ServiceRefused("no_events")
+
+    def run():
+        with FolderSource(path, START) as source:
+            return deliver(source, current, KEY, send, lambda: saves.append(len(current.finished)))
+
+    assert run() == {"sent": 2, "unreadable": 1, "no_events": 1}
+    assert saves == [1, 2, 3, 4]
+    assert run() == {}
+    assert len(texts) == 3
+
+
+def test_delivery_stops_when_the_service_fails_and_repeats_that_message(tmp_path):
+    path = folder(tmp_path, mail(1), mail(2))
+    current, streams = state(tmp_path), []
+
+    def send(upload):
+        streams.append(upload.stream)
+        if len(streams) == 1:
+            raise ConnectionError
+
+    with FolderSource(path, START) as source:
+        with pytest.raises(ConnectionError):
+            deliver(source, current, KEY, send, lambda: None)
+        assert not current.finished
+        assert deliver(source, current, KEY, send, lambda: None) == {"sent": 2}
+    assert streams[0] == streams[1] != streams[2]
+
+
+def test_a_changed_file_is_delivered_again(tmp_path):
+    path = folder(tmp_path, mail(1)[:-10])
+    current = state(tmp_path)
+    with FolderSource(path, START) as source:
+        deliver(source, current, KEY, lambda _: None, lambda: None)
+        (path / "1.eml").write_bytes(mail(1))
+        assert deliver(source, current, KEY, lambda _: None, lambda: None) == {"sent": 1}
+
+
+# Secrets
+
+
+class MemoryKeyring(KeyringBackend):
+    priority = 1
+
+    def __init__(self):
+        super().__init__()
+        self.values = {}
+
+    def get_password(self, service, username):
+        return self.values.get((service, username))
+
+    def set_password(self, service, username, password):
+        self.values[service, username] = password
+
+    def delete_password(self, service, username):
+        del self.values[service, username]
+
+
+def test_the_stream_key_is_random_and_stable():
+    store = SecretStore(MemoryKeyring())
+    assert store.stream_key() == store.stream_key()
+    assert len(store.stream_key()) == 32
+    assert store.stream_key() != SecretStore(MemoryKeyring()).stream_key()
+
+
+@pytest.mark.parametrize("module", [keyring.backends.fail, keyring.backends.null])
+def test_the_agent_refuses_stores_outside_the_operating_system(module):
+    with pytest.raises(AgentError, match="credential store"):
+        system_backend(module.Keyring())
+    with pytest.raises(AgentError, match="credential store"):
+        system_backend(MemoryKeyring())
+
+
+# Commands
+
+
+@pytest.fixture
+def agent(tmp_path, monkeypatch):
+    backend = MemoryKeyring()
+    monkeypatch.setattr(agent_cli, "open_store", lambda: SecretStore(backend))
+    path = tmp_path / "state" / "agent.json"
+
+    def run(*args):
+        main(["agent", "--state", str(path), *args])
+
+    run.path, run.backend = path, backend
+    return run
+
+
+def test_folder_can_be_connected_previewed_and_disconnected(agent, tmp_path, capsys):
+    path = folder(tmp_path, mail(1, body="Chào Trần Thị Bích. Nộp đơn."), b"\r\n")
+    agent("connect", "folder", str(path))
+    capsys.readouterr()
+    agent("preview")
+    shown = capsys.readouterr().out
+    assert "Nộp đơn." in shown and "unreadable" in shown
+    assert "Bích" not in shown and "Private subject" not in shown
+    assert not AgentState.load(agent.path).finished
+    agent("status")
+    assert "folder" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        agent("connect", "folder", str(path))
+    agent("disconnect")
+    assert not agent.path.exists()
+    with pytest.raises(SystemExit):
+        agent("preview")
+
+
+def test_gmail_credentials_stay_in_the_credential_store(agent, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda _: USER)
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: "abcd efgh ijkl mnop")
+    with FakeImap({"SmartNotice": [(5, mail())]}) as server:
+        monkeypatch.setattr(
+            "smartnotice.agent.sources.connect_gmail",
+            lambda: imaplib.IMAP4("127.0.0.1", server.port),
+        )
+        agent("connect", "gmail", "--label", "SmartNotice")
+        agent("preview")
+        agent("status")
+    shown = capsys.readouterr().out + agent.path.read_text(encoding="utf-8")
+    assert "Nộp hồ sơ" in shown
+    assert USER not in shown and "abcd" not in shown
+    assert any(PASSWORD in value for value in agent.backend.values.values())
+    agent("disconnect")
+    assert not any(PASSWORD in value for value in agent.backend.values.values())
+
+
+def test_older_gmail_is_explained_and_can_be_included(agent, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda _: USER)
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: PASSWORD)
+    with FakeImap({"SmartNotice": [(5, mail())]}) as server:
+        server.arrived[5] = date(2020, 10, 22)
+        monkeypatch.setattr(
+            "smartnotice.agent.sources.connect_gmail",
+            lambda: imaplib.IMAP4("127.0.0.1", server.port),
+        )
+        agent("connect", "gmail")
+        capsys.readouterr()
+        agent("preview")
+        shown = capsys.readouterr().out
+        assert "0 waiting" in shown and "1 older" in shown and "agent since" in shown
+        agent("since", "2020-10-01")
+        capsys.readouterr()
+        agent("preview")
+        shown = capsys.readouterr().out
+        assert "Nộp hồ sơ" in shown and "older" not in shown
+
+
+def test_older_files_are_explained_and_can_be_included(agent, tmp_path, capsys):
+    path = folder(tmp_path, mail(1))
+    os.utime(path / "1.eml", (1_600_000_000, 1_600_000_000))
+    agent("connect", "folder", str(path))
+    agent("preview")
+    assert "1 older" in capsys.readouterr().out
+    agent("since", "2020-09-01")
+    agent("preview")
+    assert "Nộp hồ sơ" in capsys.readouterr().out
+
+
+def test_changing_the_start_keeps_finished_messages(agent, tmp_path):
+    agent("connect", "folder", str(folder(tmp_path, mail(1))))
+    saved = AgentState.load(agent.path)
+    saved.finished.add("abc")
+    saved.save(agent.path)
+    agent("since", "2026-10-01")
+    changed = AgentState.load(agent.path)
+    assert changed.since == date(2026, 10, 1) and changed.finished == {"abc"}
+    with pytest.raises(SystemExit):
+        agent("since", "01/10/2026")
+
+
+def test_a_failed_gmail_login_saves_nothing(agent, monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda _: USER)
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: "wrong")
+    with FakeImap({"SmartNotice": []}) as server:
+        monkeypatch.setattr(
+            "smartnotice.agent.sources.connect_gmail",
+            lambda: imaplib.IMAP4("127.0.0.1", server.port),
+        )
+        with pytest.raises(SystemExit):
+            agent("connect", "gmail")
+    assert not agent.path.exists() and not agent.backend.values

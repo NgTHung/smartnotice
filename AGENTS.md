@@ -55,6 +55,7 @@ The installed package is `smartnotice`, mapped directly to `src/` by setuptools.
 |---|---|
 | `src/cli.py` | Argument handling and command orchestration |
 | `src/schemas.py`, `src/io.py` | Persisted record types and UTF-8 JSONL I/O |
+| `src/agent/` | Read-only mail connectors, local redaction, credentials and delivery state on the student's computer |
 | `src/collectors/` | Source acquisition, consent references, and request policy |
 | `src/parsers/` | MIME and HTML body extraction |
 | `src/preprocessing/` | Normalization, privacy filtering, dates, segmentation, and grouping |

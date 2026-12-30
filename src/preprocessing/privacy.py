@@ -23,6 +23,9 @@ from smartnotice.preprocessing.names import (
 )
 from smartnotice.preprocessing.urls import inspect_url
 
+# Raise this number when a rule changes. Mail agents send it with each upload.
+FILTER_VERSION = 1
+
 DEFAULT_STUDENT_DOMAINS = {"student.hcmus.edu.vn", "sv.hcmus.edu.vn", "clc.fitus.edu.vn"}
 
 

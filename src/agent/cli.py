@@ -1,0 +1,124 @@
+"""Connect one mail folder and preview the text that would leave the computer."""
+
+import argparse
+import getpass
+import re
+from datetime import date, timedelta
+from pathlib import Path
+
+from .errors import AgentError, MailRejected
+from .messages import prepare_upload
+from .secrets import SecretStore, system_backend
+from .sources import FolderSource, GmailSource, MailSource
+from .state import AgentState, default_path
+
+FIRST_DAYS = 30
+
+
+def open_store() -> SecretStore:
+    """Open the credential store of the operating system."""
+    return SecretStore(system_backend())
+
+
+def add_parser(commands: argparse._SubParsersAction) -> None:
+    """Add the `agent` command to the main parser."""
+    agent = commands.add_parser("agent", help="Read school mail on this computer")
+    agent.add_argument("--state", type=Path, default=default_path(), help="State file to use")
+    actions = agent.add_subparsers(dest="action", required=True)
+    connect = actions.add_parser("connect", help="Choose the mail to read")
+    connectors = connect.add_subparsers(dest="connector", required=True)
+    folder = connectors.add_parser("folder", help="Read exported .eml files")
+    folder.add_argument("path", type=Path)
+    gmail = connectors.add_parser("gmail", help="Read one label with an app password")
+    gmail.add_argument("--label", default="SmartNotice")
+    preview = actions.add_parser("preview", help="Print the redacted text of waiting mail")
+    preview.add_argument("--limit", type=int, default=10, help="Messages to print, oldest first")
+    since = actions.add_parser("since", help="Change the start date and keep the connection")
+    since.add_argument("date", type=date.fromisoformat, help="First day to read, YYYY-MM-DD")
+    actions.add_parser("status", help="Show the connected mail")
+    actions.add_parser("disconnect", help="Delete the mailbox credential and the state")
+
+
+def _source(state: AgentState, store: SecretStore) -> MailSource:
+    if state.connector == "folder":
+        return FolderSource(Path(state.target), state.since)
+    return GmailSource(*store.mailbox(), state.target, state.since)
+
+
+def _connect(args: argparse.Namespace) -> None:
+    if args.state.exists():
+        raise AgentError("Mail is already connected. Run `smartnotice agent disconnect` first")
+    since = date.today() - timedelta(days=FIRST_DAYS)
+    store = open_store()
+    if args.connector == "folder":
+        target = str(args.path.resolve())
+        with FolderSource(Path(target), since):
+            pass
+    else:
+        target = args.label
+        address = input("Gmail address: ").strip()
+        if not re.fullmatch(r"[^\s@\"\\]+@[^\s@\"\\]+", address):
+            raise AgentError("Enter a complete email address")
+        # Google shows the app password in four groups, but the spaces are not part of it.
+        password = "".join(getpass.getpass("App password: ").split())
+        with GmailSource(address, password, target, since):
+            pass
+        store.save_mailbox(address, password)
+    AgentState(connector=args.connector, target=target, since=since).save(args.state)
+    print(f"Connected {args.connector} for mail since {since}. Run `smartnotice agent preview`.")
+
+
+def _preview(args: argparse.Namespace) -> None:
+    if args.limit < 1:
+        raise AgentError("--limit must be at least 1")
+    state = AgentState.load(args.state)
+    store = open_store()
+    key = store.stream_key()
+    with _source(state, store) as source:
+        listed = list(source.items())
+        older = source.total() - len(listed)
+        waiting = [item for item in listed if item.key not in state.finished]
+        for number, item in enumerate(waiting[: args.limit], 1):
+            print(f"--- Message {number} of {len(waiting)}")
+            try:
+                upload = prepare_upload(item.read(), key)
+            except MailRejected as exc:
+                print(f"Not sent: {exc.code}")
+                continue
+            print(f"Date: {upload.reference_date or 'missing'}")
+            print(f"Replaced identifiers: {upload.redaction_count}\n")
+            print(upload.text)
+    print(f"--- {len(waiting)} waiting. The filter can miss names, so check the text above.")
+    if older > 0:
+        print(f"Skipped {older} older messages that arrived before {state.since}.")
+        print("Run `smartnotice agent since YYYY-MM-DD` to include them.")
+
+
+def _since(args: argparse.Namespace) -> None:
+    state = AgentState.load(args.state)
+    state.since = args.date
+    state.save(args.state)
+    print(f"The agent reads mail since {state.since}.")
+
+
+def _status(args: argparse.Namespace) -> None:
+    state = AgentState.load(args.state)
+    print(f"Connector: {state.connector}\nFolder or label: {state.target}")
+    print(f"Mail since: {state.since}\nFinished messages: {len(state.finished)}")
+
+
+def _disconnect(args: argparse.Namespace) -> None:
+    open_store().delete_mailbox()
+    args.state.unlink(missing_ok=True)
+    print("Disconnected. Revoke the app password in the Google account if you created one.")
+
+
+def run(args: argparse.Namespace) -> None:
+    """Run one agent action. Raise AgentError with a message that is safe to show."""
+    {
+        "connect": _connect,
+        "preview": _preview,
+        "since": _since,
+        "status": _status,
+        "disconnect": _disconnect,
+    }[args.action](args)
