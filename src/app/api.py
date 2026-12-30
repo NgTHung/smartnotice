@@ -202,7 +202,7 @@ def create_app(
     """
     limit = clients or ClientLimit()
     if require_login and accounts is None:
-        raise ValueError("require_login needs accounts")
+        raise ValueError("SMARTNOTICE_REQUIRE_LOGIN needs accounts and SMARTNOTICE_DATA_KEY_FILE")
     sessions: dict[str, _SessionState] = {}
     saved: dict[str, _Workspace] = {}
     guard = Lock()
@@ -254,9 +254,10 @@ def create_app(
                 if id(space) not in live:
                     del saved[key_hash]
             limit.purge()
-        if store:
+        for storage in (store, accounts):
             try:
-                store.purge()
+                if storage:
+                    storage.purge()
             except (sqlite3.Error, OSError) as exc:
                 # Expired rows are deleted on the next access; memory cleanup must continue.
                 logger.warning("storage_unavailable: %s", _origin(exc))
@@ -406,7 +407,7 @@ def create_app(
     Current = Annotated[_SessionState, Depends(current)]
 
     def logged_in(credentials: Credentials) -> tuple[str, str]:
-        """Return the hash of a valid login token and its username."""
+        """Return the hash of a valid login token and its account ID."""
         login = token_hash(credentials.credentials) if credentials else ""
         account = accounts.owner(login) if accounts else None
         if account is None:
@@ -700,12 +701,21 @@ def create_app(
     return app
 
 
-app = create_app(
-    predict=predictor_from_env(),
-    store=Store.from_env(),
-    accounts=Accounts.from_env(),
-    schools=WebFeed.from_env(),
-    clients=ClientLimit.from_env(),
-    require_login=login_required_from_env(),
-    api_reference=flag_from_env("SMARTNOTICE_API_REFERENCE"),
-)
+def __getattr__(name: str) -> FastAPI:
+    """Build the configured `app` on first use, as in `uvicorn smartnotice.app.api:app`.
+
+    Importing this module opens no operator file, so tests and tools can use
+    `create_app` whatever the environment holds. Unsafe settings raise ValueError here.
+    """
+    if name != "app":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()["app"] = service = create_app(
+        predict=predictor_from_env(),
+        store=Store.from_env(),
+        accounts=Accounts.from_env(),
+        schools=WebFeed.from_env(),
+        clients=ClientLimit.from_env(),
+        require_login=login_required_from_env(),
+        api_reference=flag_from_env("SMARTNOTICE_API_REFERENCE"),
+    )
+    return service
