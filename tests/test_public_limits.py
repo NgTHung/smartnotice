@@ -272,10 +272,18 @@ def test_the_limits_come_from_the_environment(monkeypatch, name, field, default,
         assert value not in str(error.value).split()
 
 
-def test_a_wrong_limit_stops_the_default_service():
+def isolated(tmp_path, **settings):
+    """Return an environment without the operator's settings, database or key."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SMARTNOTICE_")}
+    env["SMARTNOTICE_STORE"] = str(tmp_path / "workspaces.sqlite3")
+    env["SMARTNOTICE_DATABASE"] = str(tmp_path / "smartnotice.sqlite3")
+    return env | settings
+
+
+def test_a_wrong_limit_stops_the_default_service(tmp_path):
     result = subprocess.run(
-        [sys.executable, "-c", "import smartnotice.app.api"],
-        env=os.environ | {"SMARTNOTICE_CLIENT_SESSIONS": "0"},
+        [sys.executable, "-c", "from smartnotice.app.api import app"],
+        env=isolated(tmp_path, SMARTNOTICE_CLIENT_SESSIONS="0"),
         capture_output=True,
         text=True,
         timeout=60,
@@ -332,11 +340,7 @@ def test_the_api_reference_pages_may_load_their_scripts_when_enabled():
     ("value", "status"), [(None, 404), ("", 404), ("0", 404), ("1", 200), ("yess", None)]
 )
 def test_the_default_service_reads_the_api_reference_setting(tmp_path, value, status):
-    env = os.environ | {
-        "SMARTNOTICE_STORE": str(tmp_path / "workspaces.sqlite3"),
-        "SMARTNOTICE_ACCOUNTS": str(tmp_path / "accounts.sqlite3"),
-    }
-    env.pop("SMARTNOTICE_API_REFERENCE", None)
+    env = isolated(tmp_path)
     if value is not None:
         env["SMARTNOTICE_API_REFERENCE"] = value
     code = (
