@@ -165,7 +165,7 @@ function sourceName(e) {
 function mailLocation(e) {
   return e.place || '';
 }
-export function reasonToCheck(e) {
+function reasonToCheck(e) {
   return e.task.question?.prompt || e.condition || 'Cần đối chiếu điều kiện trong thông báo.';
 }
 export function addDate(e, save) {
@@ -190,7 +190,7 @@ export function addDate(e, save) {
   };
 }
 
-export function reviewMail(e, editing, save) {
+export function reviewMail(e, save) {
   const personal = e.src >= 2,
     meeting = personal || e.kind === 'event';
   const issue = !e.day ? 'Hãy bổ sung ngày theo thông báo. ' : '';
@@ -201,7 +201,7 @@ export function reviewMail(e, editing, save) {
     : issue + (result(e) === 1 ? reasonToCheck(e) : '');
   const source = sourcePanel(e);
   show(
-    editing ? 'Chỉnh sửa sự kiện' : 'Kiểm tra email',
+    'Chỉnh sửa sự kiện',
     `<div class="reviewLayout">
  ${source}
  <form id="reviewMail" class="stack ${source ? '' : 'singleEdit'}">
@@ -216,7 +216,7 @@ export function reviewMail(e, editing, save) {
  <label class="field" id="endHour">Kết thúc<input type="time" name="to" value="${e.to || ''}"></label></div>
  <label class="field uncertain">Vị trí<input name="place" placeholder="Chưa rõ vị trí" value="${esc(personal ? e.where : mailLocation(e))}"></label>
  <p role="alert" class="alert"></p>
- <div class="actions">${btn(editing ? 'returnDetail:' + e.id : 'close', 'Hủy', 'box')}<button class="primary">${icon('calendar')} Cập nhật lịch</button></div>
+ <div class="actions">${btn('returnDetail:' + e.id, 'Hủy', 'box')}<button class="primary">${icon('calendar')} Cập nhật lịch</button></div>
  </form></div>`
   );
   const f = el('#reviewMail');

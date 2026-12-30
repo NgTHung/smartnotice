@@ -30,11 +30,13 @@ Open the avatar to edit admission year, degree level, major, program and student
 
 ## Manage a personal calendar
 
-Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits and academic profile changes use the session API. Only the advanced import under `Nguồn tin` sends email bytes to that API, with a consent reference.
+On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `Hộp tin` → `Cần chú ý` across all dates and calendar filters. Both count each open school event once if it lacks a date, has unclear eligibility or has a pending merge suggestion. The button is yellow while any events need review and green at zero. The badge on the `Hộp tin` tab counts unread changes separately.
 
-Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place.
+Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place. An event stays on both review lists until all outstanding issues are resolved or the task is closed.
 
-Open `Hộp tin` to review uncertain email tasks. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
+Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits for school events and academic profile changes use the session API.
+
+Select `Kiểm tra` to review a school event. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
 ## Check for timeline updates
 
@@ -42,7 +44,7 @@ Under `Nguồn tin`, select the activity count next to a source to see its event
 
 `Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline only when it finds changes. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
 
-Run `uv run node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, email review grouping and refresh behavior. The app itself runs directly from FastAPI.
+Run `uv run node --test tests/frontend.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, calendar and inbox review counts, and refresh behavior. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 

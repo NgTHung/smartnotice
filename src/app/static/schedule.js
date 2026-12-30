@@ -27,6 +27,8 @@ import {
   esc,
   result,
   timeLabel,
+  reviewReasons,
+  reviewQueue,
   statusText,
 } from './model.js';
 let changed = false,
@@ -173,8 +175,8 @@ function visibleEvents(events) {
         a.id.localeCompare(b.id)
     );
 }
-function reviewItem(e, calendarRow = false) {
-  const details = ['Thiếu ngày'];
+export function reviewItem(e, calendarRow = false) {
+  const details = [reviewReasons(e)];
   if (calendarRow) {
     details.unshift(sources[e.src]);
     if (e.day) details.push(fmt(e.day));
@@ -193,12 +195,12 @@ function reviewList(events) {
   return events.map((e) => `<div class="row">
     ${reviewItem(e, true)}
     ${e.day ? '' : btn('addDate:' + e.id, 'Bổ sung ngày', 'soft', 'Bổ sung ngày cho ' + e.title)}
-  </div>`).join('') || '<p class="empty">Không có sự kiện chưa có ngày.</p>';
+  </div>`).join('') || '<p class="empty">Không có sự kiện cần kiểm tra.</p>';
 }
 
 export function calendar(events, cursor, view, now, expanded = false) {
   const data = visibleEvents(events);
-  const pending = events.filter((e) => e.task && !e.done && !e.day);
+  const pending = reviewQueue(events).flat();
   const dayOnly = view === 2 && +cursor === +now;
   const start = plus(cursor, -weekday(cursor)),
     end = plus(start, 6);
@@ -221,12 +223,12 @@ export function calendar(events, cursor, view, now, expanded = false) {
   return `<div class="toolbar spread"><div class="row"><h2>${heading}</h2>
  ${btn('move:-1', icon('left'), 'icon', 'Kỳ trước')}${btn('move:1', icon('right'), 'icon', 'Kỳ sau')}${btn('now', 'Hôm nay', 'box')}</div>
  <button type="button" class="reviewToggle ${pending.length ? 'pending' : 'clear'}" data-act="toggleReview" aria-controls="reviewEvents" aria-expanded="${expanded}">
-   ${icon(pending.length ? 'bell' : 'check')}${pending.length} sự kiện chưa có ngày${icon('down')}
+   ${icon(pending.length ? 'bell' : 'check')}${pending.length} sự kiện cần kiểm tra${icon('down')}
  </button>
  <div class="tools"><div class="segments">${views.map((name, i) => btn('view:' + i, name, i === view ? 'on' : '')).join('')}</div>
  ${btn('filter', icon('filter') + '<span>Bộ lọc</span>' + (filters || tab ? '<b class="counter">' + (filters + Number(!!tab)) + '</b>' : ''), 'box', 'Bộ lọc')}</div></div>
  ${filters || tab ? `<div class="spread activeFilters"><small>${[changed ? 'Có thay đổi' : '', scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
- <section class="card" id="reviewEvents" aria-label="Sự kiện chưa có ngày" ${expanded ? '' : 'hidden'}>
+ <section class="card" id="reviewEvents" aria-label="Sự kiện cần kiểm tra" ${expanded ? '' : 'hidden'}>
    ${expanded ? reviewList(pending) : ''}
  </section>
  <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">

@@ -134,10 +134,19 @@ export function evidence(task) {
   }
   return html + esc(points.slice(cursor).join(''));
 }
+export function reviewReasons(e) {
+  if (!e.task || e.done) return '';
+  return [
+    !e.day && 'Thiếu ngày',
+    result(e) === 1 && 'Chưa xác định đối tượng',
+    e.task.suggestion && 'Có thể trùng',
+  ].filter(Boolean).join(' · ');
+}
+
 export function reviewQueue(events) {
   const groups = new Map();
   for (const e of events) {
-    if (e.src !== 1 || result(e) !== 1 || e.corrected || e.done) continue;
+    if (!reviewReasons(e)) continue;
     if (!groups.has(e.task.doc_id)) groups.set(e.task.doc_id, []);
     groups.get(e.task.doc_id).push(e);
   }

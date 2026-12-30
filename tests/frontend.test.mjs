@@ -27,6 +27,49 @@ const task = {
   decision: { label: 'UNCLEAR' },
 };
 
+test('calendar and inbox count the same events, including two from one notice', async (t) => {
+  globalThis.document = { querySelector: () => null };
+  globalThis.window = new EventTarget();
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.window;
+  });
+  const { calendar } = await import('../src/app/static/schedule.js');
+  const { inbox } = await import('../src/app/static/pages.js');
+  const now = localDate('2026-12-01');
+  const dated = { ...task, due: '2027-02-12', decision: { label: 'APPLIES' } };
+  const events = [
+    schoolEvent({
+      ...task, source_status: 'postponed', attention: ['postponed'], source: 'web', doc_id: 'web1',
+    }),
+    schoolEvent({ ...task, id: 'b', start: '2027-02-10' }),
+    schoolEvent({ ...dated, id: 'c', suggestion: { event_id: 'b', action: task.action } }),
+    schoolEvent({ ...dated, id: 'd' }),
+  ];
+  const mailbox = inbox(events, []).split('Tất cả thông báo')[0];
+  assert.match(mailbox, /Cần chú ý <span class="counter">3</);
+  for (const view of [0, 1, 2, 3]) {
+    const html = calendar(events, now, view, now, true);
+    assert.match(html, /3 sự kiện cần kiểm tra/);
+    assert.match(html, /reviewToggle pending/);
+    assert.match(html, /Trường tạm hoãn/);
+    assert.doesNotMatch(html, /Trường tạm hoãn · Tạm hoãn/);
+    assert.match(html, /data-act="addDate:a"/);
+    assert.equal(html.match(/data-act="addDate:/g).length, 1);
+    for (const text of [html, mailbox]) {
+      assert.match(text, /Thiếu ngày · Chưa xác định đối tượng/);
+      assert.match(text, /Có thể trùng/);
+      for (const id of ['a', 'b', 'c']) assert.ok(text.includes('data-act="event:' + id + '"'));
+      assert.doesNotMatch(text, /data-act="event:d"/);
+    }
+  }
+  const resolved = [schoolEvent(dated)];
+  const after = calendar(resolved, now, 3, now, true);
+  assert.match(after, /0 sự kiện cần kiểm tra/);
+  assert.match(after, /reviewToggle clear/);
+  assert.match(inbox(resolved, []), /Không có sự kiện cần kiểm tra/);
+});
+
 test('manual merge allows unrelated names but excludes personal events and shared streams', () => {
   const source = { ...task, stream: 'mail', merged_streams: ['web'] };
   const target = { ...task, id: 'b', action: 'Hồ sơ học bổng', stream: 'faculty', merged_streams: [] };
@@ -73,26 +116,24 @@ test('prepared text uses Unicode point offsets and escapes markup even on invali
   assert.match(fallback, /&lt;b&gt; Nộp bài/);
 });
 
-test('a review is scoped to the task and its source document', () => {
-  const other = schoolEvent({ ...task, id: 'b' });
+test('a partial edit keeps the remaining reasons until the open task is resolved', () => {
+  const applicable = { ...task, decision: { label: 'APPLIES' } };
+  const missing = schoolEvent(applicable);
   const edit = { doc: task.doc_id, fields: { corrected: true, day: localDate('2026-12-17') } };
   const reviewed = schoolEvent(task, edit);
   assert.equal(task.due, null);
   assert.equal(iso(reviewed.day), '2026-12-17');
-  assert.deepEqual(reviewQueue([reviewed, other]), [[other]]);
-  const revised = schoolEvent({ ...task, doc_id: 'mail2', due: '2026-12-22' }, edit);
+  assert.deepEqual(reviewQueue([reviewed]), [[reviewed]]);
+  assert.deepEqual(reviewQueue([missing]), [[missing]]);
+  const revised = schoolEvent({ ...applicable, doc_id: 'mail2', due: '2026-12-22' }, edit);
   assert.equal(iso(revised.day), '2026-12-22');
-  assert.deepEqual(reviewQueue([revised, other, schoolEvent(task)]), [
-    [other, schoolEvent(task)],
-    [revised],
-  ]);
-  assert.deepEqual(
-    reviewQueue([
-      schoolEvent({ ...task, source: 'web' }),
-      schoolEvent({ ...task, decision: { label: 'APPLIES' } }),
-    ]),
-    []
-  );
+  assert.deepEqual(reviewQueue([
+    revised,
+    schoolEvent({ ...applicable, event_date: '2027-01-01' }),
+    schoolEvent({ ...task, status: 'done' }),
+    schoolEvent({ ...task, status: 'cancelled' }),
+    { src: 2, done: false },
+  ]), []);
 });
 
 test('sources distinguish samples and use receipt times, not user edits or ignored notices', () => {

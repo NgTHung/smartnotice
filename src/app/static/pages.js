@@ -11,39 +11,12 @@ import {
   sourceSummary,
   timestamp,
 } from './model.js';
-import { item } from './schedule.js';
-import { reasonToCheck } from './details.js';
+import { item, reviewItem } from './schedule.js';
 export function inbox(events, changes) {
   const groups = reviewQueue(events);
+  const count = groups.flat().length;
   const queue = groups
-    .map(
-      (group) =>
-        '<div>' +
-        group
-          .map((e) =>
-            btn(
-              (e.task.suggestion ? 'event:' : 'reviewMail:') + e.id,
-              '<span class="tile">' +
-                icon('mail') +
-                '</span><span class="fill"><b>' +
-                esc(e.title) +
-                '</b><small>' +
-                esc(
-                  e.task.suggestion
-                    ? 'Kiểm tra thông báo trùng'
-                    : !e.day
-                      ? 'Thiếu ngày'
-                      : reasonToCheck(e)
-                ) +
-                '</small></span><span class="openReview">Kiểm tra' +
-                icon('right') +
-                '</span>',
-              'item'
-            )
-          )
-          .join('') +
-        '</div>'
-    )
+    .map((group) => '<div>' + group.map((e) => reviewItem(e)).join('') + '</div>')
     .join('');
   const rows = changes
     .slice()
@@ -78,7 +51,7 @@ export function inbox(events, changes) {
       );
     });
   return `<div class="wide mailbox"><h1>Hộp tin</h1>
- ${queue ? '<section class="card attention"><div class="spread"><h2 class="row">Cần chú ý <span class="counter">' + groups.length + '</span></h2><span>Email cần kiểm tra</span></div><div class="items">' + queue + '</div></section>' : '<section class="card row clearInbox">' + icon('check') + 'Không có email cần kiểm tra</section>'}
+ ${queue ? '<section class="card attention"><div class="spread"><h2 class="row">Cần chú ý <span class="counter">' + count + '</span></h2><span>Sự kiện cần kiểm tra</span></div><div class="items">' + queue + '</div></section>' : '<section class="card row clearInbox">' + icon('check') + 'Không có sự kiện cần kiểm tra</section>'}
  ${rows.length ? '<h2 class="sectionTitle">Thay đổi gần đây</h2><div class="card list">' + rows.join('') + '</div>' : ''}
  <div class="spread"><h3>Tất cả thông báo</h3>${btn('search', icon('search') + 'Tìm kiếm', 'link')}</div><br>
  <div class="card list">${

@@ -564,10 +564,10 @@ document.addEventListener('click', (ev) => {
     });
   if (cmd === 'remove') return removeEvent(e);
   if (cmd === 'close') return dialog.close();
-  if (cmd === 'reviewMail' || cmd === 'edit' || cmd === 'addDate') {
+  if (cmd === 'edit' || cmd === 'addDate') {
     dialog.dataset.event = e.id;
     if (cmd === 'addDate') return addDate(e, saveEdit);
-    return reviewMail(e, cmd === 'edit', saveEdit);
+    return reviewMail(e, saveEdit);
   }
   if (cmd === 'returnDetail') {
     openDetail(e);

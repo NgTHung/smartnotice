@@ -1719,14 +1719,14 @@ footer {
 .attention .tile .i {
   color: #945311;
 }
-.attention .openReview {
+.openReview {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   color: #1d56d4;
   font-size: 14px;
 }
-.attention .openReview .i {
+.openReview .i {
   color: inherit;
 }
 .clearInbox {
