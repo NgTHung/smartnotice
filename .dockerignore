@@ -6,6 +6,7 @@
 !src/
 src/**
 !src/**/*.py
+!src/modeling/*.json
 !src/app/static/*.html
 !src/app/static/*.css
 !src/app/static/*.js
