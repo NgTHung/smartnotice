@@ -1,4 +1,5 @@
 import { btn, el, dialog, icon, days, labels, show, sources, sourceIcons, badge, statusButtons } from './ui.js';
+import { bindPickers } from './picker.js';
 import {
   fmt,
   esc,
@@ -184,6 +185,7 @@ export function addDate(e, save) {
     </form>`
   );
   const form = el('#addDate');
+  bindPickers(form);
   form.onsubmit = (event) => {
     event.preventDefault();
     save(e, { kind: form.elements.kind.value, day: localDate(form.elements.date.value) });
@@ -210,7 +212,7 @@ export function reviewMail(e, save) {
  <label class="field">Tên sự kiện<input name="title" required value="${esc(e.title)}"></label>
  <label class="field">Hoạt động chính<input name="action" required value="${esc(e.action)}"></label>
  <div class="pair"><label class="field">Loại thời gian<select name="kind">${personal ? '<option value="day">Cả ngày</option>' : '<option value="deadline">Hạn chót</option><option value="start" ' + (e.kind === 'start' ? 'selected' : '') + '>Bắt đầu</option>'}<option value="event" ${meeting && (!personal || e.from) ? 'selected' : ''}>Diễn ra</option></select></label>
- <label class="field uncertain">Ngày<input type="date" name="date" required min="0001-01-01" max="9999-12-31" value="${e.day ? iso(e.day) : ''}"></label></div>
+ <label class="field uncertain">Ngày<input type="date" name="date" required value="${e.day ? iso(e.day) : ''}"></label></div>
  ${personal ? '' : '<div id="originalDate" hidden></div>'}
  <div class="pair"><label class="field"><span id="hourLabel">Bắt đầu</span><input type="time" name="from" value="${e.from || ''}"></label>
  <label class="field" id="endHour">Kết thúc<input type="time" name="to" value="${e.to || ''}"></label></div>
@@ -220,6 +222,7 @@ export function reviewMail(e, save) {
  </form></div>`
   );
   const f = el('#reviewMail');
+  const refreshPickers = bindPickers(f);
   function syncKind() {
     const deadline = f.kind.value === 'deadline',
       allDay = f.kind.value === 'day';
@@ -250,10 +253,12 @@ export function reviewMail(e, save) {
           ev.stopPropagation();
           input.value = sourceDate.date;
           syncOriginal();
-          input.focus();
+          refreshPickers();
+          f.querySelector('.pickerField').focus();
         };
       }
     }
+    refreshPickers();
   }
   syncKind();
   f.kind.onchange = () => {

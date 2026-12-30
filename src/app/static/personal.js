@@ -1,5 +1,6 @@
 import { show, btn, icon, el, dialog, days } from './ui.js';
-import { pad, weekday, plus, fmt, iso, localDate } from './model.js';
+import { pad, weekday, plus, fmt, iso, localDate, todayInVietnam } from './model.js';
+import { bindPickers } from './picker.js';
 let serial = 0;
 function readDraft(text) {
   const lines = text
@@ -61,6 +62,8 @@ function plainMail(raw) {
   return (subject && !subject.includes('=?') ? 'Tiêu đề: ' + subject + '\n' : '') + body;
 }
 export function createEvent(cursor, add) {
+  const lastYear = todayInVietnam().getFullYear();
+  const initial = cursor.getFullYear() >= 1900 && cursor.getFullYear() <= lastYear ? iso(cursor) : '';
   const exampleMail = `Tiêu đề: Buổi thực hành\nHoạt động chính: Thực hành nhóm\nThời gian: ${fmt(cursor)}, 13:30 - 15:00\nVị trí: Phòng học`;
   show(
     'Thêm sự kiện',
@@ -76,13 +79,13 @@ export function createEvent(cursor, add) {
  <div id="review" hidden><small>Kiểm tra thông tin gợi ý và điền những chỗ còn thiếu.</small>${btn('backMail', 'Sửa nội dung email', 'link')}</div>
  <label class="field">Tên sự kiện<input name="title" placeholder="Ví dụ Cơ sở dữ liệu" required></label>
  <label class="field">Hoạt động chính<input name="action" placeholder="Ví dụ Thực hành truy vấn SQL" required></label>
- <div class="pair"><label class="field">Ngày<input name="date" type="date" min="0001-01-01" max="9999-12-31" required value="${iso(cursor)}"></label>
+ <div class="pair"><label class="field">Ngày<input name="date" type="date" min="1900-01-01" max="${lastYear}-12-31" required value="${initial}"></label>
  <label class="side"><input type="checkbox" name="allDay">Cả ngày</label></div>
  <div class="pair" id="hours"><label class="field">Bắt đầu<input type="time" name="from" required></label>
  <label class="field">Kết thúc<input type="time" name="to" required></label></div>
  <label class="field">Vị trí<input name="place" placeholder="Phòng học hoặc địa chỉ trực tuyến"></label>
  <div class="pair"><label class="field">Lặp lại<select name="repeat"><option value="">Không lặp</option><option value="weekly">Hằng tuần</option></select></label>
- <label class="field" hidden id="last">Đến hết ngày<input name="until" type="date" max="9999-12-31"></label></div>
+ <label class="field" hidden id="last">Đến hết ngày<input name="until" type="date" max="${lastYear}-12-31"></label></div>
  <small>Lịch cá nhân chỉ lưu trong thẻ này và mất khi tải lại hoặc kết thúc phiên.</small><small id="summary" hidden></small><p role="alert" class="alert"></p>
  <div class="actions">${btn('close', 'Hủy', 'box')}<button class="primary">Lưu vào lịch</button></div>
  </form></div>`
@@ -92,6 +95,7 @@ export function createEvent(cursor, add) {
     review = el('#review'),
     err = f.querySelector('.alert'),
     mailErr = m.querySelector('.alert');
+  const refreshPickers = bindPickers(f);
   const field = (k) => f.elements.namedItem(k);
   let manual = null,
     fromMail = false;
@@ -124,6 +128,7 @@ export function createEvent(cursor, add) {
     f.until.disabled = !weekly;
     f.until.required = weekly;
     f.until.min = f.date.value;
+    refreshPickers();
     const summary = el('#summary');
     summary.hidden = !weekly || !f.date.value;
     if (!summary.hidden) {
@@ -165,6 +170,7 @@ export function createEvent(cursor, add) {
     switchTab(true, true);
   };
   f.onchange = sync;
+  sync();
   f.onsubmit = (ev) => {
     ev.preventDefault();
     const data = Object.fromEntries(new FormData(f)),

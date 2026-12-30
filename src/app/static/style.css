@@ -776,6 +776,98 @@ label.field {
   padding: 6px 10px;
   font-weight: 400;
 }
+.pickerField {
+  justify-content: space-between;
+  font-size: 15px;
+  gap: 4px;
+}
+.pickerField .i {
+  color: var(--sub);
+  width: 18px;
+}
+.pickerField.missing {
+  color: var(--sub);
+}
+.pickerField:hover {
+  border-color: var(--blue);
+  background: #f7faff;
+}
+.wheelPicker {
+  width: min(384px, 94vw);
+  padding: 16px 20px 20px;
+}
+.wheelPicker::backdrop {
+  background: #10264766;
+}
+.wheels {
+  --step: 44px;
+  display: flex;
+  position: relative;
+  margin-top: 12px;
+  text-align: center;
+}
+.wheels::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 calc(2 * var(--step));
+  height: var(--step);
+  border-radius: 10px;
+  background: var(--sky);
+  pointer-events: none;
+}
+.wheels > div {
+  flex: 1;
+  min-width: 0;
+}
+.wheels b {
+  color: var(--sub);
+  font-size: 14px;
+}
+.wheel {
+  position: relative;
+  height: calc(5 * var(--step));
+  padding-block: calc(2 * var(--step));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: y mandatory;
+  scrollbar-width: none;
+  touch-action: pan-y;
+  user-select: none;
+  cursor: grab;
+  border-radius: 10px;
+  mask-image: linear-gradient(transparent, black 32%, black 68%, transparent);
+}
+.wheel::-webkit-scrollbar {
+  display: none;
+}
+.wheel.dragging {
+  cursor: grabbing;
+  scroll-snap-type: none;
+}
+.wheel span {
+  display: block;
+  scroll-snap-align: center;
+  color: var(--sub);
+  font-size: 19px;
+  line-height: var(--step);
+}
+.wheel .selected {
+  font-size: 23px;
+  font-weight: 700;
+  color: #164fc8;
+}
+.wheelPicker .actions {
+  margin-top: 14px;
+}
+.wheelPicker button {
+  min-height: 44px;
+}
+.wheelPicker .primary {
+  flex: 1;
+}
+.wheelPicker .trash {
+  padding: 0 12px;
+}
 .hint {
   font-size: 14px;
   color: #385384;
@@ -1779,7 +1871,7 @@ dialog:has(#reviewMail) {
   align-content: start;
 }
 #reviewMail .uncertain input:placeholder-shown,
-#reviewMail .uncertain input:invalid {
+#reviewMail .uncertain .pickerField.missing {
   background: #fffaf0;
   border-color: #c68a34;
 }
