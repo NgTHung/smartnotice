@@ -138,7 +138,7 @@ def create_app(
     clients bounds the demos of each network address, by default with ClientLimit().
 
     checklists sends the text of web notices to a language model, one task at a time and
-    only when a logged-in user asks. The app closes it.
+    only when the client of a logged-in user asks. The app closes it.
 
     api_reference serves the Swagger and ReDoc pages. They run scripts from a CDN on
     the dashboard's origin, so keep them off in a public deployment. /openapi.json is

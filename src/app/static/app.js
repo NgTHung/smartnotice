@@ -24,6 +24,8 @@ let service, account;
 let viewed;
 // The task in the detail pane with its evidence and history, the board it belongs to and what the pane shows.
 let detail, detailBoard, painted;
+// The task version whose checklist is being written, and the versions where that failed.
+let asking, unasked = new Set();
 
 function el(tag, className, ...children) {
   const node = document.createElement(tag);
@@ -90,7 +92,8 @@ function show(view) {
 
 function welcome(title, ...body) {
   if (modal.open) modal.close();
-  board = selected = viewed = detail = detailBoard = painted = null;
+  board = selected = viewed = detail = detailBoard = painted = asking = null;
+  unasked = new Set();
   // The next person at this browser must not find the previous timeline in the page.
   for (const id of ['#timeline', '#detail', '#counts', '#feeds', '#tabs']) $(id).replaceChildren();
   filter = 'All';
@@ -213,17 +216,130 @@ function confirmation(task) {
       button(label, () => sendAnswer(task, 'applies', value)))));
 }
 
+const version = task => task.id + ' ' + task.version;
+
+// Ask the server for one checklist at a time. The user can answer or leave the task meanwhile.
+async function askChecklist() {
+  if (asking || !detail?.checklist_available || unasked.has(version(detail.task))) return;
+  const {task} = detail;
+  const own = asking = {version: version(task)};
+  paint();
+  try {
+    await request('events/' + task.id + '/checklist', 'POST', {version: task.version});
+  } catch (error) {
+    if (asking !== own) return;
+    unasked.add(own.version);
+    if (['login_required', 'workspace_required'].includes(error.code)) return fail(error);
+  }
+  if (asking !== own) return; // The user logged out meanwhile.
+  asking = null;
+  // The answer can belong to a task or board that is no longer shown, so load the detail again.
+  detailBoard = null;
+  if (selected) showDetail(selected);
+}
+
+// Tell why an unclear task has no checklist yet.
+function checklistState(task) {
+  if (asking?.version === version(task)) {
+    const line = el('p', 'muted', 'Đang soạn câu hỏi chi tiết từ thông báo…');
+    line.setAttribute('role', 'status');
+    return line;
+  }
+  if (!detail.checklist_available || !unasked.has(version(task))) return '';
+  return el('p', 'muted', 'Chưa tạo được câu hỏi chi tiết. Bạn vẫn có thể trả lời chung. ', button('Thử lại', () => {
+    unasked.delete(version(task));
+    askChecklist();
+  }, 'link'));
+}
+
+function requirements(task) {
+  return [['Đối tượng', task.audience], ['Điều kiện', task.conditions]].filter(([, texts]) => texts.length)
+    .map(([name, texts]) => el('p', '', el('b', '', name + ': '), texts.join(' · ')));
+}
+
+// Ask one item. An answer from the profile shows as text until the student changes it.
+function itemField(item, stored, known) {
+  const choices = el('div', 'actions', ...Object.entries(answers).map(([value, label]) => el('label', 'choice',
+    Object.assign(el('input', ''), {type: 'radio', name: item.id, value, checked: stored === value}), label)));
+  const node = el('fieldset', '', el('legend', '', item.question), el('p', 'muted', '“' + item.quote + '”'));
+  if (stored || !known) {
+    node.append(choices);
+  } else {
+    const line = el('p', '', answers[known] + ', theo hồ sơ ', button('Đổi', () => {
+      line.replaceWith(choices);
+      choices.querySelector('input').focus();
+    }, 'link'));
+    node.append(line);
+  }
+  return node;
+}
+
+// List each item once. With several routes, an item of all routes comes first, and any
+// other shared item stands in its first route.
+function routeGroups({items, routes}, draw) {
+  if (routes.length === 1) return items.map(draw);
+  const byId = Object.fromEntries(items.map(item => [item.id, item]));
+  const common = items.filter(item => routes.every(route => route.includes(item.id)));
+  const shown = new Set(common.map(item => item.id));
+  const groups = common.length ? [el('b', '', 'Yêu cầu chung'), ...common.map(draw)] : [];
+  groups.push(el('b', '', 'Bạn cần đáp ứng một trong các nhóm sau'));
+  routes.forEach((route, i) => {
+    const group = el('div', 'route', el('b', '', 'Nhóm ' + (i + 1)));
+    const own = route.filter(id => !common.includes(byId[id]));
+    if (!own.length) group.append(el('p', '', 'Không có yêu cầu thêm.'));
+    for (const id of own) {
+      group.append(shown.has(id) ? el('p', '', 'Như câu hỏi ở trên: ' + byId[id].question) : draw(byId[id]));
+      shown.add(id);
+    }
+    groups.push(group);
+  });
+  return groups;
+}
+
+function checklistForm(task, confirm) {
+  const {checklist} = task;
+  const draw = item => itemField(item, checklist.answers[item.id], detail.profile_answers[item.id]);
+  return [el('strong', '', 'Bạn có đáp ứng các yêu cầu này không?'), ...requirements(task),
+    form(data => run(() => request('events/' + task.id + '/checklist', 'PUT', {version: task.version,
+      checklist: checklist.id, answers: Object.fromEntries(data)}), 'Answer saved')
+      .then(done => done && $('#detail').focus({preventScroll: true})),
+    ...routeGroups(checklist, draw),
+    el('div', 'actions', el('button', 'primary', 'Xem kết quả'), button('Trả lời chung cho việc này', confirm))),
+    el('p', 'muted', 'Câu hỏi do AI soạn từ thông báo công khai. Hồ sơ và câu trả lời không được gửi đi.')];
+}
+
+function checklistResult(task, change, confirm) {
+  const {checklist} = task;
+  const draw = item => {
+    const stored = checklist.answers[item.id], known = detail.profile_answers[item.id];
+    const given = stored ? answers[stored] : known ? answers[known] + ', theo hồ sơ' : 'Chưa trả lời';
+    return el('p', '', item.question + ' ', el('b', '', given));
+  };
+  const open = task.decision.label === 'UNCLEAR';
+  return [el('strong', '', open ? 'Chưa đủ thông tin để kết luận.' : 'Câu trả lời của bạn'),
+    ...routeGroups(checklist, draw),
+    el('div', 'actions', button('Đổi câu trả lời', change), open && button('Trả lời chung cho việc này', confirm))];
+}
+
 // Return the question or recorded answer of an open task, or nothing when it is decided.
 function eligibility(task) {
-  const {question} = task;
+  const {question, checklist} = task;
   const node = el('div', 'question');
   const confirm = () => {
     node.replaceChildren(el('strong', '', 'Việc này có áp dụng cho bạn không?'), confirmation(task));
     node.querySelector('button').focus();
   };
-  if (task.confirmation) {
+  const direct = ['yes', 'no'].includes(task.confirmation);
+  const open = task.decision.label === 'UNCLEAR' || task.decision.provider === 'student-checklist';
+  if (checklist && !checklist.outdated && !direct && open) {
+    const change = () => {
+      node.replaceChildren(...checklistForm(task, confirm));
+      node.querySelector('input,button').focus();
+    };
+    node.append(...(checklist.submitted ? checklistResult(task, change, confirm) : checklistForm(task, confirm)));
+  } else if (task.confirmation) {
     node.append(el('strong', '', 'Bạn đã trả lời: ' + answers[task.confirmation]),
-      el('div', 'actions', button('Đổi câu trả lời', confirm)));
+      el('div', 'actions', button('Đổi câu trả lời', confirm)), checklistState(task));
   } else if (question && question.field !== 'applies') {
     const typed = question.field === 'cohort';
     const input = typed ? year() : pick(question.field, question.options, 'Chọn');
@@ -235,7 +351,7 @@ function eligibility(task) {
       button('Chỉ trả lời cho việc này', confirm));
   } else if (task.decision.label === 'UNCLEAR') {
     node.append(el('strong', '', question ? question.prompt : 'Việc này có áp dụng cho bạn không?'),
-      confirmation(task));
+      confirmation(task), checklistState(task));
   } else {
     return null;
   }
@@ -245,14 +361,15 @@ function eligibility(task) {
 function decidedBy(task) {
   const automatic = ({provider, label, confidence}, named) => {
     if (provider === 'mail-recipient') {
-      return label === 'UNCLEAR' ? 'Thư không nêu đối tượng nhưng có điều kiện'
-        : 'Áp dụng vì thư được gửi cho bạn; thư không nêu đối tượng';
+      // An earlier version left mail with only a condition open.
+      return label === 'UNCLEAR' ? 'Thư không nêu đối tượng nhưng có điều kiện' : 'Áp dụng vì thư được gửi cho bạn';
     }
     return provider + (named ? ' · ' + labels[label] : '')
       + (confidence == null ? '' : ' · ' + (confidence * 100).toFixed(1) + '%');
   };
-  if (task.decision.provider !== 'student') return automatic(task.decision);
-  return 'Bạn đã xác nhận' + (task.prediction ? ' · ' + automatic(task.prediction, true) : '');
+  const own = {student: 'Bạn đã xác nhận', 'student-checklist': 'Theo câu trả lời của bạn'}[task.decision.provider];
+  if (!own) return automatic(task.decision);
+  return own + (task.prediction ? ' · ' + automatic(task.prediction, true) : '');
 }
 
 // Load the selected task. The list has no evidence or history, because notices can be long.
@@ -269,6 +386,7 @@ async function showDetail(id) {
     detail = next;
     detailBoard = board;
     paint();
+    askChecklist();
   } catch (error) {
     if (selected !== id || board !== wanted) return;
     if (!detail) pane.replaceChildren(el('p', 'muted', 'The details did not load. Refresh to try again.'));
@@ -279,8 +397,13 @@ async function showDetail(id) {
 // Redraw only what changed, so an answer being typed survives an update elsewhere.
 function paint() {
   if (!detail) return;
-  const content = JSON.stringify([detail, alertsOf(detail.task)]);
-  if (content !== painted) details(detail.task, detail.changes);
+  const key = version(detail.task);
+  const content = JSON.stringify([detail, alertsOf(detail.task), asking?.version === key, unasked.has(key)]);
+  if (content === painted) return;
+  // The pressed button disappears, so keep keyboard users in the pane.
+  const focused = $('#detail').contains(document.activeElement);
+  details(detail.task, detail.changes);
+  if (focused) $('#detail').focus({preventScroll: true});
   painted = content;
 }
 
@@ -463,7 +586,10 @@ $('#import').onclick = () => {
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
-  dialog('Add notice',el('p','muted','Use invented web text. Keep the stream and action identical to revise a task. ' +
+  const allowed = loggedIn() && service.checklists
+    ? 'Only add public web text. It can be sent to an AI service to prepare questions. Do not paste private mail. '
+    : 'Use invented web text. ';
+  dialog('Add notice',el('p','muted',allowed + 'Keep the stream and action identical to revise a task. ' +
     'Date fields start with Hạn, Bắt đầu or Diễn ra. A field such as Tạm hoãn or Hủy reports a change of plan.'),
     form(() => run(async () => {
       const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
