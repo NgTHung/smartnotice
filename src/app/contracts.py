@@ -62,11 +62,16 @@ class Login(Record):
 
 
 class AuthOptions(Record):
-    """Report whether the service offers accounts, registration and which storage notice."""
+    """Report whether the service offers accounts, registration and which storage notice.
+
+    With `checklists`, the service can send the text of a web notice to a language model
+    when a user asks for its requirements.
+    """
 
     accounts: bool
     registration: bool
     terms_version: int
+    checklists: bool = False
 
 
 class AccountInfo(Record):

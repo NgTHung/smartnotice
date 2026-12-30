@@ -86,11 +86,13 @@ def account_router(
     *,
     registration: bool,
     max_accounts: int,
+    checklists: bool = False,
 ) -> APIRouter:
     """Build the routes under `/v1/auth`, `/v1/me` and `/v1/workspace`.
 
     store holds workspaces that earlier versions saved under a key. Without accounts,
-    registration and login report storage_unavailable.
+    registration and login report storage_unavailable. checklists tells clients that the
+    service has a language model for them.
     """
     router = APIRouter(prefix="/v1")
     checks = asyncio.BoundedSemaphore(MAX_PASSWORD_CHECKS)
@@ -133,11 +135,12 @@ def account_router(
 
     @router.get("/auth", tags=["account"])
     def options() -> AuthOptions:
-        """Report whether this service offers accounts and registration."""
+        """Report whether this service offers accounts, registration and checklists."""
         return AuthOptions(
             accounts=accounts is not None,
             registration=accounts is not None and registration,
             terms_version=TERMS_VERSION,
+            checklists=accounts is not None and checklists,
         )
 
     @router.post("/auth/register", status_code=201, tags=["account"], responses=LIMITED)

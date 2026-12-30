@@ -21,6 +21,7 @@ from starlette.exceptions import HTTPException
 
 from .account_routes import Credentials, account_router, address, login_checker
 from .accounts import Accounts
+from .checklist_writer import ChecklistWriter
 from .clients import ClientLimit
 from .contracts import (
     Ack,
@@ -28,6 +29,7 @@ from .contracts import (
     Board,
     CalendarLink,
     Change,
+    ChecklistAnswers,
     Demo,
     DemoRequest,
     Edit,
@@ -48,6 +50,7 @@ from .database import open_from_env
 from .decisions import Predictor, demo_decision, predictor_from_env
 from .errors import (
     Busy,
+    Conflict,
     InvalidInput,
     ModelInvalidOutput,
     ModelUnavailable,
@@ -64,6 +67,7 @@ from .questions import PROFILE_OPTIONS
 from .settings import flag_from_env, refuse_removed_login_setting, whole_number_from_env
 from .spaces import DEMO_PREFIX, IDLE_SECONDS, Spaces, Workspace, log_storage_failure
 from .store import Store
+from .timeline import Timeline
 from .vault import DecryptionError
 from .web_feed import WebFeed
 from .workspaces import AccountWorkspaces
@@ -104,6 +108,7 @@ def create_app(
     store: Store | None = None,
     schools: WebFeed | None = None,
     clients: ClientLimit | None = None,
+    checklists: ChecklistWriter | None = None,
     api_reference: bool = False,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
@@ -131,6 +136,9 @@ def create_app(
     notices reach neither the extractor nor a workspace unless a user submits the URL.
 
     clients bounds the demos of each network address, by default with ClientLimit().
+
+    checklists sends the text of web notices to a language model, one task at a time and
+    only when a logged-in user asks. The app closes it.
 
     api_reference serves the Swagger and ReDoc pages. They run scripts from a CDN on
     the dashboard's origin, so keep them off in a public deployment. /openapi.json is
@@ -175,6 +183,12 @@ def create_app(
             changed = tracker.commit(stream, notice, annotation)
             return spaces.publish(space, changed)
 
+    def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
+        """Return a task detail that tells whether a checklist can be requested."""
+        offered = checklists is not None and space.account is not None
+        available = offered and tracker.wants_checklist(event_id)
+        return tracker.detail(event_id).model_copy(update={"checklist_available": available})
+
     async def cleanup():
         pruned = None
         while True:
@@ -198,6 +212,8 @@ def create_app(
                 await asyncio.to_thread(models.stop)
             if schools:
                 await asyncio.to_thread(schools.stop)
+            if checklists:
+                checklists.close()
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
@@ -205,7 +221,7 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="2.0.0",
+        version="2.1.0",
         lifespan=lifespan,
         docs_url="/docs" if api_reference else None,
         redoc_url="/redoc" if api_reference else None,
@@ -280,6 +296,7 @@ def create_app(
             logged_in,
             registration=registration,
             max_accounts=max_accounts,
+            checklists=checklists is not None,
         )
     )
 
@@ -383,7 +400,7 @@ def create_app(
     def detail(event_id: EventId, space: Current) -> TaskDetail:
         """Return one task with its evidence, question and history."""
         with space.use() as tracker:
-            return tracker.detail(event_id)
+            return described(space, tracker, event_id)
 
     @app.delete("/v1/events/{event_id}", tags=["events"])
     def remove(event_id: EventId, version: Annotated[int, Query(ge=1)], space: Current) -> Board:
@@ -461,6 +478,35 @@ def create_app(
             tracker.answer(event_id, answer)
             return spaces.publish(space)
 
+    @app.post("/v1/events/{event_id}/checklist", tags=["applicability"])
+    def request_checklist(event_id: EventId, ack: Ack, space: Current) -> TaskDetail:
+        """Turn the requirements of a web notice into questions for the student.
+
+        The service sends the text of the notice to a language model, but never the
+        profile, an answer or mail. A task that already has a current checklist keeps it.
+        The answer is 409 for a demo, for a service without a model, for a task that needs
+        no checklist, and when the task changed while the model was writing.
+        """
+        if checklists is None or space.account is None:
+            raise Conflict("No checklist is available here")
+        with spaces.one_checklist(space):
+            with space.use() as tracker:
+                wanted = tracker.checklist_request(event_id, ack.version)
+                if wanted is None:
+                    return described(space, tracker, event_id)
+            draft = checklists.write(space.account, wanted)
+            with space.use() as tracker:
+                tracker.store_checklist(event_id, ack.version, draft, checklists.model)
+                spaces.publish(space)
+                return described(space, tracker, event_id)
+
+    @app.put("/v1/events/{event_id}/checklist", tags=["applicability"])
+    def submit_checklist(event_id: EventId, answers: ChecklistAnswers, space: Current) -> Board:
+        """Decide the task from the student's answers to its current checklist."""
+        with space.use() as tracker:
+            tracker.submit_checklist(event_id, answers)
+            return spaces.publish(space)
+
     @app.post("/v1/calendar", status_code=201, tags=["calendar"])
     def create_calendar(space: Current) -> CalendarLink:
         """Create the calendar link of an account; a demo has none."""
@@ -518,6 +564,7 @@ def __getattr__(name: str) -> FastAPI:
         store=Store.from_env(),
         schools=WebFeed.from_env(),
         clients=ClientLimit.from_env(),
+        checklists=ChecklistWriter.from_env(),
         api_reference=flag_from_env("SMARTNOTICE_API_REFERENCE"),
     )
     return service
