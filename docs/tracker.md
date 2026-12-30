@@ -34,7 +34,7 @@ On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `H
 
 Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place. An event stays on both review lists until all outstanding issues are resolved or the task is closed.
 
-Drag or scroll each date or time column, or use the up and down arrow keys. Choose `Xong` to apply the highlighted row or `Hủy` to keep the previous value. The columns stop at each end. The date picker offers valid days from 1900 through the current year in Vietnam. Times run from 00:00 through 23:59.
+Drag or scroll each date or time column, or use the up and down arrow keys. Choose `Xong` to apply the highlighted row or `Hủy` to keep the previous value. The columns stop at each end. The date picker offers valid days from 1900 through 2030. Times run from 00:00 through 23:59.
 
 Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits for school events and academic profile changes use the session API.
 

@@ -1,6 +1,6 @@
 import { show, btn, icon, el, dialog, days } from './ui.js';
-import { pad, weekday, plus, fmt, iso, localDate, todayInVietnam } from './model.js';
-import { bindPickers } from './picker.js';
+import { pad, weekday, plus, fmt, iso, localDate } from './model.js';
+import { bindPickers, lastYear } from './picker.js';
 let serial = 0;
 function readDraft(text) {
   const lines = text
@@ -62,7 +62,6 @@ function plainMail(raw) {
   return (subject && !subject.includes('=?') ? 'Tiêu đề: ' + subject + '\n' : '') + body;
 }
 export function createEvent(cursor, add) {
-  const lastYear = todayInVietnam().getFullYear();
   const initial = cursor.getFullYear() >= 1900 && cursor.getFullYear() <= lastYear ? iso(cursor) : '';
   const exampleMail = `Tiêu đề: Buổi thực hành\nHoạt động chính: Thực hành nhóm\nThời gian: ${fmt(cursor)}, 13:30 - 15:00\nVị trí: Phòng học`;
   show(

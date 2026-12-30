@@ -11,7 +11,6 @@
 <script type="module">
   import { bindPickers } from '../src/app/static/picker.js';
 
-  import { todayInVietnam } from '../src/app/static/model.js';
   const form = document.querySelector('form');
   const result = document.querySelector('output');
   window.onerror = (message) => { result.value = message; };
@@ -32,7 +31,7 @@
   date.click();
   range(0, 1, 31);
   range(1, 1, 12);
-  range(2, 1900, todayInVietnam().getFullYear());
+  range(2, 1900, 2030);
   key(1, 'ArrowDown');
   range(0, 1, 29);
   confirm();
@@ -43,6 +42,13 @@
   range(0, 1, 28);
   confirm();
   check(form.date.value, '1900-02-28');
+  date.click();
+  key(2, 'End');
+  key(2, 'ArrowDown');
+  key(1, 'End');
+  key(0, 'End');
+  confirm();
+  check(form.date.value, '2030-12-31');
   time.click();
   range(0, 0, 23);
   range(1, 0, 59);

@@ -1,6 +1,8 @@
 import { fmt, iso, localDate, pad, todayInVietnam } from './model.js';
 import { icon } from './ui.js';
 
+export const lastYear = 2030;
+
 function wheel(container, label, min, max, initial, changed) {
   const column = document.createElement('div');
   column.innerHTML = `<b>${label}</b><div class="wheel" tabindex="0" role="spinbutton"
@@ -94,7 +96,6 @@ function pick(input, title) {
   const columns = picker.querySelector('.wheels');
   let read;
   if (date) {
-    const lastYear = today.getFullYear();
     const start = localDate(input.value || (input.name === 'until' && input.min) || iso(today));
     const year = Math.max(1900, Math.min(lastYear, start.getFullYear()));
     if (year !== start.getFullYear()) {
@@ -159,7 +160,7 @@ export function bindPickers(form) {
       else if (input.name === 'until' && input.validity.rangeUnderflow)
         error.textContent = 'Ngày cuối không được trước ngày đầu.';
       else if (date && (input.validity.rangeUnderflow || input.validity.rangeOverflow))
-        error.textContent = `Vui lòng chọn năm từ 1900 đến ${todayInVietnam().getFullYear()}.`;
+        error.textContent = `Vui lòng chọn năm từ 1900 đến ${lastYear}.`;
       else error.textContent = input.validationMessage;
       button.focus();
     };
