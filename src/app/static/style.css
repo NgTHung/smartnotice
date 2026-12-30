@@ -368,7 +368,7 @@ main {
 .cell {
   position: relative;
   min-height: clamp(112px, calc((100dvh - 258px) / 5), 170px);
-  padding: 8px 6px;
+  padding: 38px 6px 8px;
   border-bottom: 1px solid var(--line);
   border-right: 1px solid var(--line);
   min-width: 0;
@@ -397,12 +397,25 @@ main {
   box-shadow: inset 0 0 0 1.5px #668df4;
 }
 .date {
-  display: flex;
+  position: absolute;
+  inset: 0;
+  align-items: flex-start;
   justify-content: flex-start;
   width: 100%;
-  min-height: 30px;
-  margin-bottom: 4px;
-  padding-left: 2px;
+  height: 100%;
+  padding: 8px;
+  border-radius: inherit;
+}
+.date:hover {
+  background: #245de30a;
+}
+.date:focus-visible {
+  outline-offset: -3px;
+  z-index: auto;
+}
+.cell .event,
+.cell .more {
+  position: relative;
 }
 .date span {
   height: 29px;
@@ -1299,7 +1312,7 @@ dialog:has(#reviewMail.singleEdit) {
     box-shadow: inset 0 0 0 1px #668df4;
   }
   .date {
-    height: 51px;
+    align-items: center;
     justify-content: center;
     padding: 0 0 8px;
     margin: 0;

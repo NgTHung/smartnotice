@@ -70,6 +70,20 @@ test('calendar and inbox count the same events, including two from one notice', 
   assert.match(inbox(resolved, []), /Không có sự kiện cần kiểm tra/);
 });
 
+test('browsing across years and short months keeps the selected calendar date', async (t) => {
+  globalThis.document = { querySelector: () => null };
+  t.after(() => { delete globalThis.document; });
+  const { calendar } = await import('../src/app/static/schedule.js');
+  const selected = localDate('2026-12-30');
+  const render = (month) => calendar([], localDate(month), 0, selected, false, selected);
+  const picked = /class="cell [^"]*\bpick\b[^"]*">\s*<button[^>]*aria-label="([^"]+)"/;
+  const january = render('2027-01-01');
+  assert.match(january, /Tháng 1, 2027/);
+  assert.match(january.match(picked)?.[1] ?? '', /30\/12\/2026/);
+  assert.doesNotMatch(render('2027-02-01'), picked);
+  assert.match(render('2026-12-01').match(picked)?.[1] ?? '', /30\/12\/2026/);
+});
+
 test('manual merge allows unrelated names but excludes personal events and shared streams', () => {
   const source = { ...task, stream: 'mail', merged_streams: ['web'] };
   const target = { ...task, id: 'b', action: 'Hồ sơ học bổng', stream: 'faculty', merged_streams: [] };

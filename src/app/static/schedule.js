@@ -109,7 +109,7 @@ function list(shown, view) {
     })
     .join('');
 }
-function month(data, cursor, now) {
+function month(data, cursor, now, selected) {
   const first = new Date(cursor);
   first.setDate(1);
   const start = plus(first, -weekday(first));
@@ -120,7 +120,7 @@ function month(data, cursor, now) {
  ${Array.from({ length: count }, (_, i) => {
    const d = plus(start, i),
      list = data.filter((e) => +e.day === +d);
-   return `<div class="cell ${i % 7 > 4 ? 'weekend' : ''} ${+d === +cursor ? 'pick' : ''} ${d.getMonth() !== cursor.getMonth() ? 'other' : ''}">
+   return `<div class="cell ${i % 7 > 4 ? 'weekend' : ''} ${+d === +selected ? 'pick' : ''} ${d.getMonth() !== cursor.getMonth() ? 'other' : ''}">
   ${btn('day:' + d.getTime(), '<span>' + d.getDate() + '</span>', 'date ' + (+d === +now ? 'today' : ''), days[weekday(d)] + ', ' + fmt(d) + ', ' + list.length + ' việc')}
   ${list
     .slice(0, 2)
@@ -198,7 +198,7 @@ function reviewList(events) {
   </div>`).join('') || '<p class="empty">Không có sự kiện cần kiểm tra.</p>';
 }
 
-export function calendar(events, cursor, view, now, expanded = false) {
+export function calendar(events, cursor, view, now, expanded = false, selected = cursor) {
   const data = visibleEvents(events);
   const pending = reviewQueue(events).flat();
   const dayOnly = view === 2 && +cursor === +now;
@@ -232,7 +232,7 @@ export function calendar(events, cursor, view, now, expanded = false) {
    ${expanded ? reviewList(pending) : ''}
  </section>
  <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">
- ${!view ? month(data.filter((e) => e.day), cursor, now) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
+ ${!view ? month(data.filter((e) => e.day), cursor, now, selected) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
  ${!events.length && !view ? empty('Lịch của bạn đang trống', 'add', 'Thêm sự kiện') : !shown.length && !view ? empty('Không tìm thấy việc trong tháng này', filters || tab ? 'reset' : 'now', filters || tab ? 'Xóa bộ lọc' : 'Về hôm nay') : ''}
  </section>${dayOnly ? '' : agenda(data, now)}</div>`;
 }

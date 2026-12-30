@@ -40,6 +40,7 @@ let board,
   unread = 0;
 let now = todayInVietnam(),
   cursor = new Date(now),
+  browsedMonth = null,
   page = 0,
   reviewOpen = false,
   view = 0;
@@ -108,6 +109,10 @@ function leaveAccount(destination) {
 function nav(mobile = false) {
   return `<nav class="${mobile ? 'mobileNav' : ''}" aria-label="Điều hướng">${names.map((n, i) => btn('page:' + i, icon(navIcons[i]) + (mobile && !i ? 'Lịch' : n) + (i === 1 && unread ? '<span class="counter">' + unread + '</span>' : ''), i === page ? 'active' : '')).join('')}</nav>`;
 }
+function selectDay(day) {
+  cursor = new Date(day);
+  browsedMonth = null;
+}
 function render() {
   if (!board) return;
   events = board.events
@@ -118,7 +123,7 @@ function render() {
     (c) => c.seq > seen && ['created', 'revised', 'merged', 'ignored'].includes(c.kind)
   ).length;
   const content = [
-    () => calendar(events, cursor, view, now, reviewOpen),
+    () => calendar(events, browsedMonth ?? cursor, view, now, reviewOpen, cursor),
     () => inbox(events, revisions()),
     () => feeds(board, automatic, lastCheck),
     account,
@@ -131,8 +136,10 @@ function render() {
  ${btn('account', '<span class="avatar">SV</span>', page === PROFILE ? 'user selected' : 'user', 'Tài khoản sinh viên')}
  </div></header>
  <main>${content}${footer}</main>${nav(true)}`;
+  const tabStop = el('.grid .pick .date') ?? el('.grid .cell:not(.other) .date');
   for (const button of document.querySelectorAll('.grid .date')) {
-    button.tabIndex = button.closest('.pick') ? 0 : -1;
+    button.tabIndex = button === tabStop ? 0 : -1;
+    button.setAttribute('aria-pressed', String(!!button.closest('.pick')));
     if (button.classList.contains('today')) button.setAttribute('aria-current', 'date');
   }
   for (const button of document.querySelectorAll('.toolbar .segments button'))
@@ -296,10 +303,11 @@ function openSession(demo, key, credentials) {
       checked();
       now = todayInVietnam();
       const first = next.events.map(anchor).find(Boolean);
-      cursor =
+      selectDay(
         first && first.slice(0, 7) !== iso(now).slice(0, 7)
           ? new Date(first + 'T00:00:00')
-          : new Date(now);
+          : now
+      );
       render();
       window.scrollTo(0, 0);
     }
@@ -307,7 +315,7 @@ function openSession(demo, key, credentials) {
 }
 function showDay(day) {
   reviewOpen = false;
-  cursor = new Date(day);
+  selectDay(day);
   page = 0;
   if (innerWidth <= 760) view = 2;
   dialog.close();
@@ -381,7 +389,7 @@ function receive(next) {
   const task = next.events.find((t) => t.id === next.changes.at(-1)?.event_id);
   reset();
   dialog.close();
-  if (task && anchor(task)) cursor = new Date(anchor(task) + 'T00:00:00');
+  if (task && anchor(task)) selectDay(anchor(task) + 'T00:00:00');
   page = 1;
   render();
   notify('Đã cập nhật Hộp tin');
@@ -527,27 +535,22 @@ document.addEventListener('click', (ev) => {
       break;
     case 'view':
       view = i;
+      if (view === 1 || view === 2) browsedMonth = null;
       break;
     case 'move':
-      if (view === 1 || view === 2) cursor = plus(cursor, i * (view === 1 ? 7 : 1));
+      if (view === 1 || view === 2) selectDay(plus(cursor, i * (view === 1 ? 7 : 1)));
       else {
-        const d = cursor.getDate();
-        cursor = new Date(cursor.getFullYear(), cursor.getMonth() + i, 1);
-        cursor.setDate(
-          Math.min(d, new Date(cursor.getFullYear(), cursor.getMonth() + 1, 0).getDate())
-        );
+        const month = browsedMonth ?? cursor;
+        browsedMonth = new Date(month.getFullYear(), month.getMonth() + i, 1);
       }
       break;
     case 'now':
-      cursor = new Date(now);
+      selectDay(now);
       break;
     case 'day':
-      cursor = new Date(i);
-      if (innerWidth <= 760) view = 2;
-      break;
     case 'more':
-      cursor = new Date(i);
-      view = 2;
+      selectDay(i);
+      if (cmd === 'more' || innerWidth <= 760) view = 2;
       break;
     case 'reset':
       reset();
@@ -607,9 +610,9 @@ document.addEventListener('keydown', (ev) => {
     const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[ev.key];
     if (delta || ev.key === 'Enter') {
       ev.preventDefault();
-      cursor = new Date(Number(ev.target.dataset.act.split(':')[1]));
-      if (delta) cursor = plus(cursor, delta);
-      else view = 2;
+      const day = new Date(Number(ev.target.dataset.act.split(':')[1]));
+      selectDay(delta ? plus(day, delta) : day);
+      if (!delta) view = 2;
       render();
       el(delta ? '.grid .pick .date' : '[data-act="view:2"]')?.focus();
       return;
