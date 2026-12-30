@@ -14,7 +14,7 @@ Start the app using the [root instructions](../README.md#run-the-student-tracker
 4. Run the simulation for `Email trường` twice. The first notice changes the submission channel and deadline. The second suggests combining `Đánh giá môn học kỳ 1` with `Đánh giá môn học`. Review the suggestion and choose `Gộp thông báo` or `Giữ riêng`.
 5. Open a task and select `Chỉnh sửa` to correct the date. Use `Danh sách` to complete, cancel or reopen it. Open the avatar and expand `Quản lý phiên` to restart the demo or start empty.
 
-Use `Nguồn tin` → `Nhập thông báo có cấu trúc` → `Văn bản web` for a synthetic example. Enter the verified posting date if known. Submit the same action in the same stream with a different deadline to produce a revision. Use a separate stream for unrelated notices.
+To try the parser through the API, send a synthetic example below as the `text` field of `POST /v1/notices` with `kind` set to `web` and a non-identifying `stream`. Include `reference_date` if the posting date is verified. Submit the same action in the same stream with a different deadline to produce a revision. Use a separate stream for unrelated notices.
 
 ```text
 Đăng ký hội thảo | K24, K25 | Hạn 26/12/2026 | Moodle
@@ -24,7 +24,7 @@ Hội thảo AI | Tạm hoãn
 
 The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
 
-For email, select `Email .eml` and choose one file up to 525,000 bytes. Enter a non-identifying consent reference that covers that message. The service receives the entire file, including headers and attachments. It reads the reference date from the header. The demo expects the same structured lines in the email body as in web text.
+For email, `POST /v1/notices` accepts `kind` set to `email`, a `stream`, a base64-encoded `eml` file of up to 525,000 raw bytes and a non-identifying `consent_ref` that covers the message. The service receives the entire file, including headers and attachments. It reads the reference date from the header. The demo expects the same structured lines in the email body as in web text.
 
 Open the avatar to edit admission year, degree level, major, program and student status. Clear a field to remove its value. The demo rules use only the admission year. `Tải .ics` downloads any dated task you select, even if it is closed or its eligibility is unresolved. The [subscription](#subscribe-to-a-calendar) filters tasks separately.
 
@@ -235,7 +235,7 @@ For `UNCLEAR`, the first question policy recognizes an explicit list such as `K2
 
 ## Poll local sources
 
-On the local service at port 8000, open `Nguồn tin` → `Theo dõi nguồn trên máy này` to copy the bearer token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. The dashboard checks for [timeline updates](#check-for-timeline-updates) from that session.
+Use the session token returned by `POST /v1/sessions` on the local service at port 8000. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once

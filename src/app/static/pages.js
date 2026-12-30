@@ -1,4 +1,4 @@
-import { btn, icon, el, dialog, show, sources } from './ui.js';
+import { btn, icon, show, sources } from './ui.js';
 import { request } from './api.js';
 import {
   anchor,
@@ -110,19 +110,6 @@ export function sourceEvents(events, index) {
   );
 }
 
-function localWatcher() {
-  if (!['localhost', '127.0.0.1'].includes(location.hostname)) return '';
-  const ready = location.protocol === 'http:' && location.port === '8000';
-  return `<details id="watcher" class="card panelBox"><summary>Theo dõi nguồn trên máy này</summary>
- <p class="hint">Công cụ chạy trong terminal và gửi thông báo có cấu trúc vào lịch. Chỉ dùng trang được phép thu thập hoặc thư mục .eml có sự đồng ý cho tất cả email.</p>
- <p>Trong thư mục dự án, thay các giá trị mẫu rồi chạy một trong hai lệnh sau.</p>
- <code>uv run python tools/watch.py --url https://example.invalid/notice --selector article</code>
- <code>uv run python tools/watch.py --mail "path/to/approved-eml" --consent-ref consent-001</code>
- ${ready ? '<p>Dán token khi công cụ hỏi. Token cho phép truy cập toàn bộ phiên. Không chia sẻ với người khác.</p>' + btn('copy', 'Sao chép token phiên', 'box') : '<p>Công cụ chỉ gửi tới http://127.0.0.1:8000. Mở lịch tại địa chỉ đó để lấy token của phiên tương ứng.</p>'}
- <small>Công cụ kiểm tra mỗi 60 giây. Thêm <code>--once</code> để chạy một lần hoặc nhấn Ctrl+C để dừng.</small>
- </details>`;
-}
-
 const schoolStates = {
   starting: 'Đang kiểm tra lần đầu',
   ok: 'Đã cập nhật',
@@ -178,34 +165,5 @@ export function feeds(board, automatic, lastCheck) {
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
  <div class="actions">${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
  <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a></div>
- </section>
- <details id="structured" class="card panelBox"><summary>Nhập thông báo có cấu trúc</summary><p class="hint">Chỉ dùng nội dung được phép. Dữ liệu được gửi tới máy chủ của phiên để xử lý.</p>
- ${btn('web', 'Văn bản web', 'box')} ${btn('emailImport', 'Email .eml', 'box')}</details>
- ${localWatcher()}</div>`;
-}
-export function importDialog(mail, ingest) {
-  show(
-    'Nhập thông báo',
-    `<form id="import" class="stack">
- <label class="field">Mã luồng không định danh<input required name="stream" maxlength="64" pattern="[a-z0-9_\\-]{1,64}" placeholder="hoc_vu"></label>
- ${
-   mail
-     ? '<label class="field">Tệp .eml<input type="file" name="file" accept=".eml" required></label><small>Máy chủ nhận toàn bộ tệp, gồm tiêu đề và tệp đính kèm. Chỉ gửi email có sự đồng ý, tối đa 525.000 byte.</small><label class="field">Mã tham chiếu đồng ý không định danh<input required name="consent" maxlength="60" autocomplete="off"></label>'
-     : '<label class="field">Văn bản có cấu trúc<textarea class="input" rows="5" name="text" required maxlength="16000" placeholder="Đăng ký học phần | K24, K25 | Hạn 22/12/2026 | Cổng đào tạo"></textarea></label><label class="field">Ngày đăng đã xác minh (nếu có)<input name="published" type="date"></label>'
- }
- <p class="alert" role="alert"></p><button class="primary">Nhập vào lịch</button></form>`
-  );
-  el('#import').onsubmit = (ev) => {
-    ev.preventDefault();
-    const f = ev.target,
-      stream = f.stream.value;
-    if (!mail)
-      return ingest({
-        kind: 'web',
-        stream,
-        text: f.text.value,
-        reference_date: f.published.value || null,
-      });
-    ingest({ kind: 'email', stream, consent_ref: f.consent.value, eml: f.file.files[0] });
-  };
+ </section></div>`;
 }

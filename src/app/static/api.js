@@ -45,25 +45,6 @@ export async function logout() {
   clearCredentials(true);
 }
 
-export async function importNotice(notice, previous) {
-  if (notice.kind === 'email') {
-    const file = notice.eml;
-    if (!file?.size || !/\.eml$/i.test(file.name) || file.size > 525000) {
-      throw Object.assign(new Error('Choose a nonempty .eml file up to 525,000 bytes.'), {code:'mail_size'});
-    }
-    if (!notice.consent_ref?.trim()) {
-      throw Object.assign(new Error('Enter a consent reference.'), {code:'consent_required'});
-    }
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    notice = {...notice, eml: btoa(binary), consent_ref: notice.consent_ref.trim()};
-  }
-  const board = await request('notices', 'POST', notice);
-  const changes = board.changes.slice(previous.changes.length);
-  return {board, eventId: changes.at(-1)?.event_id};
-}
-
 export async function serviceAvailable() {
   const response = await fetch('/health', { signal: AbortSignal.timeout(8000) });
   return response.ok && (await response.json()).status === 'ok';
@@ -87,10 +68,6 @@ export async function startSession(demo, key) {
     error.sessionReplaced = true;
     throw error;
   }
-}
-
-export function connectWatcher() {
-  return navigator.clipboard.writeText(token);
 }
 
 // A saved workspace key lets this browser reopen the timeline. Storage can be blocked.

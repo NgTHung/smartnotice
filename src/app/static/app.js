@@ -6,9 +6,7 @@ import {
   loggedIn,
   logout,
   clearCredentials,
-  importNotice,
   startSession,
-  connectWatcher,
   serviceAvailable,
   savedKey,
   rememberKey,
@@ -16,7 +14,7 @@ import {
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
 import { addDate, detail, reviewMail, removeEvent, chooseMerge } from './details.js';
-import { inbox, feeds, importDialog, sourceEvents, schoolNotices } from './pages.js';
+import { inbox, feeds, sourceEvents, schoolNotices } from './pages.js';
 import { createEvent } from './personal.js';
 import {
   alerts,
@@ -113,7 +111,7 @@ function account() {
  <details class="card panelBox"><summary>Quản lý phiên</summary><div class="actions">
  ${btn('sync', 'Đồng bộ lịch', 'box')}${btn('clear', 'Xóa hồ sơ', 'box')}${btn('demo', 'Mở phiên mẫu', 'box')}${btn('blank', 'Mở phiên trống', 'box')}${btn('end', 'Kết thúc phiên', 'box')}
  ${loggedIn() ? btn('logout', 'Đăng xuất', 'box') : ''}</div>
- ${['localhost', '127.0.0.1'].includes(location.hostname) ? '<p class="hint">Token cấp quyền điều khiển toàn bộ phiên. Chỉ dùng với tools/watch.py trên máy của bạn.</p>' + btn('copy', 'Sao chép token', 'link') : ''}</details>
+ </details>
  <div class="actions">${btn('back', 'Quay lại', 'box')}<button class="primary">Lưu hồ sơ</button></div></form>`;
 }
 function updatePreferences(cmd, b) {
@@ -250,8 +248,6 @@ async function run(action, success) {
     }
     let msg =
       {
-        mail_size: 'Chọn tệp .eml có nội dung, tối đa 525.000 byte.',
-        consent_required: 'Nhập mã tham chiếu đồng ý.',
         too_many_attempts: 'Đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau.',
         rate_limited: 'Đã mở quá nhiều phiên. Vui lòng thử lại sau.',
         session_full: 'Phiên đã đầy. Hãy lưu lịch trước khi mở phiên mới.',
@@ -272,7 +268,7 @@ async function run(action, success) {
     if (!board) return clearSession(msg, !!el('#login') && !loggedIn());
     const conflict = error.status === 409 && error.code === 'conflict';
     const staleMerge = el('#mergeForm') && (error.status === 404 || conflict);
-    if (staleMerge || (conflict && !el('#import') && !el('#reopen'))) {
+    if (staleMerge || (conflict && !el('#reopen'))) {
       try {
         board = await request('timeline');
         render();
@@ -499,11 +495,6 @@ document.addEventListener('click', (ev) => {
   if (cmd === 'separate') return resolveMerge(e);
   if (['clear', 'end', 'demo', 'blank'].includes(cmd)) return changeSession(cmd);
   if (cmd === 'confirm') return confirmAction(arg);
-  if (cmd === 'copy')
-    return run(async () => {
-      await connectWatcher();
-      notify('Đã sao chép token');
-    });
   if (cmd === 'change') {
     const id = board.changes.find((c) => c.seq === i).event_id;
     return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
@@ -521,20 +512,6 @@ document.addEventListener('click', (ev) => {
       }
     );
   if (cmd === 'receive') return run(() => request('watchers/' + arg + '/poll', 'POST'), receive);
-  if (cmd === 'web' || cmd === 'emailImport')
-    return importDialog(cmd === 'emailImport', (body) => {
-      let eventId;
-      run(async () => {
-        const result = await importNotice(body, board);
-        eventId = result.eventId;
-        return result.board;
-      }, (next) => {
-        if (eventId) return receive(next);
-        dialog.close();
-        render();
-        notify('Không có hoạt động hoặc thay đổi mới.');
-      });
-    });
   if (e && !e.task && ['done', 'open'].includes(cmd)) {
     e.done = cmd === 'done';
     render();

@@ -4,32 +4,20 @@ import test from 'node:test';
 globalThis.window = new EventTarget();
 const api = await import('../src/app/static/api.js');
 
-test('replaying a notice does not select the last unrelated change', async t => {
-  const board = {changes: [{seq: 1, event_id: 'other'}]};
-  const notice = {kind: 'web', stream: 'course', text: 'Nộp bài | K24'};
-  t.mock.method(globalThis, 'fetch', async () => Response.json(board));
-  const replay = await api.importNotice(notice, board);
-  assert.equal(replay.eventId, undefined);
-  const first = await api.importNotice(notice, {changes: []});
-  assert.equal(first.eventId, 'other');
-});
-
-test('the email form preserves MIME bytes and requires consent before sending', async t => {
-  const raw = 'Content-Type: text/plain; charset=utf-8\r\n\r\nHọc bổng | K24';
-  const notice = {kind: 'email', stream: 'course', eml: new File([raw], 'sample.eml'), consent_ref: ' '};
-  const board = {changes: []};
-  const send = t.mock.method(globalThis, 'fetch', async () => Response.json(board));
-  await assert.rejects(api.importNotice(notice, board), /consent/);
-  notice.consent_ref = ' synthetic ';
-  const large = new File([new Uint8Array(525001)], 'large.eml');
-  await assert.rejects(api.importNotice({...notice, eml: large}, board), /525,000/);
-  assert.equal(send.mock.callCount(), 0);
-  await api.importNotice(notice, board);
-  const [url, options] = send.mock.calls[0].arguments;
-  assert.equal(url, '/v1/notices');
-  assert.deepEqual(JSON.parse(options.body), {
-    kind: 'email', stream: 'course', eml: Buffer.from(raw).toString('base64'), consent_ref: 'synthetic',
+test('sources keeps school updates without structured imports or local watcher controls', async t => {
+  globalThis.document = { querySelector: () => null };
+  globalThis.location = { hostname: '127.0.0.1', protocol: 'http:', port: '8000' };
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.location;
   });
+  const { feeds } = await import('../src/app/static/pages.js');
+  const html = feeds({ events: [], changes: [], pending_feeds: ['web', 'email'] }, true, '');
+  assert.doesNotMatch(html, /Nhập thông báo có cấu trúc|Theo dõi nguồn trên máy này|tools\/watch\.py/);
+  assert.match(html, /Tự cập nhật lịch/);
+  assert.match(html, /Thông báo từ trường/);
+  assert.match(html, /data-act="receive:web"/);
+  assert.match(html, /data-act="receive:email"/);
 });
 
 test('a protected dashboard can distinguish a login challenge from a closed session', async t => {
