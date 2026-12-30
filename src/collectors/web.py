@@ -17,6 +17,8 @@ ROBOTS_SECONDS = 24 * 3600
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
 _ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
 _UNRESERVED = set(string.ascii_letters + string.digits + "-._~")
+# RFC 3986 allows these and the unreserved characters in a path or query.
+_LITERAL = "%/?:@!$&'()*+,;="
 
 
 class CollectionPolicyError(ValueError):
@@ -35,13 +37,14 @@ def _plain_escapes(text: str) -> str:
     """Give equivalent percent-encodings one spelling.
 
     Encoded separators such as %2F keep their encoding, because they change the meaning.
+    A character that a URL cannot hold, such as a quotation mark, is encoded.
     """
 
     def respell(match: re.Match[str]) -> str:
         character = chr(int(match[1], 16))
         return character if character in _UNRESERVED else match[0].upper()
 
-    return quote(_ESCAPE.sub(respell, text), safe=string.punctuation)
+    return quote(_ESCAPE.sub(respell, text), safe=_LITERAL)
 
 
 def _resolve_dots(path: str) -> str:

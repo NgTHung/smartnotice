@@ -208,7 +208,7 @@ Open `School notices` and enter the address of a notice to read its tasks into t
 
 The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address, and equivalent percent-encodings and dot segments count as one address. Addresses with and without a trailing slash count as one page only if its canonical link names one of them. The date on the page is unverified, so a deadline without a year stays unresolved.
 
-The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. When a site asks for a pause or its robots.txt cannot be reached, submissions and background checks both wait until the pause ends. `paused_until` in `GET /v1/sources` shows that time.
+The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. When a site asks for a pause or its robots.txt cannot be read, submissions and background checks both wait until the pause ends. `paused_until` in `GET /v1/sources` shows that time.
 
 These limits apply to pages that need a request:
 

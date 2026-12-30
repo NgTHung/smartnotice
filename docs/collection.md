@@ -59,12 +59,12 @@ Comparison uses the redacted title and the prepared text. `revision` rises when 
 | State | Meaning |
 |---|---|
 | `starting` | The first cycle is running. Notices appear as each article is read. |
-| `ok` | The last cycle finished. `skipped` counts the unusable pages by reason. |
+| `ok` | The last cycle finished. `skipped` counts the pages that the cycle could not use by reason. |
 | `stale` | The last cycle failed. Earlier notices remain available. |
 | `error` | The last cycle failed and no notice is available. |
 | `blocked` | Robots rules exclude the listing or every article. The next check follows a day later. |
 
-While no request may be sent to the site, `paused_until` holds the end of the pause, and the state keeps describing the last cycle. The site can ask for a pause with a 429, `Retry-After` or a failing robots.txt. A robots.txt that is unreachable, damaged or too large pauses requests for one minute. A [submitted page](tracker.md#add-a-school-page) can cause a pause too.
+While no request may be sent to the site, `paused_until` holds the end of the pause, and the state keeps describing the last cycle. The site can ask for a pause with a 429, `Retry-After` or a robots.txt that answers with a client error such as 403. A robots.txt that is unreachable, damaged, too large or answers with a server error pauses requests for one minute, unless the site sends `Retry-After`. A [submitted page](tracker.md#add-a-school-page) can cause a pause too.
 
 One unusable article keeps its last accepted text and does not affect other articles. The cycle fails in these cases:
 

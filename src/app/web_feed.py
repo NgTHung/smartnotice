@@ -54,7 +54,7 @@ PAGE_FRESH = 600  # Seconds during which a page read earlier answers a submissio
 PAGE_READS = 60  # Submitted pages requested from one source in an hour.
 CLIENT_READS = 20  # The share of PAGE_READS that one client can use.
 PAGE_READERS = 4  # Readers of one source. Each occupies a worker thread of the service.
-ROBOTS_PAUSE = 60  # Seconds without a request after robots.txt could not be reached.
+ROBOTS_PAUSE = 60  # Seconds without a request after robots.txt could not be read.
 _LAYOUT = {"body_selector_mismatch", "title_selector_mismatch"}
 logger = logging.getLogger(__name__)
 
@@ -106,8 +106,9 @@ class _Page:
     link: ArticleLink
     tried: int = 0
     misses: int = 0
-    reason: str | None = None
+    reason: str | None = None  # Why the poller's last check found no usable text.
     notice: FeedNotice | None = None
+    doubted: bool = False  # A submission failed to read this page after that check.
 
 
 class _Stopped(Exception):
@@ -192,9 +193,14 @@ def _site_wide(exc: Exception) -> bool:
 
 
 def _pause_after(exc: Exception, interval: float) -> float:
-    """Return how long a failure stops all requests to the site, or zero."""
+    """Return how long a failure stops all requests to the site, or zero.
+
+    A server error for robots.txt is often short, so it must not stop submissions for a
+    whole interval. The poller adds its own delay after a failed cycle.
+    """
     if _site_wide(exc):
-        return _retry_after(exc) or interval
+        brief = exc.response.status_code >= 500
+        return _retry_after(exc) or (ROBOTS_PAUSE if brief else interval)
     unreachable = isinstance(exc, httpx.RequestError) and is_robots(str(exc.request.url))
     return ROBOTS_PAUSE if unreachable or isinstance(exc, _RobotsUnreadable) else 0
 
@@ -350,12 +356,13 @@ class _SourceFeed:
                 found = next(same, None)
             if found and monotonic() - found[0] < PAGE_FRESH:
                 return found[1:]
-        # A failed or rejected check means that this copy may be outdated.
-        if page is None or page.notice is None or page.notice.removed or page.reason:
-            return None
-        found = page.notice
-        age = (datetime.now(UTC) - found.checked_at).total_seconds()
-        return (found.stream, found.notice) if age < PAGE_FRESH else None
+            # A failed or rejected check means that this copy may be outdated.
+            if page is None or page.notice is None or page.notice.removed:
+                return None
+            if page.reason or page.doubted:
+                return None
+            age = (datetime.now(UTC) - page.notice.checked_at).total_seconds()
+            return (page.notice.stream, page.notice.notice) if age < PAGE_FRESH else None
 
     def _redirected(self, stream: str) -> _Page | None:
         """Find the listed page that holds the notice of this stream."""
@@ -396,7 +403,7 @@ class _SourceFeed:
                 raise PageUnavailable(_whole_seconds(self.quiet_until - monotonic())) from exc
             if isinstance(exc, httpx.HTTPError):  # Names the page that failed after redirects.
                 final = str(exc.request.url)
-            self._doubt(url, final, _classify(exc))
+            self._doubt(url, final)
             if isinstance(exc, httpx.HTTPError) and not _missing(exc):
                 raise PageUnavailable from exc
             if _classify(exc) == "invalid_response":  # A damaged response or a fault here.
@@ -420,10 +427,10 @@ class _SourceFeed:
             for address in [a for a, held in self.recent.items() if held[1] in streams]:
                 del self.recent[address]
 
-    def _doubt(self, url: str, final: str, reason: str) -> None:
+    def _doubt(self, url: str, final: str) -> None:
         """Stop using earlier copies of a page that failed under any of its addresses.
 
-        The listing keeps its notice, marked with the reason, until the next poll.
+        The listing keeps its notice, and the status keeps describing the last poll.
         """
         addresses = {address for a in (url, final) if (address := page_url(a, self.source))}
         with self.lock:
@@ -432,7 +439,7 @@ class _SourceFeed:
             for page in self.pages.values():
                 listed = page.link.url in addresses
                 if page.notice and (listed or page.notice.stream in streams):
-                    page.reason = reason
+                    page.doubted = True
                     streams.add(page.notice.stream)
         self._replace_recent(url, *streams)
 
@@ -612,7 +619,7 @@ class _SourceFeed:
         old, now = page.notice, datetime.now(UTC)
         twin = self._redirected(stream)
         if twin not in (None, page):
-            if twin.reason is None:
+            if twin.reason is None and not twin.doubted:
                 with self.lock:
                     page.notice = None  # Its former address leads to the other page now.
                 raise NoticeRejected("duplicate")
@@ -641,7 +648,7 @@ class _SourceFeed:
         with self.lock:
             if twin:
                 twin.notice = None
-            page.notice, page.reason = current, None
+            page.notice, page.reason, page.doubted = current, None, False
 
 
 class WebFeed:

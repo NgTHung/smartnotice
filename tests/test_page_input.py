@@ -1,5 +1,6 @@
 """Check notices submitted by URL with synthetic pages and mocked HTTP."""
 
+import string
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
@@ -823,3 +824,79 @@ def test_a_failed_read_makes_every_copy_of_the_page_doubtful(site, feed, client,
     refused = submit(client, ROOT + "/node/7", headers).json()["code"]
     assert refused in {"page_rejected", "page_unavailable"}
     assert submit(client, headers=headers).json()["code"] == refused
+
+
+def test_a_poll_can_replace_a_notice_while_a_submission_looks_it_up(site, feed, client):
+    links = "".join(f'<a href="/bai-viet/{slug}">{TITLE} {slug}</a>' for slug in "ab")
+    site.pages["/loai-bai-viet/thong-bao-0"] = f'<div id="content">{links}</div>'
+    site.pages["/bai-viet/b"] = article(BODY.replace("30/12", "31/12"))
+    feed.poll(NAME)
+    site.pages["/bai-viet/a"] = httpx.Response(301, headers={"Location": "/bai-viet/b"})
+    page = feed._feeds[NAME].pages[URL]
+    poll = threading.Thread(target=feed.poll, args=[NAME])
+
+    class Switch(web_feed._Page):
+        """Let the poller run right after the lookup has checked the last reason."""
+
+        @property
+        def reason(self):
+            checked = self.__dict__["reason"]
+            if threading.current_thread() is not poll and not poll.ident:
+                poll.start()
+                poll.join(0.5)
+            return checked
+
+        @reason.setter
+        def reason(self, value):
+            self.__dict__["reason"] = value
+
+    page.__class__ = Switch
+    response = submit(client)
+    poll.join(5)
+    assert response.status_code == 200 and not poll.is_alive()
+    assert page.notice is None
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "pause"),
+    [(500, {}, 60), (503, {"Retry-After": "4000"}, 4000), (403, {}, 1800), (429, {}, 1800)],
+)
+def test_a_server_error_for_robots_rules_pauses_the_site_shortly(
+    site, feed, client, status, headers, pause
+):
+    site.pages["/robots.txt"] = httpx.Response(status, headers=headers)
+    for _ in range(2):
+        response = submit(client)
+        assert response.json()["code"] == "page_unavailable"
+        assert pause - 10 < int(response.headers["Retry-After"]) <= pause
+    assert site.calls == [ROOT + "/robots.txt"]
+
+
+def test_the_poller_keeps_its_own_delay_after_a_server_error_for_robots_rules(site, feed, client):
+    site.pages["/robots.txt"] = 500
+    assert feed.poll(NAME) == 1800
+    site.pages["/robots.txt"] = 404
+    feed._feeds[NAME].quiet_until -= 60
+    assert submit(client).status_code == 200
+
+
+def test_a_failed_submission_does_not_change_the_status_of_the_last_poll(site, feed, client):
+    feed.poll(NAME)
+    site.pages["/node/7"] = httpx.Response(301, headers={"Location": "/bai-viet/a"})
+    site.pages["/bai-viet/a"] = 500
+    assert submit(client, ROOT + "/node/7").status_code == 502
+    assert feed.status(NAME).skipped == {}
+    site.pages["/bai-viet/a"] = article()
+    assert submit(client).status_code == 200
+    assert feed.status(NAME).skipped == {} and site.reads() == 3
+
+
+@pytest.mark.parametrize("character", [c for c in string.punctuation if c not in "%/?#&.-_~"])
+def test_a_character_and_its_request_encoding_give_one_address(character):
+    source = SOURCES[NAME]
+    typed = page_url(f"{ROOT}/bai-viet/a{character}b?c=d{character}e", source)
+    sent = str(httpx.URL(typed))
+    assert sent == typed == page_url(sent, source)
+    if character not in "!$'()*+,;:=@":  # Encoding a reserved character changes its meaning.
+        code = f"%{ord(character):02x}"
+        assert page_url(f"{ROOT}/bai-viet/a{code}b?c=d{code}e", source) == typed
