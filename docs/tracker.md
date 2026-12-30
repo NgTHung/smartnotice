@@ -32,6 +32,8 @@ Open the avatar to edit admission year, degree level, major, program and student
 
 Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits and academic profile changes use the session API. Only the advanced import under `Nguồn tin` sends email bytes to that API, with a consent reference.
 
+Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place.
+
 Open `Hộp tin` to review uncertain email tasks. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
 ## Check for timeline updates

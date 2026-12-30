@@ -3,6 +3,8 @@ import {
   views,
   symbols,
   sources,
+  sourceIcons,
+  statusButtons,
   labels,
   icon,
   campus,
@@ -52,10 +54,11 @@ export function visible(e) {
   );
 }
 export function item(e, mode = 'full') {
+  const updates = e.task?.attention?.filter((kind) => kind !== e.task.source_status);
   const details = [
     mode === 'full' ? (e.day ? fmt(e.day) : 'Chưa rõ ngày') : null,
     timeLabel(e),
-    e.task ? alerts(e.task) : null,
+    updates?.length ? alerts({ attention: updates }) : null,
     e.task?.suggestion ? 'Có thể trùng' : null,
     e.place ?? e.where,
     e.done ? statusText[e.task?.status || 'done'] : null,
@@ -93,15 +96,11 @@ function list(shown, view) {
           btn((e.done ? 'open:' : 'done:') + e.id, e.done ? 'Mở lại' : 'Hoàn thành', 'link') +
           '</div>'
         );
-      const options =
-        e.task.status === 'open'
-          ? btn('done:' + e.id, 'Hoàn thành', 'link') + btn('cancelled:' + e.id, 'Hủy việc', 'link')
-          : btn('open:' + e.id, 'Mở lại', 'link');
       return (
         group +
         item(e, 'brief') +
         '<div class="manage">' +
-        options +
+        statusButtons(e) +
         (anchor(e.task) ? btn('export:' + e.id, 'Tải .ics', 'link') : '') +
         '</div>'
       );
@@ -174,8 +173,32 @@ function visibleEvents(events) {
         a.id.localeCompare(b.id)
     );
 }
-export function calendar(events, cursor, view, now) {
+function reviewItem(e, calendarRow = false) {
+  const details = ['Thiếu ngày'];
+  if (calendarRow) {
+    details.unshift(sources[e.src]);
+    if (e.day) details.push(fmt(e.day));
+    if (e.task.source_status !== 'scheduled') details.push(timeLabel(e));
+  }
+  return btn(
+    'event:' + e.id,
+    `<span class="tile">${icon(sourceIcons[e.src])}</span>
+     <span class="fill"><b>${esc(e.title)}</b><small>${esc(details.filter(Boolean).join(' · '))}</small></span>
+     ${calendarRow && !e.day ? '' : '<span class="openReview">Kiểm tra' + icon('right') + '</span>'}`,
+    'item e' + e.cat
+  );
+}
+
+function reviewList(events) {
+  return events.map((e) => `<div class="row">
+    ${reviewItem(e, true)}
+    ${e.day ? '' : btn('addDate:' + e.id, 'Bổ sung ngày', 'soft', 'Bổ sung ngày cho ' + e.title)}
+  </div>`).join('') || '<p class="empty">Không có sự kiện chưa có ngày.</p>';
+}
+
+export function calendar(events, cursor, view, now, expanded = false) {
   const data = visibleEvents(events);
+  const pending = events.filter((e) => e.task && !e.done && !e.day);
   const dayOnly = view === 2 && +cursor === +now;
   const start = plus(cursor, -weekday(cursor)),
     end = plus(start, 6);
@@ -197,11 +220,17 @@ export function calendar(events, cursor, view, now) {
     origin.filter((x) => !x).length + Number(changed) + Number(!!scope) + Number(!!state);
   return `<div class="toolbar spread"><div class="row"><h2>${heading}</h2>
  ${btn('move:-1', icon('left'), 'icon', 'Kỳ trước')}${btn('move:1', icon('right'), 'icon', 'Kỳ sau')}${btn('now', 'Hôm nay', 'box')}</div>
+ <button type="button" class="reviewToggle ${pending.length ? 'pending' : 'clear'}" data-act="toggleReview" aria-controls="reviewEvents" aria-expanded="${expanded}">
+   ${icon(pending.length ? 'bell' : 'check')}${pending.length} sự kiện chưa có ngày${icon('down')}
+ </button>
  <div class="tools"><div class="segments">${views.map((name, i) => btn('view:' + i, name, i === view ? 'on' : '')).join('')}</div>
  ${btn('filter', icon('filter') + '<span>Bộ lọc</span>' + (filters || tab ? '<b class="counter">' + (filters + Number(!!tab)) + '</b>' : ''), 'box', 'Bộ lọc')}</div></div>
  ${filters || tab ? `<div class="spread activeFilters"><small>${[changed ? 'Có thay đổi' : '', scope, statusText[state], labels[tab - 1], origin.includes(false) ? 'Đã lọc nguồn' : ''].filter(Boolean).join(' · ')}</small>${btn('reset', 'Xóa bộ lọc', 'link')}</div>` : ''}
+ <section class="card" id="reviewEvents" aria-label="Sự kiện chưa có ngày" ${expanded ? '' : 'hidden'}>
+   ${expanded ? reviewList(pending) : ''}
+ </section>
  <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">
- ${!view ? month(data, cursor, now) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
+ ${!view ? month(data.filter((e) => e.day), cursor, now) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
  ${!events.length && !view ? empty('Lịch của bạn đang trống', 'add', 'Thêm sự kiện') : !shown.length && !view ? empty('Không tìm thấy việc trong tháng này', filters || tab ? 'reset' : 'now', filters || tab ? 'Xóa bộ lọc' : 'Về hôm nay') : ''}
  </section>${dayOnly ? '' : agenda(data, now)}</div>`;
 }

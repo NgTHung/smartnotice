@@ -1,4 +1,4 @@
-import { btn, el, dialog, icon, days, labels, show, sources, sourceIcons, badge } from './ui.js';
+import { btn, el, dialog, icon, days, labels, show, sources, sourceIcons, badge, statusButtons } from './ui.js';
 import {
   fmt,
   esc,
@@ -168,6 +168,28 @@ function mailLocation(e) {
 export function reasonToCheck(e) {
   return e.task.question?.prompt || e.condition || 'Cần đối chiếu điều kiện trong thông báo.';
 }
+export function addDate(e, save) {
+  show(
+    'Bổ sung ngày',
+    `<h2>${esc(e.title)}</h2>
+    ${e.task.source_status === 'scheduled' ? '' : `<p class="hint">${schoolStatus[e.task.source_status]}. Ngày bạn chọn chỉ cập nhật lịch của bạn.</p>`}
+    ${disclosure(e)}
+    <form id="addDate" class="stack">
+      <label class="field">Loại thời gian<select name="kind">
+        ${Object.entries(dateKeys).map(([kind, key]) => `<option value="${kind}">${dateNames[key]}</option>`).join('')}
+      </select></label>
+      <label class="field">Ngày<input type="date" name="date" required></label>
+      <p class="alert" role="alert"></p>
+      <div class="actions">${btn('close', 'Hủy', 'box')}<button class="primary">${icon('calendar')} Cập nhật lịch</button></div>
+    </form>`
+  );
+  const form = el('#addDate');
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    save(e, { kind: form.elements.kind.value, day: localDate(form.elements.date.value) });
+  };
+}
+
 export function reviewMail(e, editing, save) {
   const personal = e.src >= 2,
     meeting = personal || e.kind === 'event';
@@ -325,6 +347,7 @@ export function detail(e, changes, answer, seq) {
          .join('') +
        '</details>'
  }
+ ${task && !e.day ? `<div class="manage">${btn('addDate:' + e.id, 'Bổ sung ngày', 'soft')}${statusButtons(e)}</div>` : ''}
  <div class="actions detailButtons">${personal
    ? btn('remove:' + e.id, 'Xóa', 'trash')
    : btn('chooseMerge:' + e.id, 'Gộp với công việc khác', 'box')}

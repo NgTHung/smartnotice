@@ -162,6 +162,7 @@ function timeLabel(e) {
   if (e.src >= 2) return e.from ? e.from + ' – ' + e.to : 'Cả ngày';
   if (e.task?.source_status && e.task.source_status !== 'scheduled')
     return schoolStatus[e.task.source_status];
+  if (!e.day) return '';
   if (e.kind === 'start') return 'Bắt đầu' + (e.from ? ' · ' + e.from : '');
   if (e.kind === 'event') return e.from ? e.from + (e.to ? ' – ' + e.to : '') : 'Chưa rõ giờ';
   return e.from ? 'Hạn lúc ' + e.from : 'Hạn chót';

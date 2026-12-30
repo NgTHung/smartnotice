@@ -15,7 +15,7 @@ import {
 } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
-import { detail, reviewMail, removeEvent, chooseMerge } from './details.js';
+import { addDate, detail, reviewMail, removeEvent, chooseMerge } from './details.js';
 import { inbox, feeds, importDialog, sourceEvents, schoolNotices } from './pages.js';
 import { createEvent } from './personal.js';
 import { mountAccounts, sampleAccounts } from './accounts.js';
@@ -45,6 +45,7 @@ let board,
 let now = todayInVietnam(),
   cursor = new Date(now),
   page = 0,
+  reviewOpen = false,
   view = 0;
 const idleLimit = 60 * 1000;
 let automatic = true,
@@ -159,7 +160,7 @@ function render() {
     (c) => c.seq > seen && ['created', 'revised', 'merged', 'ignored'].includes(c.kind)
   ).length;
   const content = [
-    () => calendar(events, cursor, view, now),
+    () => calendar(events, cursor, view, now, reviewOpen),
     () => inbox(events, revisions()),
     () => feeds(board, automatic, lastCheck),
     () => '<section id="accounts"></section>',
@@ -194,6 +195,7 @@ function clearSession(message, signIn = false) {
   overrides.clear();
   seen = 0;
   page = view = previousPage = previousScroll = 0;
+  reviewOpen = false;
   dirty = false;
   reset();
   dialog.close();
@@ -351,6 +353,7 @@ function openSession(demo, key, credentials) {
   );
 }
 function showDay(day) {
+  reviewOpen = false;
   cursor = new Date(day);
   page = 0;
   if (innerWidth <= 760) view = 2;
@@ -360,8 +363,8 @@ function showDay(day) {
 }
 function saveEdit(e, fields) {
   const apply = () => {
-    if (e.task) overrides.set(e.id, { doc: e.task.doc_id, fields });
-    else Object.assign(e, fields);
+    if (!e.task) Object.assign(e, fields);
+    else if (fields.corrected) overrides.set(e.id, { doc: e.task.doc_id, fields });
     if (!visible(e)) reset();
     showDay(fields.day);
     notify('Đã cập nhật lịch ngày ' + fmt(fields.day));
@@ -551,7 +554,10 @@ document.addEventListener('click', (ev) => {
   if (['open', 'done', 'cancelled'].includes(cmd))
     return run(
       () => request('events/' + e.id, 'PATCH', { version: e.task.version, status: cmd }),
-      render
+      () => {
+        render();
+        if (dialog.open) openDetail(find(e.id));
+      }
     );
   if (['manual', 'email', 'sample', 'backMail'].includes(cmd)) return;
   if (cmd === 'account') {
@@ -586,8 +592,9 @@ document.addEventListener('click', (ev) => {
     });
   if (cmd === 'remove') return removeEvent(e);
   if (cmd === 'close') return dialog.close();
-  if (cmd === 'reviewMail' || cmd === 'edit') {
+  if (cmd === 'reviewMail' || cmd === 'edit' || cmd === 'addDate') {
     dialog.dataset.event = e.id;
+    if (cmd === 'addDate') return addDate(e, saveEdit);
     return reviewMail(e, cmd === 'edit', saveEdit);
   }
   if (cmd === 'returnDetail') {
@@ -600,6 +607,9 @@ document.addEventListener('click', (ev) => {
   if (cmd === 'search') return search();
   dialog.close();
   switch (cmd) {
+    case 'toggleReview':
+      reviewOpen = !reviewOpen;
+      break;
     case 'delete':
       personal = personal.filter((v) => v.id !== e.id);
       notify('Đã xóa sự kiện');

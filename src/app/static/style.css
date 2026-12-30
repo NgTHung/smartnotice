@@ -271,6 +271,48 @@ main {
 .toolbar .box {
   margin-left: 8px;
 }
+.reviewToggle {
+  min-height: 44px;
+  margin: 0 auto 0 0;
+  padding: 0 14px;
+  font-size: 14px;
+  gap: 7px;
+}
+.reviewToggle.clear {
+  color: #07563d;
+  background: #adf0c9;
+}
+.reviewToggle.pending {
+  color: #5f4100;
+  background: #ffdf68;
+}
+.reviewToggle:hover,
+.reviewToggle[aria-expanded='true'] {
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.reviewToggle .i:last-child {
+  width: 16px;
+}
+.reviewToggle[aria-expanded='true'] .i:last-child {
+  transform: rotate(180deg);
+}
+#reviewEvents {
+  padding-inline: 18px;
+  margin-bottom: 18px;
+  max-height: 45dvh;
+  overflow: auto;
+}
+#reviewEvents .row + .row {
+  border-top: 1px solid var(--line);
+}
+#reviewEvents .item {
+  flex: 1;
+  min-width: 0;
+}
+#reviewEvents .soft,
+#addDate button {
+  min-height: 44px;
+}
 .segments {
   display: flex;
   background: #e9eef6;
@@ -967,6 +1009,9 @@ dialog:has(#reviewMail.singleEdit) {
   }
 }
 @media (max-width: 1230px) {
+  .reviewToggle {
+    margin: 0;
+  }
   .layout {
     display: block;
   }
@@ -1094,6 +1139,23 @@ dialog:has(#reviewMail.singleEdit) {
   .toolbar .row {
     width: 100%;
     gap: 0;
+  }
+  .reviewToggle {
+    order: 1;
+    width: 100%;
+  }
+  #reviewEvents {
+    padding-inline: 12px;
+  }
+  #reviewEvents .tile {
+    display: none;
+  }
+  #reviewEvents .soft {
+    padding: 0 9px;
+    font-size: 13px;
+  }
+  #addDate {
+    padding-bottom: 18px;
   }
   .toolbar h2 {
     min-width: 0;

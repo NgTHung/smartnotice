@@ -90,6 +90,11 @@ const badge = (e) =>
   `<span class="tag ${['yes', 'maybe', 'no'][result(e)]}">${icon(['check', 'question', 'close'][result(e)])}${labels[result(e)]}</span>`;
 const btn = (action, content, cls = '', label = '') =>
   `<button type="button" class="${cls}" data-act="${action}" ${label ? 'aria-label="' + esc(label) + '"' : ''}>${content}</button>`;
+export function statusButtons(e) {
+  return e.task.status === 'open'
+    ? btn('done:' + e.id, 'Hoàn thành', 'link') + btn('cancelled:' + e.id, 'Hủy việc', 'link')
+    : btn('open:' + e.id, 'Mở lại', 'link');
+}
 const check = (kind, i, text, checked) =>
   `<label class="side e${i}"><input type="checkbox" data-kind="${kind}" value="${i}" ${checked ? 'checked' : ''}>${text}</label>`;
 const empty = (msg = 'Không có việc nào', action = 'reset', label = 'Xóa bộ lọc') =>
