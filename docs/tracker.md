@@ -263,7 +263,7 @@ uv run python tools/watch.py --url https://example.invalid/notice --selector art
 uv run python tools/watch.py --url https://example.invalid/notice --selector article --workspace
 ```
 
-Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. Any other failed poll stops it.
+Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. A mail message that cannot be read, or whose content the service rejects, does not stop the poll: the client prints a count for each reason and continues with the next message. It skips rejected messages until it restarts. Any other failed poll stops it.
 
 Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
 

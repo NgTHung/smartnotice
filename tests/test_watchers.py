@@ -1,11 +1,12 @@
 """Verify local feed boundaries with synthetic MIME and mocked HTTP."""
 
 import gzip
+from collections import Counter
 
 import httpx
 import pytest
 from smartnotice.app.contracts import WebInput
-from smartnotice.app.watchers import WebWatcher, mail_snapshots, submit
+from smartnotice.app.watchers import WebWatcher, forward_mail, mail_snapshots, submit
 
 
 def test_mail_threads_use_private_stable_keys(tmp_path):
@@ -18,6 +19,61 @@ def test_mail_threads_use_private_stable_keys(tmp_path):
     assert "example" not in first.stream
     with pytest.raises(ValueError):
         list(mail_snapshots(tmp_path, " "))
+
+
+def write_mail(directory, *bodies):
+    for index, body in enumerate(bodies):
+        (directory / f"{index}.eml").write_bytes(
+            f"Message-ID: <{index}@example.invalid>\r\n\r\n{body}".encode()
+        )
+
+
+def test_mail_counts_unusable_messages_and_reads_the_rest(tmp_path):
+    write_mail(tmp_path, "", "x" * 525001, "Task | K24")
+    skipped = Counter()
+    items = list(mail_snapshots(tmp_path, "synthetic", skipped=skipped))
+    assert len(items) == 1
+    assert skipped == {"unreadable": 1, "too_large": 1}
+    with pytest.raises(ValueError):
+        list(mail_snapshots(tmp_path, "synthetic"))
+
+
+def refuse(status, code):
+    request = httpx.Request("POST", "http://web.invalid/v1/notices")
+    response = httpx.Response(status, json={"code": code}, request=request)
+    raise httpx.HTTPStatusError("refused", request=request, response=response)
+
+
+def test_a_rejected_message_does_not_block_later_mail_or_repeat(tmp_path):
+    write_mail(tmp_path, "No task here", "Task | K24")
+    items = list(mail_snapshots(tmp_path, "synthetic"))
+    tried, rejected = [], set()
+
+    def send(item):
+        tried.append(item)
+        if item == items[0]:
+            refuse(422, "no_events")
+
+    assert forward_mail(items, send, rejected) == {"no_events": 1, "sent": 1}
+    assert forward_mail(items, send, rejected) == {"sent": 1}
+    assert tried == [items[0], items[1], items[1]]
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(401, "session_required"), (409, "session_full"), (503, "model_unavailable")],
+)
+def test_a_service_failure_stops_the_mail_pass(tmp_path, status, code):
+    write_mail(tmp_path, "Task | K24", "Other | K24")
+    tried, rejected = [], set()
+
+    def send(item):
+        tried.append(item)
+        refuse(status, code)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        forward_mail(mail_snapshots(tmp_path, "synthetic"), send, rejected)
+    assert len(tried) == 1 and not rejected
 
 
 def test_submit_waits_for_a_busy_service_and_resends_the_same_item(monkeypatch):

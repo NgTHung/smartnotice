@@ -7,10 +7,12 @@ session token, and the client opens a new session whenever the old one expires.
 import argparse
 import getpass
 import time
+from collections import Counter
 from pathlib import Path
 
 import httpx
-from smartnotice.app.watchers import WebWatcher, mail_snapshots, submit
+from smartnotice.app.contracts import NoticeInput
+from smartnotice.app.watchers import WebWatcher, forward_mail, mail_snapshots, submit
 
 
 def main() -> None:
@@ -42,20 +44,26 @@ def main() -> None:
                 token = response.json()["token"]
             local.headers["Authorization"] = "Bearer " + token
 
+        def send(item: NoticeInput) -> None:
+            try:
+                submit(local, item)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code != 401 or not args.workspace:
+                    raise
+                authorize()
+                submit(local, item)
+
         authorize()
         watcher = WebWatcher(external, args.url, args.selector) if args.url else None
+        rejected: set[str] = set()
         while True:
-            snapshots = (
-                [watcher.snapshot()] if watcher else mail_snapshots(args.mail, args.consent_ref)
-            )
-            for item in snapshots:
-                try:
-                    submit(local, item)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code != 401 or not args.workspace:
-                        raise
-                    authorize()
-                    submit(local, item)
+            if watcher:
+                send(watcher.snapshot())
+            else:
+                skipped: Counter[str] = Counter()
+                mail = mail_snapshots(args.mail, args.consent_ref, skipped=skipped)
+                outcomes = forward_mail(mail, send, rejected) + skipped
+                print(", ".join(f"{k}: {n}" for k, n in sorted(outcomes.items())) or "No new mail")
             print("Poll complete. Refresh the timeline.")
             if args.once:
                 return
