@@ -186,6 +186,58 @@ class Question(Record):
     options: list[Option] = []
 
 
+class ProfileRule(Record):
+    """State a requirement on one profile field, with the terms of `AudienceConstraint`.
+
+    Cohorts are admission years, given as a list or as inclusive bounds.
+    """
+
+    degree_levels: list[DegreeLevel] = []
+    cohorts: list[Year] = []
+    cohort_min: Year | None = None
+    cohort_max: Year | None = None
+    majors: list[str] = []
+    programs: list[str] = []
+    statuses: list[StudentStatus] = []
+    excluded_statuses: list[StudentStatus] = []
+
+
+class ChecklistItem(Record):
+    """Ask whether the student meets one requirement of a notice.
+
+    `quote` equals the text of notice `doc_id` from `start` to `end`, in Unicode code
+    points. `expects` is the answer that meets the requirement. `profile` lets the
+    profile answer instead of the student.
+    """
+
+    id: str
+    quote: str
+    question: str
+    expects: Literal["yes", "no"]
+    profile: ProfileRule | None = None
+    doc_id: str
+    start: int
+    end: int
+
+
+class Checklist(Record):
+    """Hold the questions that a language model wrote for one task, and the answers.
+
+    Each route lists the items of one complete way to qualify. The checklist decides
+    the task only while `submitted` is true. `outdated` means that the notice changed:
+    the answers then only carry over to equal questions of the next checklist.
+    """
+
+    id: EventId
+    items: list[ChecklistItem]
+    routes: list[list[str]]
+    answers: dict[str, Confirmation] = {}
+    submitted: bool = False
+    outdated: bool = False
+    model: str
+    prompt_version: str
+
+
 class Answer(Record):
     """Answer a question on the displayed event version.
 
@@ -247,10 +299,12 @@ class Basis(Record):
     the audience counts from `reference_date`, the date of the earlier notice. The date
     is None when that notice had none or an older version saved the workspace. `stream`
     names the stream of the earlier notice, or is None when an older version saved a
-    merged task.
+    merged task. `source` tells mail from web notices and is None when an older version
+    saved the workspace.
     """
 
     stream: Stream | None = None
+    source: Source | None = None
     doc_id: str
     reference_date: date | None = None
     text: str
@@ -306,7 +360,8 @@ class Evidence(Fields):
     that supply details missing from this one, and the evidence for each label is in one
     notice. `confirmation` is the student's own answer to whether the task applies, and
     stays while the audience and condition keep their text and the meaning of any study
-    year. `changed_at` is the time of the last entry in the task's history.
+    year. `checklist` splits the audience and condition of a web notice into questions.
+    `changed_at` is the time of the last entry in the task's history.
     """
 
     id: str
@@ -332,6 +387,7 @@ class Evidence(Fields):
     notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
     confirmation: Confirmation | None = None
+    checklist: Checklist | None = None
     changed_at: datetime | None = None
 
     @field_validator("basis", mode="before")
