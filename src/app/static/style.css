@@ -961,7 +961,7 @@ dialog:has(#reviewMail.singleEdit) {
   }
   .mobileNav {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     position: fixed;
     bottom: 0;
     left: 0;
@@ -1940,4 +1940,229 @@ button:disabled {
 }
 #originalDate .link {
   min-height: 32px;
+}
+#accounts {
+  max-width: 1120px;
+  margin: 8px auto;
+  overflow-wrap: anywhere;
+}
+.accountHeading {
+  margin-bottom: 24px;
+}
+.accountHeading h1 {
+  font-size: 27px;
+}
+.accountHeading p {
+  margin-top: 6px;
+}
+#accounts button {
+  min-height: 44px;
+}
+.accountTools {
+  padding: 18px 24px;
+}
+.accountTools .row {
+  gap: 4px;
+}
+.accountTools button {
+  padding: 0 12px;
+  color: var(--sub);
+  font-size: 14px;
+}
+.accountTools button span {
+  font-size: 12px;
+  border-radius: 7px;
+  background: var(--page);
+  padding: 1px 6px;
+}
+.accountTools [aria-pressed='true'] {
+  background: var(--sky);
+  color: #154fc9;
+}
+.accountTools [aria-pressed='true'] span {
+  color: white;
+  background: var(--blue);
+}
+.accountTools label {
+  position: relative;
+  width: min(300px, 40%);
+}
+.accountTools label .i {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  color: var(--sub);
+}
+.accountTools .input {
+  padding-left: 40px;
+  border-color: #cdd7e6;
+}
+#accounts table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+#accounts :is(th, td) {
+  padding: 14px 12px;
+  border-top: 1px solid var(--line);
+}
+#accounts th:first-child {
+  padding-left: 24px;
+  width: 29%;
+}
+#accounts th:last-child {
+  padding-right: 24px;
+  text-align: right;
+}
+#accounts thead, #accounts .created {
+  color: var(--sub);
+}
+#accounts thead {
+  background: var(--page);
+  font-size: 13px;
+}
+#accounts .avatar {
+  flex: none;
+  font-size: 13px;
+}
+#accounts tr:nth-child(3n + 2) .avatar {
+  background: #eee9ff;
+  color: #6546ab;
+}
+#accounts tr:nth-child(3n) .avatar {
+  background: #dff4f4;
+  color: #166a72;
+}
+#accounts td .tag {
+  gap: 7px;
+  border-radius: 20px;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+#accounts td .tag::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.accountActions {
+  display: flex;
+  justify-content: end;
+  gap: 5px;
+}
+.accountActions button {
+  padding: 0 11px;
+  font-size: 13px;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.accountActions .i {
+  width: 17px;
+}
+.accountActions :is(.unlock, .key) {
+  color: #2156c9;
+}
+.accountActions .bin {
+  color: #b03030;
+}
+.accountActions .bin:hover {
+  background: #fff0ee;
+}
+.primary.deleteAccount {
+  background: #b03030;
+  border-color: #b03030;
+}
+#accountEditor strong {
+  overflow-wrap: anywhere;
+}
+#accountEditor .actions button {
+  min-height: 44px;
+}
+@media (max-width: 910px) {
+  #accounts :is(table, tbody) {
+    display: block;
+  }
+  #accounts thead {
+    display: none;
+  }
+  #accounts tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 8px;
+    padding: 16px 16px 6px;
+    border-top: 1px solid var(--line);
+  }
+  #accounts tr :is(th:first-child, td) {
+    border: 0;
+    padding: 0;
+    width: auto;
+  }
+  #accounts tr td.created {
+    grid-column: 1 / -1;
+    padding-left: 45px;
+    font-size: 13px;
+  }
+  #accounts .avatar {
+    width: 35px;
+    height: 35px;
+  }
+  #accounts tbody .row {
+    align-items: start;
+  }
+  #accounts tbody .row .avatar {
+    margin-bottom: -14px;
+  }
+  #accounts .created::before {
+    content: 'Tạo ngày ';
+  }
+  #accounts td:nth-child(3) {
+    grid-area: 1 / 2;
+    align-self: start;
+  }
+  #accounts td:last-child {
+    grid-column: 1 / -1;
+  }
+  .accountActions {
+    justify-content: space-between;
+    margin-top: 6px;
+  }
+  .accountActions button {
+    padding: 0 4px;
+    gap: 5px;
+  }
+}
+@media (max-width: 720px) {
+  .accountHeading, .accountTools {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .accountHeading {
+    margin-bottom: 16px;
+    gap: 16px;
+  }
+  .accountHeading h1 {
+    font-size: 21px;
+  }
+  .accountTools {
+    padding: 14px 12px;
+    flex-direction: column-reverse;
+  }
+  .accountTools label {
+    width: 100%;
+  }
+  .accountTools .row {
+    justify-content: space-between;
+  }
+  .accountTools button {
+    padding: 0 5px;
+    gap: 4px;
+    font-size: 13px;
+  }
+}
+@media (max-width: 375px) {
+  .accountActions .i, .accountTools button span {
+    display: none;
+  }
 }

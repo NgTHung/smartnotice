@@ -18,6 +18,7 @@ import { calendar, filter, item, reset, visible } from './schedule.js';
 import { detail, reviewMail, removeEvent } from './details.js';
 import { inbox, feeds, importDialog, sourceEvents, schoolNotices } from './pages.js';
 import { createEvent } from './personal.js';
+import { mountAccounts, sampleAccounts } from './accounts.js';
 import {
   alerts,
   anchor,
@@ -32,7 +33,9 @@ import {
 } from './model.js';
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus } from './ui.js';
 
+const ACCOUNTS = 3, PROFILE = 4;
 let board,
+  accounts,
   events = [],
   personal = [],
   preferences = [],
@@ -153,13 +156,22 @@ function render() {
   unread = board.changes.filter(
     (c) => c.seq > seen && ['created', 'revised', 'merged', 'ignored'].includes(c.kind)
   ).length;
+  const content = [
+    () => calendar(events, cursor, view, now),
+    () => inbox(events, revisions()),
+    () => feeds(board, automatic, lastCheck),
+    () => '<section id="accounts"></section>',
+    account,
+  ][page]();
+  const footer = `<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer>`;
   el('#app').innerHTML = `
  <header><div class="top row"><div class="brand">${logo}SmartNotice</div>${nav()}
  <div class="fill"></div>
- ${page === 3 ? '' : btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện')}
- ${btn('account', '<span class="avatar">SV</span>', page === 3 ? 'user selected' : 'user', 'Tài khoản sinh viên')}
+ ${page < ACCOUNTS ? btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện') : ''}
+ ${btn('account', '<span class="avatar">SV</span>', page === PROFILE ? 'user selected' : 'user', 'Tài khoản sinh viên')}
  </div></header>
- <main>${[() => calendar(events, cursor, view, now), () => inbox(events, revisions()), () => feeds(board, automatic, lastCheck), account][page]()}<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer></main>${nav(true)}`;
+ <main>${content}${page === ACCOUNTS ? '' : footer}</main>${nav(true)}`;
+  if (page === ACCOUNTS) mountAccounts(el('#accounts'), (accounts ??= sampleAccounts()));
   for (const button of document.querySelectorAll('.grid .date')) {
     button.tabIndex = button.closest('.pick') ? 0 : -1;
     if (button.classList.contains('today')) button.setAttribute('aria-current', 'date');
@@ -169,6 +181,7 @@ function render() {
 }
 function clearSession(message, signIn = false) {
   board = null;
+  accounts = null;
   automatic = true;
   lastCheck = '';
   lastActivity = Date.now();
@@ -523,10 +536,10 @@ document.addEventListener('click', (ev) => {
     );
   if (['manual', 'email', 'sample', 'backMail'].includes(cmd)) return;
   if (cmd === 'account') {
-    if (page === 3) return;
+    if (page === PROFILE) return;
     previousPage = page;
     previousScroll = window.scrollY;
-    page = 3;
+    page = PROFILE;
     render();
     window.scrollTo(0, 0);
     el('#account h1').focus({ preventScroll: true });
@@ -537,7 +550,7 @@ document.addEventListener('click', (ev) => {
     dialog.close();
     return leaveAccount(i);
   }
-  if (page === 3 && (cmd === 'back' || cmd === 'page')) {
+  if (page === PROFILE && (cmd === 'back' || cmd === 'page')) {
     const destination = cmd === 'back' ? previousPage : i;
     if (!dirty) return leaveAccount(destination);
     return show(
@@ -670,7 +683,7 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if (ev.key === '/' && page !== 3 && !dialog.open && !ev.target.matches('input,select,textarea')) {
+  if (ev.key === '/' && page < ACCOUNTS && !dialog.open && !ev.target.matches('input,select,textarea')) {
     ev.preventDefault();
     search();
   }
@@ -704,7 +717,7 @@ const checkChanges = monitorChanges({
     !document.hidden &&
     !busy &&
     !dialog.open &&
-    page !== 3 &&
+    page < ACCOUNTS &&
     Date.now() - lastActivity < idleLimit
       ? board
       : null,
