@@ -755,3 +755,71 @@ def test_waiting_submissions_leave_worker_threads_free(site, feed, fast):
         results = sorted(future.result().status_code for future in [first, *rest])
     assert results == [200] * web_feed.PAGE_READERS + [503]
     assert site.reads() == 1
+
+
+def test_an_article_that_redirects_to_a_listed_one_gives_up_its_old_text(site, feed, fast):
+    links = "".join(f'<a href="/bai-viet/{slug}">{TITLE} {slug}</a>' for slug in "ab")
+    site.pages["/loai-bai-viet/thong-bao-0"] = f'<div id="content">{links}</div>'
+    site.pages["/bai-viet/b"] = article(BODY.replace("30/12", "31/12"))
+    feed.poll(NAME)
+    assert len(feed.notices(NAME)) == 2
+    site.pages["/bai-viet/a"] = httpx.Response(301, headers={"Location": "/bai-viet/b"})
+    feed.poll(NAME)
+    (left,) = feed.notices(NAME)
+    assert left.url == ROOT + "/bai-viet/b" and "31/12" in left.notice.text
+    assert feed.status(NAME).skipped == {"duplicate": 1}
+
+
+@pytest.mark.parametrize(
+    "robots",
+    [
+        httpx.Response(200, headers={"Content-Encoding": "gzip"}, stream=httpx.ByteStream(b"x")),
+        httpx.Response(200, stream=httpx.ByteStream(b"x" * (5 * 1024 * 1024 + 1))),
+    ],
+    ids=["damaged", "too_large"],
+)
+def test_unreadable_robots_rules_pause_the_site(site, client, robots):
+    site.pages["/robots.txt"] = robots
+    responses = [submit(client) for _ in range(5)]
+    assert {response.json()["code"] for response in responses} == {"page_unavailable"}
+    assert site.calls == [ROOT + "/robots.txt"]
+    assert 50 < int(responses[-1].headers["Retry-After"]) <= 60
+
+
+def test_a_client_over_its_limit_takes_no_place_from_others(site, feed, fast, monkeypatch):
+    monkeypatch.setattr(web_feed, "CLIENT_READS", 1)
+    app = create_app(schools=feed)
+    mine, other = (TestClient(app, client=(host, 5000)) for host in ("192.0.2.1", "192.0.2.2"))
+    submit(mine, ROOT + "/missing")
+    source = feed._feeds[NAME]
+    entered, release = threading.Event(), threading.Event()
+
+    def occupy():
+        with source.collector.turn:
+            entered.set()
+            release.wait(4)
+
+    with ThreadPoolExecutor(2) as pool:
+        holding = pool.submit(occupy)
+        try:
+            assert entered.wait(5)
+            # The refusal comes at once, without a reader slot or the turn at the site.
+            assert submit(mine).json()["code"] == "rate_limited" and holding.running()
+            waiting = pool.submit(submit, other)
+        finally:
+            release.set()
+        assert waiting.result().status_code == 200
+
+
+@pytest.mark.parametrize("polled", [False, True])
+@pytest.mark.parametrize("page", [article(body=ROSTER), 404, 500], ids=["roster", "missing", "500"])
+def test_a_failed_read_makes_every_copy_of_the_page_doubtful(site, feed, client, page, polled):
+    headers = bearer(client)
+    if polled:
+        feed.poll(NAME)
+    submit(client, headers=headers)
+    site.pages["/node/7"] = httpx.Response(301, headers={"Location": "/bai-viet/a"})
+    site.pages["/bai-viet/a"] = page
+    refused = submit(client, ROOT + "/node/7", headers).json()["code"]
+    assert refused in {"page_rejected", "page_unavailable"}
+    assert submit(client, headers=headers).json()["code"] == refused

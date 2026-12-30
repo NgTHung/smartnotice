@@ -118,6 +118,10 @@ class _LayoutChanged(ValueError):
     """Report a listing or a set of articles that no longer match the selectors."""
 
 
+class _RobotsUnreadable(ValueError):
+    """Report a robots.txt that arrived damaged or too large."""
+
+
 class _FeedCollector(WebCollector):
     """Share one request schedule between the poller and submitted pages.
 
@@ -141,8 +145,10 @@ class _FeedCollector(WebCollector):
             response = super()._get(url, html_only=html_only)
         except (Busy, _Stopped):  # The wait before the request ended it.
             raise
-        except Exception:
+        except Exception as exc:
             self.requested |= html_only
+            if not html_only and isinstance(exc, ValueError):
+                raise _RobotsUnreadable from exc
             raise
         self.requested |= html_only
         return response
@@ -190,7 +196,7 @@ def _pause_after(exc: Exception, interval: float) -> float:
     if _site_wide(exc):
         return _retry_after(exc) or interval
     unreachable = isinstance(exc, httpx.RequestError) and is_robots(str(exc.request.url))
-    return ROBOTS_PAUSE if unreachable else 0
+    return ROBOTS_PAUSE if unreachable or isinstance(exc, _RobotsUnreadable) else 0
 
 
 def _missing(exc: Exception) -> bool:
@@ -271,8 +277,9 @@ def _refusal(exc: Exception) -> str:
 class _SourceFeed:
     """Poll one source from a single thread. Readers take the lock.
 
-    Submitted pages use the same collector. Its turn guards reads and quiet_until.
-    The lock guards recent, which holds submitted pages by address, oldest first.
+    Submitted pages use the same collector. Its turn orders the requests and guards
+    quiet_until. The lock guards reads and recent, which holds submitted pages by
+    address, oldest first.
     readers bounds the submissions that read a page or wait for their turn, so a slow
     site cannot block the others.
     """
@@ -298,6 +305,9 @@ class _SourceFeed:
         held = self.held(url)
         if held:
             return held
+        # A refusal must not occupy a reader, or one client could block the others.
+        self._check_quiet()
+        self._check_reads(client)
         if not self.readers.acquire(blocking=False):
             raise Busy("Other pages of this school are being read. Retry shortly.")
         try:
@@ -313,7 +323,7 @@ class _SourceFeed:
             if held:
                 return held
             self._check_quiet()
-            self._count_read(client)
+            self._check_reads(client, count=True)
             self.collector.requested = False
             self.collector.deadline = monotonic() + PAGE_WAIT
             try:
@@ -321,7 +331,8 @@ class _SourceFeed:
             finally:
                 self.collector.deadline = None
                 if not self.collector.requested:
-                    self.reads.pop()
+                    with self.lock:
+                        self.reads.pop()
         finally:
             self.collector.turn.release()
 
@@ -356,20 +367,25 @@ class _SourceFeed:
         if wait > 0:
             raise PageUnavailable(_whole_seconds(wait))
 
-    def _count_read(self, client: str) -> None:
+    def _check_reads(self, client: str, *, count: bool = False) -> None:
+        """Raise RateLimited above an hourly limit, or count one more read."""
         now = monotonic()
-        while self.reads and self.reads[0][0] <= now - 3600:
-            self.reads.popleft()
-        own = [read_at for read_at, reader in self.reads if reader == client]
-        if len(own) >= CLIENT_READS:
-            detail = "Too many pages of this school were requested from this network."
-            raise RateLimited(detail + " Retry later.", _whole_seconds(own[0] + 3600 - now))
-        if len(self.reads) >= PAGE_READS:
-            wait = _whole_seconds(self.reads[0][0] + 3600 - now)
-            raise RateLimited("Too many pages of this school were requested. Retry later.", wait)
-        self.reads.append((now, client))
+        with self.lock:
+            while self.reads and self.reads[0][0] <= now - 3600:
+                self.reads.popleft()
+            own = [read_at for read_at, reader in self.reads if reader == client]
+            if len(own) >= CLIENT_READS:
+                detail = "Too many pages of this school were requested from this network."
+                raise RateLimited(detail + " Retry later.", _whole_seconds(own[0] + 3600 - now))
+            if len(self.reads) >= PAGE_READS:
+                wait = _whole_seconds(self.reads[0][0] + 3600 - now)
+                detail = "Too many pages of this school were requested."
+                raise RateLimited(detail + " Retry later.", wait)
+            if count:
+                self.reads.append((now, client))
 
     def _read(self, url: str) -> tuple[str, Notice]:
+        final = url
         try:
             raw, final = self._fetch(url)
             _, stream, notice = _prepare(raw, self.source, final)
@@ -378,6 +394,9 @@ class _SourceFeed:
         except (httpx.HTTPError, ValueError) as exc:
             if _pause_after(exc, self.interval):
                 raise PageUnavailable(_whole_seconds(self.quiet_until - monotonic())) from exc
+            if isinstance(exc, httpx.HTTPError):  # Names the page that failed after redirects.
+                final = str(exc.request.url)
+            self._doubt(url, final, _classify(exc))
             if isinstance(exc, httpx.HTTPError) and not _missing(exc):
                 raise PageUnavailable from exc
             if _classify(exc) == "invalid_response":  # A damaged response or a fault here.
@@ -400,6 +419,22 @@ class _SourceFeed:
             streams = {*streams, self.recent.get(url, (0, None, None))[1]} - {None}
             for address in [a for a, held in self.recent.items() if held[1] in streams]:
                 del self.recent[address]
+
+    def _doubt(self, url: str, final: str, reason: str) -> None:
+        """Stop using earlier copies of a page that failed under any of its addresses.
+
+        The listing keeps its notice, marked with the reason, until the next poll.
+        """
+        addresses = {address for a in (url, final) if (address := page_url(a, self.source))}
+        with self.lock:
+            streams = {_stream(address) for address in addresses}
+            streams |= {self.recent[a][1] for a in addresses if a in self.recent}
+            for page in self.pages.values():
+                listed = page.link.url in addresses
+                if page.notice and (listed or page.notice.stream in streams):
+                    page.reason = reason
+                    streams.add(page.notice.stream)
+        self._replace_recent(url, *streams)
 
     def notices(self) -> list[FeedNotice]:
         with self.lock:
@@ -578,6 +613,8 @@ class _SourceFeed:
         twin = self._redirected(stream)
         if twin not in (None, page):
             if twin.reason is None:
+                with self.lock:
+                    page.notice = None  # Its former address leads to the other page now.
                 raise NoticeRejected("duplicate")
             old = twin.notice  # That link fails now, so this one continues its notice.
         elif old is None:
