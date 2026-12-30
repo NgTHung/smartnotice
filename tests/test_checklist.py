@@ -9,10 +9,13 @@ from smartnotice.app.checklist import (
     attach,
     build_messages,
     build_request,
+    checklist_label,
     parse_draft,
+    profile_answers,
     qualifies,
 )
-from smartnotice.app.contracts import Basis, Checklist, Decision, Question, Task
+from smartnotice.app.contracts import Basis, Checklist, Decision, Question, Student, Task
+from smartnotice.app.decisions import LightGBMAdapter, assess
 from smartnotice.schemas import Span
 
 TEXT = (
@@ -261,3 +264,76 @@ def test_attach_carries_only_identical_items():
     made = attach(task, draft(task, content), "model")
     assert (made.answers, made.submitted, made.outdated) == ({"z": "yes"}, False, False)
     assert made.id != old.id
+
+
+def test_profile_answers_a_rule():
+    made = checklist()
+    assert profile_answers(made, Student(cohort=2023)) == {"b": "yes"}
+    assert profile_answers(made, Student(cohort=2021)) == {"b": "no"}
+    assert profile_answers(made, Student(major="CNTT")) == {}
+
+
+@pytest.mark.parametrize(("status", "answer"), [("active", "no"), ("suspended", "yes")])
+def test_an_excluded_status_answers_as_expected(status, answer):
+    made = checklist(changed(["items", 2, "profile"], {"excluded_statuses": ["suspended"]}))
+    assert profile_answers(made, Student(status=status)) == {"c": answer}
+
+
+@pytest.mark.parametrize(
+    ("answers", "label"),
+    [
+        ({"a": "yes", "c": "no"}, "APPLIES"),
+        ({"a": "no"}, "NOT_APPLIES"),
+        ({"a": "unsure", "c": "yes"}, "NOT_APPLIES"),
+        ({"a": "yes", "c": "unsure"}, "UNCLEAR"),
+        ({"a": "yes"}, "UNCLEAR"),
+        ({}, "UNCLEAR"),
+    ],
+)
+def test_every_item_of_a_route_is_needed(answers, label):
+    assert checklist_label(checklist(answers=answers), Student(cohort=2023)) == label
+
+
+@pytest.mark.parametrize(
+    ("answers", "label"),
+    [
+        ({"a": "no", "c": "no"}, "APPLIES"),
+        ({"a": "no", "c": "yes"}, "NOT_APPLIES"),
+        ({"a": "no"}, "UNCLEAR"),
+    ],
+)
+def test_routes_are_alternatives(answers, label):
+    made = checklist(answers=answers, routes=[["a"], ["c"]])
+    assert checklist_label(made, Student()) == label
+
+
+def test_the_student_overrides_the_profile():
+    answers = {"a": "yes", "b": "yes", "c": "no"}
+    assert checklist_label(checklist(answers=answers), Student(cohort=2021)) == "APPLIES"
+    unsure = checklist(answers=answers | {"b": "unsure"})
+    assert checklist_label(unsure, Student(cohort=2021)) == "UNCLEAR"
+
+
+def judged(made, **changes):
+    model = LightGBMAdapter(lambda row: (0.1, 0.1, 0.8))
+    return assess(make_task(checklist=made, **changes), Student(cohort=2023), model)
+
+
+def test_assess_uses_only_a_submitted_checklist():
+    answers = {"a": "yes", "c": "no"}
+    for unused in ({"submitted": False}, {"submitted": True, "outdated": True}):
+        task = judged(checklist(answers=answers, **unused))
+        assert (task.decision.provider, task.prediction) == ("lightgbm", None)
+        assert task.question.field == "applies"
+    task = judged(checklist(answers=answers, submitted=True))
+    assert (task.decision.label, task.decision.provider) == ("APPLIES", "student-checklist")
+    assert (task.prediction.provider, task.question) == ("lightgbm", None)
+    task = judged(checklist(answers={"a": "yes"}, submitted=True))
+    assert (task.decision.label, task.decision.provider) == ("UNCLEAR", "lightgbm")
+
+
+def test_a_direct_answer_outranks_the_checklist():
+    made = checklist(answers={"a": "yes", "c": "no"}, submitted=True)
+    task = judged(made, confirmation="no")
+    assert (task.decision.label, task.decision.provider) == ("NOT_APPLIES", "student")
+    assert judged(made, confirmation="unsure").decision.label == "APPLIES"

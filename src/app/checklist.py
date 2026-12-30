@@ -13,9 +13,10 @@ from typing import Annotated, Literal
 from unicodedata import normalize
 
 from pydantic import Field, StringConstraints, ValidationError
-from smartnotice.schemas import AudienceConstraint, Record, Span
+from smartnotice.labeling.applicability import match_profile
+from smartnotice.schemas import Applicability, AudienceConstraint, Profile, Record, Span
 
-from .contracts import Checklist, ChecklistItem, Evidence, ProfileRule, Task
+from .contracts import Checklist, ChecklistItem, Evidence, ProfileRule, Student, Task
 from .questions import PROFILE_OPTIONS
 
 PROMPT_VERSION = "requirement-checklist-v1"
@@ -264,3 +265,37 @@ def attach(task: Evidence, draft: ChecklistDraft, model: str) -> Checklist:
         model=model,
         prompt_version=PROMPT_VERSION,
     )
+
+
+def profile_answers(checklist: Checklist, profile: Student) -> dict[str, Literal["yes", "no"]]:
+    """Return the answers that the profile gives, whatever the student answered."""
+    known = Profile(profile_id="session", **profile.model_dump())
+    answers = {}
+    for item in checklist.items:
+        if item.profile:
+            label, _ = match_profile(rule_constraint(item.profile), known)
+            if label != "UNCLEAR":
+                other = "no" if item.expects == "yes" else "yes"
+                answers[item.id] = item.expects if label == "APPLIES" else other
+    return answers
+
+
+def checklist_label(checklist: Checklist, profile: Student) -> Applicability:
+    """Decide from the student's answers and, for items without one, from the profile.
+
+    One route with every item met applies. When each route has an unmet item, the task
+    does not apply. An answer of unsure leaves its item open.
+    """
+    answers = profile_answers(checklist, profile) | checklist.answers
+    expected = {item.id: item.expects for item in checklist.items}
+
+    def met(name: str) -> bool | None:
+        answer = answers.get(name, "unsure")
+        return None if answer == "unsure" else answer == expected[name]
+
+    routes = [[met(name) for name in route] for route in checklist.routes]
+    if any(all(route) for route in routes):
+        return "APPLIES"
+    if all(False in route for route in routes):
+        return "NOT_APPLIES"
+    return "UNCLEAR"
