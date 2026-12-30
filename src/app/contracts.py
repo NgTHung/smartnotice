@@ -195,9 +195,12 @@ class Basis(Record):
     A short follow-up notice may repeat only the action and a new date. Offsets in
     `spans` index `text` of the earlier notice in Unicode code points. A study year in
     the audience counts from `reference_date`, the date of the earlier notice. The date
-    is None when that notice had none or an older version saved the workspace.
+    is None when that notice had none or an older version saved the workspace. `stream`
+    names the stream of the earlier notice, or is None when an older version saved a
+    merged task.
     """
 
+    stream: Stream | None = None
     doc_id: str
     reference_date: date | None = None
     text: str
@@ -248,10 +251,12 @@ class Evidence(Fields):
 
     `source_dates` holds the dates the school last stated, so a user correction can
     be compared with the next notice. `merged_streams` names the other streams that
-    revise this task. `basis` lists the earlier notices that supply details missing
-    from this one, and the evidence for each label is in one notice. `confirmation` is
-    the student's own answer to whether the task applies, and stays while the audience
-    and condition keep their text and the meaning of any study year.
+    revise this task, and `notice_stream` the one that gave the current notice. It is
+    None when an older version saved a merged task. `basis` lists the earlier notices
+    that supply details missing from this one, and the evidence for each label is in one
+    notice. `confirmation` is the student's own answer to whether the task applies, and
+    stays while the audience and condition keep their text and the meaning of any study
+    year.
     """
 
     id: str
@@ -274,6 +279,7 @@ class Evidence(Fields):
     suggestion: Suggestion | None = None
     merged: list[str] = []
     merged_streams: list[Stream] = []
+    notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
     confirmation: Confirmation | None = None
 

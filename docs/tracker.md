@@ -126,7 +126,7 @@ A revision updates the event as follows:
 | The notice has no audience, channel, condition or document spans | The task keeps its current values. `basis` lists the earlier notices that state them, each with its text, spans and reference date. |
 | A follow-up mail gives a channel, condition or document but no audience | The task keeps the earlier audience, and the earlier condition if the mail gives none. They can come from different notices, so `basis` can list more than one. A web page states its full text, so an audience missing there is removed. |
 | A follow-up mail repeats the audience but gives no condition | The task keeps the earlier condition with its evidence. A mail with another audience removes it. |
-| A notice changes a merged task, repeats its audience and gives no condition | The task keeps the condition, also when the notice is a web page, because another source may have stated it. In a task that was never merged, a web page without the condition removes it. |
+| A notice changes a merged task, repeats its audience and gives no condition | The task keeps a condition that another stream gave, also when the notice is a web page. A web page without the condition removes it when the page gave that condition itself. A merged task saved before version 1.4.0 does not record the stream, so it keeps the condition. |
 | The reference date is older than the current version's | The tracker records an `ignored` change with the older values and leaves the task unchanged. Web text without a publication date applies in arrival order. |
 | The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
 | Another line on the page changes | The task keeps its version. Omission never cancels a task. |
@@ -249,7 +249,7 @@ An unclear task asks one question:
 
 `yes` and `no` decide that task only and stay in force after a profile change. `prediction` then keeps the automatic decision. `unsure` keeps the automatic decision and hides the question. An unclear task accepts an `applies` answer even while it asks for a profile field, and an answered task accepts a new one. Other tasks return 409.
 
-A revision keeps the answer while the audience and condition text is the same, ignoring case and spacing. New wording drops it, and the task is assessed again. The answer also ends when the same study year, such as `năm thứ hai`, can mean another admission year: in a new academic year, or when a notice dated from 1 July to 15 October leaves the academic year open. A merge keeps the answer of the target task and drops the answer of the folded one.
+A revision keeps the answer while the audience and condition text is the same, ignoring case and spacing. New wording drops it, and the task is assessed again. The answer also ends when the same study year, such as `năm thứ hai`, can mean another admission year: in a new academic year, or when a notice dated from 1 July to 15 October leaves the academic year open. Two notices from that period in the same year count as the same meaning, so an answer given in early July stays after a notice from 10 October, even if a new academic year began between them. A merge keeps the answer of the target task and drops the answer of the folded one.
 
 A profile change adds a history entry and a new version only when a label or provider changes. A new confidence, hint or question appears without either.
 

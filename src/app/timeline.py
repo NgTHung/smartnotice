@@ -107,27 +107,46 @@ def _earlier_details(old: Evidence, new: Evidence) -> dict:
     what changed, so mail without an audience keeps the earlier audience, and the
     earlier condition unless it gives one. Mail that repeats the audience also keeps
     the earlier condition. A web page states its full text, so a detail missing there is
-    a change. A merged task is the exception: the condition can come from another
-    source, so a page that repeats the audience keeps it too. A folded task counts the
-    details in its own `basis` as stated. Each kept detail comes from the notice that
-    supplies it to `old`.
+    a change. A merged task is the exception: a page that repeats the audience keeps a
+    condition that another stream gave, or whose stream is unknown. A folded task counts
+    the details in its own `basis` as stated. Each kept detail comes from the notice
+    that supplies it to `old`.
     """
+    latest = Basis(
+        stream=old.notice_stream,
+        doc_id=old.doc_id,
+        reference_date=old.reference_date,
+        text=old.text,
+        spans=old.spans,
+    )
+    earlier = [latest, *old.basis]
     stated = {label for label, name in DETAILS.items() if getattr(new, name)}
     kept: set[str] = set()
     if not stated:
         kept = set(DETAILS)
     elif new.source == "email" and "AUDIENCE" not in stated:
         kept = {"AUDIENCE", "CONDITION"} - stated
-    elif (new.source == "email" or old.merged) and _folded(new.audience) == _folded(old.audience):
-        kept = {"CONDITION"} - stated
-    latest = Basis(
-        doc_id=old.doc_id, reference_date=old.reference_date, text=old.text, spans=old.spans
-    )
+    elif _folded(new.audience) == _folded(old.audience):
+        givers = {n.stream for n in earlier if any(s.label == "CONDITION" for s in n.spans)}
+        if new.source == "email" or (old.merged and new.notice_stream not in givers):
+            kept = {"CONDITION"} - stated
     basis = list(new.basis)
-    for notice in [latest, *old.basis]:
+    for notice in earlier:
         if spans := [span for span in notice.spans if span.label in kept]:
             basis.append(notice.model_copy(update={"spans": spans}))
     return {DETAILS[label]: getattr(old, DETAILS[label]) for label in kept} | {"basis": basis}
+
+
+def _with_streams(task: Task) -> Task:
+    """Name the stream of each notice in a task that an older version saved.
+
+    Notices of a task that was never merged come from its own stream. A merged task
+    does not show which stream gave each notice, so those stay unknown.
+    """
+    if task.merged or task.notice_stream:
+        return task
+    basis = [notice.model_copy(update={"stream": task.stream}) for notice in task.basis]
+    return task.model_copy(update={"notice_stream": task.stream, "basis": basis})
 
 
 def _anchor(task: Fields) -> date | None:
@@ -272,7 +291,7 @@ class Timeline:
         return cls(
             predict,
             profile=snapshot.profile,
-            events={task.id: task for task in snapshot.events},
+            events={task.id: _with_streams(task) for task in snapshot.events},
             changes=list(snapshot.changes),
             seen={tuple(key) for key in snapshot.seen},
             pending=list(snapshot.pending),
@@ -330,11 +349,13 @@ class Timeline:
         change. A notice without audience, channel, condition or document spans
         keeps the task's values, with their evidence in `basis`. Mail that gives other
         details but no audience keeps the earlier audience and condition, and mail that
-        repeats the audience keeps the condition. A user-corrected date stays until the
-        source changes that date. A cancellation without a date keeps the known dates,
-        so calendars can mark the event cancelled. A new date after a word such as `dời`
-        moves the event's only known date field. The student's answer stays while the
-        audience and condition keep their text and the meaning of any study year.
+        repeats the audience keeps the condition. In a merged task, a page that repeats
+        the audience removes only a condition from its own stream. A user-corrected date
+        stays until the source changes that date. A cancellation without a date keeps
+        the known dates, so calendars can mark the event cancelled. A new date after a
+        word such as `dời` moves the event's only known date field. The student's answer
+        stays while the audience and condition keep their text and the meaning of any
+        study year.
         """
         if old.reference_date and new.reference_date and new.reference_date < old.reference_date:
             stale = new.model_copy(update={"version": old.version})
@@ -429,6 +450,7 @@ class Timeline:
                 version=old.version + 1 if old else 1,
                 action=old.action if old else action.text,
                 stream=old.stream if old else stream,
+                notice_stream=stream,
                 source=notice.source_type,
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,

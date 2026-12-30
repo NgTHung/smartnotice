@@ -8,7 +8,7 @@ import base64
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app.api import create_app
-from smartnotice.app.contracts import Answer, Snapshot, Student, Task, WebInput
+from smartnotice.app.contracts import Answer, Merge, Snapshot, Student, Task, WebInput
 from smartnotice.app.decisions import LightGBMAdapter, demo_decision
 from smartnotice.app.ical import subscribed
 from smartnotice.app.timeline import Timeline
@@ -378,6 +378,61 @@ def test_merged_page_with_the_same_audience_keeps_the_condition(open_api):
     (task,) = api.post("Nộp đơn | K24 | Hạn 31/12/2026", "office")
     assert task["due"] == "2026-12-31"
     check_refusal(task)
+
+
+def test_page_can_remove_its_own_condition_after_a_merge(open_api):
+    api, web = refused_web_task(open_api)
+    events = api.mail("Nộp đơn | K24 | Hạn 28/12/2026", "Tue, 1 Dec 2026")
+    check_refusal(merge(api, next(e for e in events if e["source"] == "email"), web))
+    (task,) = api.post("Nộp đơn | K24 | Hạn 31/12/2026")
+    assert (task["conditions"], task["basis"], task["confirmation"]) == ([], [], None)
+    assert task["decision"]["label"] == "APPLIES"
+
+
+def test_folded_page_can_remove_its_own_condition(open_api):
+    api = open_api(demo_decision)
+    api.send("PUT", "/v1/profile", {"cohort": 2024})
+    (target,) = api.post("Nộp đơn | K24 | Hạn 28/12/2026", "office")
+    folded = next(e for e in api.post(GPA) if e["stream"] == "course")
+    api.answer(merge(api, folded, target), "applies", "no")
+    (task,) = api.post("Nộp đơn | K24 | Hạn 30/12/2026", "office")
+    check_refusal(task)
+    (task,) = api.post("Nộp đơn | K24 | Hạn 31/12/2026")
+    assert (task["conditions"], task["confirmation"]) == ([], None)
+
+
+def test_page_keeps_the_condition_that_a_merged_mail_gave(open_api):
+    api = open_api(demo_decision)
+    api.send("PUT", "/v1/profile", {"cohort": 2024})
+    (web,) = api.post("Nộp đơn | K24 | Hạn 28/12/2026")
+    events = api.mail(GPA, "Tue, 1 Dec 2026")
+    task = merge(api, next(e for e in events if e["source"] == "email"), web)
+    api.answer(task, "applies", "no")
+    (task,) = api.post("Nộp đơn | K24 | Hạn 31/12/2026")
+    check_refusal(task)
+
+
+@pytest.mark.parametrize("follow_up", [None, "Nộp đơn | Hạn 29/12/2026"])
+def test_page_in_an_older_workspace_can_remove_its_own_condition(follow_up):
+    def page(text, stream="course"):
+        tracker.replay(WebInput(kind="web", stream=stream, text=text))
+
+    tracker = Timeline(demo_decision, profile=Student(cohort=2024))
+    page(GPA)
+    if follow_up:
+        page(follow_up)
+    old = tracker.snapshot().model_dump(mode="json")
+    (saved,) = old["events"]
+    saved.pop("notice_stream", None)
+    for notice in saved["basis"]:
+        notice.pop("stream", None)
+    tracker = Timeline.restore(Snapshot.model_validate(old), demo_decision)
+    page("Nộp đơn | K24 | Hạn 30/12/2026", "office")
+    folded = next(t for t in tracker.events.values() if t.stream == "office")
+    tracker.merge(folded.id, Merge(version=folded.version, into=saved["id"]))
+    assert tracker.events[saved["id"]].conditions == ["Nếu GPA từ 3.0"]
+    page("Nộp đơn | K24 | Hạn 31/12/2026")
+    assert tracker.events[saved["id"]].conditions == []
 
 
 def test_merged_mail_with_another_audience_drops_the_condition(open_api):
