@@ -543,6 +543,8 @@
               "too_large",
               "rate_limited",
               "invalid_input",
+              "page_rejected",
+              "page_unavailable",
               "no_events",
               "model_invalid_output",
               "model_unavailable",
@@ -829,7 +831,7 @@
       },
       "SchoolSource": {
         "additionalProperties": false,
-        "description": "Report how the last check of one followed school listing went.\n\n`stale` keeps earlier notices after a failed check, while `error` has none.\n`blocked` means that robots rules exclude the site. `code` names the failure.\n`skipped` counts listed pages without a usable text by reason.",
+        "description": "Report how the last check of one followed school listing went.\n\n`stale` keeps earlier notices after a failed check, while `error` has none.\n`blocked` means that robots rules exclude the site. `code` names the failure.\n`skipped` counts listed pages without a usable text by reason. No page is read\nbefore `paused_until`, because the site asked for a pause or its robots.txt could not\nbe reached.",
         "properties": {
           "code": {
             "anyOf": [
@@ -870,6 +872,18 @@
             "title": "Notices",
             "type": "integer"
           },
+          "paused_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Paused Until"
+          },
           "skipped": {
             "additionalProperties": {
               "type": "integer"
@@ -897,7 +911,8 @@
           "code",
           "last_success",
           "notices",
-          "skipped"
+          "skipped",
+          "paused_until"
         ],
         "title": "SchoolSource",
         "type": "object"
@@ -1581,6 +1596,29 @@
           "question"
         ],
         "title": "Task",
+        "type": "object"
+      },
+      "UrlInput": {
+        "additionalProperties": false,
+        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks.",
+        "properties": {
+          "kind": {
+            "const": "url",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "url"
+        ],
+        "title": "UrlInput",
         "type": "object"
       },
       "WebInput": {
@@ -4327,7 +4365,7 @@
     },
     "/v1/notices": {
       "post": {
-        "description": "Process web text or a consent-referenced MIME snapshot idempotently.",
+        "description": "Process web text, a school page or a consent-referenced MIME snapshot idempotently.",
         "operationId": "ingest_v1_notices_post",
         "requestBody": {
           "content": {
@@ -4336,6 +4374,7 @@
                 "discriminator": {
                   "mapping": {
                     "email": "#/components/schemas/MailInput",
+                    "url": "#/components/schemas/UrlInput",
                     "web": "#/components/schemas/WebInput"
                   },
                   "propertyName": "kind"
@@ -4346,6 +4385,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/MailInput"
+                  },
+                  {
+                    "$ref": "#/components/schemas/UrlInput"
                   }
                 ],
                 "title": "Data"

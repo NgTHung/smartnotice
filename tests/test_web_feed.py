@@ -417,11 +417,15 @@ def test_one_bad_page_keeps_its_last_notice_and_the_other_pages(site, feed, page
     ],
     ids=short_id,
 )
-def test_listing_failures_keep_notices_and_report_a_code(site, feed, page, code, delay):
+def test_listing_failures_keep_notices_and_report_a_code(
+    site, feed, page, code, delay, monkeypatch
+):
+    monkeypatch.setattr(web_feed, "monotonic", lambda: site.now)
     path = "/loai-bai-viet/thong-bao-0"
     site.pages[path] = page
     assert feed.poll(NAME) == delay
     assert (feed.status(NAME).state, feed.status(NAME).code) == ("error", code)
+    site.wait(delay)
     site.list("a")
     site.put("a", article())
     assert feed.poll(NAME) == INTERVAL

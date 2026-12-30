@@ -88,6 +88,22 @@ class InvalidInput(TrackerError):
         super().__init__(detail)
 
 
+class PageRejected(TrackerError):
+    """Refuse a submitted page that cannot serve as a notice."""
+
+    status, code = 422, "page_rejected"
+
+
+class PageUnavailable(TrackerError):
+    """Report a school site that did not deliver the submitted page."""
+
+    status, code = 502, "page_unavailable"
+
+    def __init__(self, retry_after: int | None = None):
+        super().__init__("The school site did not deliver this page. Retry later.")
+        self.retry_after = retry_after
+
+
 class NoEvents(TrackerError):
     """Report a readable notice in which the extractor found no task."""
 
@@ -114,7 +130,7 @@ class Busy(TrackerError):
 
 
 class RateLimited(TrackerError):
-    """Refuse a client that holds or starts too many demos."""
+    """Refuse work above an hourly or per-client limit."""
 
     status, code = 429, "rate_limited"
 

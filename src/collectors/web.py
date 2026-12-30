@@ -2,9 +2,10 @@
 
 import math
 import re
+import string
 import time
 import zlib
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
@@ -14,6 +15,8 @@ MAX_BYTES = 5 * 1024 * 1024
 MAX_SECONDS = 60
 ROBOTS_SECONDS = 24 * 3600
 HTML_TYPES = {"text/html", "application/xhtml+xml"}
+_ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})")
+_UNRESERVED = set(string.ascii_letters + string.digits + "-._~")
 
 
 class CollectionPolicyError(ValueError):
@@ -26,6 +29,54 @@ class RobotsDenied(CollectionPolicyError):
 
 class UnsupportedContentError(ValueError):
     """Reject a successful response that is not HTML or uses an unknown encoding."""
+
+
+def _plain_escapes(text: str) -> str:
+    """Give equivalent percent-encodings one spelling.
+
+    Encoded separators such as %2F keep their encoding, because they change the meaning.
+    """
+
+    def respell(match: re.Match[str]) -> str:
+        character = chr(int(match[1], 16))
+        return character if character in _UNRESERVED else match[0].upper()
+
+    return quote(_ESCAPE.sub(respell, text), safe=string.punctuation)
+
+
+def _resolve_dots(path: str) -> str:
+    segments = path.split("/")
+    kept: list[str] = []
+    for segment in segments:
+        if segment == ".." and len(kept) > 1:  # The first entry is the root.
+            kept.pop()
+        elif segment not in {".", ".."}:
+            kept.append(segment)
+    if segments[-1] in {".", ".."}:
+        kept.append("")
+    return "/".join(kept)
+
+
+def normalize_url(url: str) -> str:
+    """Resolve dot segments and unify the percent-encoding, as in RFC 3986 section 6.2.2.
+
+    Web servers resolve dot segments, so the result names the page that a request
+    returns. Raise ValueError for a malformed URL.
+    """
+    parts = urlsplit(url)
+    path = _resolve_dots(_plain_escapes(parts.path))
+    return urlunsplit(parts._replace(path=path, query=_plain_escapes(parts.query)))
+
+
+def is_robots(url: str) -> bool:
+    """Report whether a request for this URL would read the robots rules.
+
+    HTTPX decodes the path, so other spellings count.
+    """
+    try:
+        return httpx.URL(normalize_url(url)).path == "/robots.txt"
+    except (httpx.InvalidURL, ValueError):
+        return False
 
 
 def _inflate(body: bytes, wbits: int) -> bytes:
@@ -111,7 +162,7 @@ class WebCollector:
         request_headers = {"User-Agent": USER_AGENT, "Accept-Encoding": "gzip, deflate"}
         try:
             with self.client.stream(
-                "GET", url, follow_redirects=False, headers=request_headers
+                "GET", normalize_url(url), follow_redirects=False, headers=request_headers
             ) as response:
                 body = self._read(response, html_only) if response.is_success else b""
                 # The body is decoded; retaining compression headers decodes it twice.
@@ -138,14 +189,18 @@ class WebCollector:
             raise UnsupportedContentError("Unsupported content encoding")
         # Read wire bytes because HTTPX expands each chunk before its size can be checked.
         chunks, size, started = [], 0, time.monotonic()
-        for chunk in response.stream:
-            size += len(chunk)
-            # Client timeouts apply to each read, so a slow sender never triggers them.
-            if time.monotonic() - started > MAX_SECONDS:
-                raise httpx.ReadTimeout("Response took too long", request=response.request)
-            if size > MAX_BYTES:
-                raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {response.url}")
-            chunks.append(chunk)
+        try:
+            for chunk in response.stream:
+                size += len(chunk)
+                # Client timeouts apply to each read, so a slow sender never triggers them.
+                if time.monotonic() - started > MAX_SECONDS:
+                    raise httpx.ReadTimeout("Response took too long")
+                if size > MAX_BYTES:
+                    raise ValueError(f"Response exceeds {MAX_BYTES} bytes: {response.url}")
+                chunks.append(chunk)
+        except httpx.RequestError as exc:
+            exc.request = response.request  # HTTPX sets it only for its own body readers.
+            raise
         return _decode(b"".join(chunks), encodings)
 
     def _allowed(self, url: str) -> None:
@@ -167,7 +222,8 @@ class WebCollector:
             rate = parser.request_rate(USER_AGENT) or parser.request_rate("*")
             rate_delay = rate.seconds / rate.requests if rate and rate.requests else 0
             self.delays[origin] = max(self.interval, crawl_delay, rate_delay)
-        if not self.rules[origin].can_fetch(USER_AGENT, url):
+        # _get requests the same normalized URL, so no spelling can bypass the rules.
+        if not self.rules[origin].can_fetch(USER_AGENT, normalize_url(url)):
             raise RobotsDenied(f"robots.txt disallows collection: {url}")
 
     def fetch(self, url: str, *, allowed_origin: str | None = None) -> tuple[bytes, str]:

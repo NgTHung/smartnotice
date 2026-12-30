@@ -1,4 +1,4 @@
-import {request, openDemo, closeDemo, enter, logout, loggedIn, forgetLogin, copyToken, oldKey,
+import {request, openDemo, closeDemo, enter, logout, loggedIn, bearer, forgetLogin, copyToken, oldKey,
   forgetOldKey} from './api.js';
 import {downloadCalendar, feedLinks} from './calendar.js';
 
@@ -44,14 +44,15 @@ function notify(message) {
   timer = setTimeout(() => $('#toast').hidden = true, 4200);
 }
 
-async function run(action, message) {
+// With keepDialog, the open dialog belongs to another action and stays.
+async function run(action, message, keepDialog = () => false) {
   if (busy) return false;
   busy = true;
   try {
     const next = await action();
     if (next) {
       board = next;
-      modal.close();
+      if (!keepDialog()) modal.close();
       show('workspace');
       render();
     }
@@ -457,9 +458,52 @@ function schoolSection(source, notices) {
   const checked = source.last_success ? ' · ' + new Date(source.last_success).toLocaleString('en-GB') : '';
   const site = Object.assign(el('a', '', new URL(source.listing_url).hostname),
     {href: source.listing_url, target: '_blank', rel: 'noopener noreferrer'});
+  const paused = source.paused_until
+    ? 'No page is read before ' + new Date(source.paused_until).toLocaleString('en-GB') + '. ' : '';
   return el('div', 'block', el('h3', '', source.institution + ' · ', site),
-    el('p', 'muted', schoolStates[source.state] + checked),
+    // During a pause no first check runs.
+    el('p', 'muted', paused + (paused && source.state === 'starting' ? '' : schoolStates[source.state] + checked)),
     notices.length ? el('ul', 'schools', ...notices.map(schoolNotice)) : el('p', 'muted', 'No notice to show yet.'));
+}
+
+function pageForm() {
+  const url = Object.assign(el('input', ''), {type: 'url', required: true, maxLength: 2000, placeholder: 'https://'});
+  const submit = el('button', 'primary', 'Read page');
+  const progress = el('p', 'muted');
+  progress.setAttribute('role', 'status');
+  // Reading takes too long to hold the busy lock, so the user can work in other dialogs.
+  const node = form(async () => {
+    const started = bearer();
+    const shown = () => modal.open && node.isConnected;
+    submit.disabled = true;
+    $('.error').textContent = '';
+    progress.textContent = 'Reading the page. This can take half a minute…';
+    try {
+      const added = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
+      // The board already holds what the user did meanwhile. A newer last change is this page's.
+      const last = added.changes.at(-1);
+      const change = last?.seq > (board.changes.at(-1)?.seq ?? 0) ? last : null;
+      while (busy) await new Promise(resolve => setTimeout(resolve, 100));
+      if (started !== bearer()) return;
+      // Another action can have changed the timeline since the server answered.
+      await run(async () => {
+        const next = await request('timeline');
+        if (change && shown()) {
+          filter = 'All';
+          selected = change.event_id;
+        }
+        return next;
+      }, change ? 'School page read' : 'Nothing changed on this page', () => !shown());
+    } catch (error) {
+      if (started !== bearer()) return;
+      if (shown()) $('.error').textContent = error.message;
+      else notify(error.message);
+    } finally {
+      submit.disabled = false;
+      progress.textContent = '';
+    }
+  }, el('label', '', 'Add tasks from a page of these schools', url), progress, submit);
+  return node;
 }
 
 const showSchools = () => run(async () => {
@@ -467,8 +511,9 @@ const showSchools = () => run(async () => {
   const notices = await Promise.all(list.map(source => request('sources/' + source.id + '/notices')));
   dialog('School notices', el('p', 'muted', list.length
     ? 'Collected automatically from public pages. Open the original before acting: dates are not verified, ' +
-      'and these notices do not change your timeline.'
+      'and these notices change your timeline only when you add their address here.'
     : 'This server does not follow any school page.'),
+    ...(list.length ? [pageForm()] : []),
     el('div', 'school-list', ...list.map((source, i) => schoolSection(source, notices[i]))));
 });
 

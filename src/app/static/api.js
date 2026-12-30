@@ -27,7 +27,8 @@ function setLogin(value) {
   write(sessionStorage, LOGIN, value);
 }
 
-const bearer = () => demo || login;
+// Compare it to ignore a late answer to an earlier demo or login.
+export const bearer = () => demo || login;
 export const loggedIn = () => !demo && Boolean(login);
 
 // Uvicorn and proxies can answer without JSON, for example at their connection limit.
@@ -38,12 +39,14 @@ async function failure(response) {
 }
 
 async function send(path, method = 'GET', body) {
-  const headers = {};
-  if (bearer()) headers.Authorization = 'Bearer ' + bearer();
+  const headers = {}, sent = bearer();
+  if (sent) headers.Authorization = 'Bearer ' + sent;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
   if (response.ok) return response;
   const error = await failure(response);
+  // A late answer to an earlier login must not end the current one.
+  if (bearer() !== sent) throw error;
   // A wrong password also returns 401, but it does not end the login.
   if (error.code === 'session_required') demo = null;
   if (error.code === 'login_required') setLogin(null);

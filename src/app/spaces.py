@@ -4,7 +4,7 @@ import logging
 import secrets
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from threading import Lock
 from time import monotonic
@@ -38,10 +38,12 @@ def calendar_path(token: str) -> str:
 
 @dataclass
 class Workspace:
-    """Hold one timeline in memory with its lock and import claim.
+    """Hold one timeline in memory with its lock and claims.
 
     A demo has a client address and no account. An account workspace keeps the snapshot
     JSON last written to storage in `state`. A closed workspace accepts no further use.
+    `claims` holds "import" while a notice is imported and "page" while a school page is
+    read for this workspace.
     """
 
     tracker: Timeline
@@ -50,7 +52,7 @@ class Workspace:
     calendar: str | None = None
     state: str = ""
     lock: Lock = field(default_factory=Lock)
-    importing: bool = False
+    claims: set[str] = field(default_factory=set)
     closed: bool = False
     touched: float = field(default_factory=monotonic)
 
@@ -72,8 +74,8 @@ class Workspace:
         return self.tracker.board().model_copy(update={"calendar": path})
 
     def idle(self, seconds: float) -> bool:
-        """Report idleness. A workspace that runs an import is in use."""
-        return not self.importing and monotonic() - self.touched >= seconds
+        """Report idleness. A workspace that imports or reads a page is in use."""
+        return not self.claims and monotonic() - self.touched >= seconds
 
 
 class Spaces:
@@ -277,22 +279,33 @@ class Spaces:
             return space.view()
 
     @contextmanager
-    def one_import(self, space: Workspace) -> Iterator[None]:
+    def _claim(self, space: Workspace, name: str, refusal: str) -> Iterator[None]:
+        with self._guard:
+            if name in space.claims:
+                raise Busy(refusal + " Retry when it finishes.")
+            space.claims.add(name)
+        try:
+            yield
+        finally:
+            with self._guard:
+                space.claims.discard(name)
+                space.touched = monotonic()
+
+    def one_import(self, space: Workspace) -> AbstractContextManager[None]:
         """Claim the workspace for one import, or raise Busy.
 
         Claim before preparing the notice. Otherwise a later revision can commit first,
         or a client retry can take a second extraction slot.
         """
-        with self._guard:
-            if space.importing:
-                raise Busy("This workspace is importing a notice. Retry when it finishes.")
-            space.importing = True
-        try:
-            yield
-        finally:
-            with self._guard:
-                space.importing = False
-                space.touched = monotonic()
+        return self._claim(space, "import", "This workspace is importing a notice.")
+
+    def one_page(self, space: Workspace) -> AbstractContextManager[None]:
+        """Claim the workspace for one school page, or raise Busy.
+
+        Hold this claim until the page is committed. Otherwise an older copy of a page can
+        replace a newer one. Other notices need only the import claim meanwhile.
+        """
+        return self._claim(space, "page", "This workspace is reading a school page.")
 
     def expire(self) -> None:
         """Discard idle demos and drop idle account workspaces from memory."""

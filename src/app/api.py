@@ -32,7 +32,6 @@ from .contracts import (
     Error,
     ErrorCode,
     Merge,
-    NoticeInput,
     Option,
     ProfileField,
     SchoolNotice,
@@ -40,6 +39,7 @@ from .contracts import (
     Snapshot,
     Source,
     Student,
+    Submission,
 )
 from .database import open_from_env
 from .decisions import Predictor, demo_decision, predictor_from_env
@@ -117,7 +117,7 @@ def create_app(
 
     With schools, the app starts and stops the polling threads and lists the public
     notices. A feed starts once, so the app then supports a single lifespan. These
-    notices reach neither the extractor nor a workspace.
+    notices reach neither the extractor nor a workspace unless a user submits the URL.
 
     clients bounds the demos of each network address, by default with ClientLimit().
 
@@ -148,6 +148,18 @@ def create_app(
             return run_extractor(extract, notice)
         finally:
             slots.release()
+
+    def import_notice(
+        space: Workspace, stream: str, notice: Notice, *, current: bool = False
+    ) -> Board:
+        """Extract and commit a prepared notice. Callers hold the import claim."""
+        with space.use() as tracker:
+            if not tracker.accepts(stream, notice, current=current):
+                return space.view()
+        annotation = run_limited(notice)
+        with space.use() as tracker:
+            tracker.commit(stream, notice, annotation)
+            return spaces.publish(space)
 
     async def cleanup():
         while True:
@@ -317,20 +329,21 @@ def create_app(
             return tracker.changes[after:]
 
     @app.post("/v1/notices", tags=["ingestion"])
-    def ingest(data: NoticeInput, space: Current) -> Board:
-        """Process web text or a consent-referenced MIME snapshot idempotently."""
+    def ingest(data: Submission, space: Current, request: Request) -> Board:
+        """Process web text, a school page or a consent-referenced MIME snapshot idempotently."""
+        if data.kind == "url":
+            if schools is None:
+                raise InvalidInput("This server follows no school site")
+            with spaces.one_page(space):
+                stream, notice = schools.read_page(data.url, address(request))
+                with spaces.one_import(space):
+                    return import_notice(space, stream, notice, current=True)
         with spaces.one_import(space):
             try:
                 notice = prepare_input(data)
             except (ValueError, LookupError) as exc:
                 raise InvalidInput from exc
-            with space.use() as tracker:
-                if not tracker.accepts(data.stream, notice):
-                    return space.view()
-            annotation = run_limited(notice)
-            with space.use() as tracker:
-                tracker.commit(data.stream, notice, annotation)
-                return spaces.publish(space)
+            return import_notice(space, data.stream, notice)
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
     def poll(source: Source, space: Current) -> Board:

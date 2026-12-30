@@ -21,6 +21,8 @@ ErrorCode = Literal[
     "too_large",
     "rate_limited",
     "invalid_input",
+    "page_rejected",
+    "page_unavailable",
     "no_events",
     "model_invalid_output",
     "model_unavailable",
@@ -126,7 +128,19 @@ class MailInput(Record):
     consent_ref: Code
 
 
+class UrlInput(Record):
+    """Submit the address of a page from a source that this server follows.
+
+    The server reads the page and derives the stream from its address, so submitting
+    a changed page again revises its tasks.
+    """
+
+    kind: Literal["url"]
+    url: str = Field(min_length=1, max_length=2000)
+
+
 NoticeInput = Annotated[WebInput | MailInput, Field(discriminator="kind")]
+Submission = Annotated[WebInput | MailInput | UrlInput, Field(discriminator="kind")]
 
 
 class Student(Record):
@@ -374,13 +388,18 @@ class CalendarLink(Record):
 
 
 class Snapshot(Record):
-    """Persist one account workspace without raw source bytes or consent references."""
+    """Persist one account workspace without raw source bytes or consent references.
+
+    `latest` maps a stream to the raw hash of its last committed notice. Workspaces
+    saved before that field existed load without it.
+    """
 
     profile: Student
     events: list[Task]
     changes: list[Change]
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
+    latest: dict[str, str] = {}
     pending: list[Source]
 
 
@@ -389,7 +408,9 @@ class SchoolSource(Record):
 
     `stale` keeps earlier notices after a failed check, while `error` has none.
     `blocked` means that robots rules exclude the site. `code` names the failure.
-    `skipped` counts listed pages without a usable text by reason.
+    `skipped` counts listed pages without a usable text by reason. No page is read
+    before `paused_until`, because the site asked for a pause or its robots.txt could not
+    be reached.
     """
 
     id: str
@@ -400,6 +421,7 @@ class SchoolSource(Record):
     last_success: datetime | None
     notices: int
     skipped: dict[str, int]
+    paused_until: datetime | None
 
 
 class SchoolNotice(Record):

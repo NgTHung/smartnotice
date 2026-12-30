@@ -249,7 +249,8 @@ class Timeline:
     """Own the latest task per stream/action and an append-only workspace history.
 
     `aliases` maps the identity of a merged event to the event that absorbed it,
-    so later notices in either stream revise the same task.
+    so later notices in either stream revise the same task. `latest` holds the raw
+    hash of the last notice committed in each stream.
 
     Callers serialize access and run one import at a time. Extraction happens
     between accepts and commit, outside that serialization, so a slow model
@@ -263,6 +264,7 @@ class Timeline:
     seen: set[tuple] = field(default_factory=set)
     pending: list[Source] = field(default_factory=list)
     aliases: dict[str, str] = field(default_factory=dict)
+    latest: dict[str, str] = field(default_factory=dict)
 
     def board(self) -> Board:
         """Sort by deadline, event date or start, then action, putting undated tasks last."""
@@ -282,6 +284,7 @@ class Timeline:
             changes=self.changes,
             seen=sorted(self.seen, key=str),
             aliases=self.aliases,
+            latest=self.latest,
             pending=self.pending,
         )
 
@@ -296,6 +299,7 @@ class Timeline:
             seen={tuple(key) for key in snapshot.seen},
             pending=list(snapshot.pending),
             aliases=dict(snapshot.aliases),
+            latest=dict(snapshot.latest),
         )
 
     def _commit(self, updates: list[_Update], removed: tuple[str, ...] = ()) -> None:
@@ -406,13 +410,19 @@ class Timeline:
         candidate = candidate.model_copy(update={"attention": _attention(current, alerts)})
         return _Update(assess(candidate, self.profile, self.predict), "revised", alerts)
 
-    def accepts(self, stream: str, notice: Notice) -> bool:
-        """Return False for a replay. Raise if this workspace cannot take the notice."""
+    def accepts(self, stream: str, notice: Notice, *, current: bool = False) -> bool:
+        """Return False for a replay. Raise if this workspace cannot take the notice.
+
+        Any notice committed earlier in the stream is a replay. With current, the
+        notice is known to state what the source says now, so only the latest one is,
+        and a source that returns to an earlier version revises its tasks again.
+        """
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
-        if _key(stream, notice) in self.seen:
+        known = _key(stream, notice) in self.seen
+        if known and not (current and self.latest.get(stream) != notice.raw_sha256):
             return False
-        if len(self.seen) >= 300:
+        if not known and len(self.seen) >= 300:
             raise SessionFull("This timeline cannot take further notices.")
         return True
 
@@ -476,6 +486,7 @@ class Timeline:
                 updates.append(update)
         self._commit(updates)
         self.seen.add(_key(stream, notice))
+        self.latest[stream] = notice.raw_sha256
 
     def replay(self, data: NoticeInput) -> None:
         """Import one synthetic snapshot with the local demo extractor."""
