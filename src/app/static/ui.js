@@ -95,6 +95,32 @@ const check = (kind, i, text, checked) =>
   `<label class="side e${i}"><input type="checkbox" data-kind="${kind}" value="${i}" ${checked ? 'checked' : ''}>${text}</label>`;
 const empty = (msg = 'Không có việc nào', action = 'reset', label = 'Xóa bộ lọc') =>
   `<div class="empty"><p>${msg}</p>${btn(action, label, 'link')}</div>`;
+const levels = { undergraduate: 'Đại học', master: 'Thạc sĩ', doctoral: 'Tiến sĩ' };
+const statuses = {
+  active: 'Đang học',
+  on_leave: 'Bảo lưu',
+  suspended: 'Đình chỉ',
+  defended: 'Đã bảo vệ',
+  graduated: 'Đã tốt nghiệp',
+};
+
+export function profileFields(profile = {}, required = true) {
+  const rule = required ? 'required' : '';
+  const select = (key, label, options) => `<label class="field">${label}
+    <select name="${key}" ${rule}>
+      <option value="">${required ? 'Chọn ' + label.toLowerCase() : 'Chưa cung cấp'}</option>
+      ${Object.entries(options).map(([value, text]) =>
+        `<option value="${value}" ${profile[key] === value ? 'selected' : ''}>${text}</option>`
+      ).join('')}
+    </select></label>`;
+  return `<label class="field">Năm nhập học<input name="cohort" type="number" inputmode="numeric"
+    min="1900" max="2100" placeholder="Ví dụ 2025" value="${profile.cohort ?? ''}" ${rule}></label>
+    ${select('degree_level', 'Bậc học', levels)}
+    <label class="field">Ngành học<input name="major" maxlength="60" pattern=".*\\S.*" placeholder="Ví dụ Kế toán" value="${esc(profile.major ?? '')}" ${rule}></label>
+    <label class="field">Chương trình<input name="program" maxlength="60" pattern=".*\\S.*" placeholder="Ví dụ Đại trà" value="${esc(profile.program ?? '')}" ${rule}></label>
+    ${select('status', 'Tình trạng học tập', statuses)}`;
+}
+
 function select(key, label, list, v, placeholder = 'Chưa cung cấp') {
   return `<label class="field">${label}<select name="${key}"><option value="">${placeholder}</option>${list.map((s) => `<option ${s === v ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>`;
 }

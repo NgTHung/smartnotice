@@ -16,8 +16,23 @@ test('sources keeps school updates without structured imports or local watcher c
   assert.doesNotMatch(html, /Nhập thông báo có cấu trúc|Theo dõi nguồn trên máy này|tools\/watch\.py/);
   assert.match(html, /Tự cập nhật lịch/);
   assert.match(html, /Thông báo từ trường/);
+  assert.match(html, /Đồng bộ lịch/);
   assert.match(html, /data-act="receive:web"/);
   assert.match(html, /data-act="receive:email"/);
+});
+
+test('registration requires every academic field while existing profiles can be partial', async t => {
+  globalThis.document = { querySelector: () => null };
+  t.after(() => { delete globalThis.document; });
+  const { profileFields } = await import('../src/app/static/ui.js');
+  const required = profileFields();
+  for (const key of ['cohort', 'degree_level', 'major', 'program', 'status']) {
+    assert.match(required, new RegExp(`name="${key}"[^>]*required`));
+  }
+  const existing = profileFields({ major: 'A & B', status: 'active' }, false);
+  assert.doesNotMatch(existing, /required/);
+  assert.match(existing, /value="A &amp; B"/);
+  assert.match(existing, /value="active" selected/);
 });
 
 test('a protected dashboard can distinguish a login challenge from a closed session', async t => {

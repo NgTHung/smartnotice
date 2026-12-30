@@ -136,7 +136,8 @@ export function feeds(board, automatic, lastCheck) {
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
- <div class="actions">${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
+ <div class="actions">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
+ ${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
  <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a></div>
  </section></div>`;
 }

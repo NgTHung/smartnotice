@@ -12,7 +12,7 @@ Start the app using the [root instructions](../README.md#run-the-student-tracker
 2. Under `Nguồn tin`, select `Mô phỏng nhận tin` next to `Website trường`. The revised notice includes K25 and extends the deadline to 22 December. Compare the highlighted evidence and change history, then open `Lịch` → `Danh sách` and select `Tải .ics` to export an eligible deadline.
 3. Run the web simulation again. The school postpones `Nộp hồ sơ học bổng`. Open it in `Hộp tin` to see the earlier notice and the unresolved credit requirement.
 4. Run the simulation for `Email trường` twice. The first notice changes the submission channel and deadline. The second suggests combining `Đánh giá môn học kỳ 1` with `Đánh giá môn học`. Review the suggestion and choose `Gộp thông báo` or `Giữ riêng`.
-5. Open a task and select `Chỉnh sửa` to correct the date. Use `Danh sách` to complete, cancel or reopen it. Open the avatar and expand `Quản lý phiên` to restart the demo or start empty.
+5. Open a task and select `Chỉnh sửa` to correct the date. Use `Danh sách` to complete, cancel or reopen it.
 
 To try the parser through the API, send a synthetic example below as the `text` field of `POST /v1/notices` with `kind` set to `web` and a non-identifying `stream`. Include `reference_date` if the posting date is verified. Submit the same action in the same stream with a different deadline to produce a revision. Use a separate stream for unrelated notices.
 
@@ -98,6 +98,8 @@ With Node.js 24 available, run `uv run node --test tests/dashboard.test.mjs` to 
 
 ## Manage accounts and login
 
+Open `Đăng nhập / Đăng ký` under the avatar when signed out to preview the forms in a separate tab. The preview checks fields locally without creating an account or signing in. Registration requires a username, password, full name, admission year, degree level, major, program and student status.
+
 Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
 
 ```powershell
@@ -119,7 +121,7 @@ docker compose exec tracker /app/.venv/bin/smartnotice account add student-01
 
 Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. Compose passes the variable to the container. Unset, empty and `0` leave the service open. Other values stop it at startup.
 
-When the service requires login, enter the operator-provided credentials on the dashboard. The tab keeps the login and session tokens in memory. Reloading requires another login. Choose `Quản lý phiên` → `Đăng xuất` under the avatar to end the login. Save your workspace and copy its key first if you need to reopen it. For the local watcher, use the session token. The `--workspace` option cannot open a session when login is required.
+When the service requires login, enter the operator-provided credentials on the dashboard. The tab keeps the login and session tokens in memory. Reloading requires another login. Choose `Đăng xuất` under the avatar to end the login. Save your workspace and copy its key first if you need to reopen it. For the local watcher, use the session token. The `--workspace` option cannot open a session when login is required.
 
 API clients use these steps.
 
@@ -189,7 +191,7 @@ The routes return the redacted title, the original link and dates, but no notice
 
 ## Subscribe to a calendar
 
-Under the avatar, open `Quản lý phiên` → `Đồng bộ lịch` and choose `Lưu và tạo liên kết`. The service saves the workspace and returns a calendar URL and a workspace key. Add the URL to a calendar app as a subscription: `Mở ứng dụng lịch` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
+Open `Nguồn tin` → `Đồng bộ lịch` and choose `Lưu và tạo liên kết`. The service saves the workspace and returns a calendar URL and a workspace key. Add the URL to a calendar app as a subscription: `Mở ứng dụng lịch` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
 
 The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
 

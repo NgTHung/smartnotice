@@ -28,7 +28,7 @@ import {
   todayInVietnam,
   timestamp,
 } from './model.js';
-import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus } from './ui.js';
+import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus, profileFields } from './ui.js';
 
 const PROFILE = 3;
 let board,
@@ -51,38 +51,6 @@ const overrides = new Map();
 const find = (id) => events.find((e) => e.id === id);
 const revisions = () =>
   board.changes.filter((c) => ['revised', 'merged', 'ignored'].includes(c.kind));
-const profileCodes = {
-  degree_level: { undergraduate: 'Đại học', master: 'Thạc sĩ', doctoral: 'Tiến sĩ' },
-  status: {
-    active: 'Đang học',
-    on_leave: 'Bảo lưu',
-    suspended: 'Đình chỉ',
-    defended: 'Đã bảo vệ',
-    graduated: 'Đã tốt nghiệp',
-  },
-};
-function profileSelect(key, label) {
-  return (
-    '<label class="field">' +
-    label +
-    '<select name="' +
-    key +
-    '"><option value="">Chưa cung cấp</option>' +
-    Object.entries(profileCodes[key])
-      .map(
-        ([value, text]) =>
-          '<option value="' +
-          value +
-          '" ' +
-          (board.profile[key] === value ? 'selected' : '') +
-          '>' +
-          text +
-          '</option>'
-      )
-      .join('') +
-    '</select></label>'
-  );
-}
 let previousPage = 0,
   previousScroll = 0,
   dirty = false;
@@ -94,25 +62,19 @@ function preferenceRow(content = '') {
  </div>`;
 }
 function account() {
-  const profile = board.profile;
   return `<form id="account">
- <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">Sinh viên</h1><small>${board.calendar ? 'Đang lưu lịch trường' : 'Chỉ lưu trong phiên'}</small></div></section>
+ <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">Sinh viên</h1>
+ <small>${board.calendar ? 'Đang lưu lịch trường' : 'Lịch trường chưa lưu'}</small></div></section>
  <section class="panel card"><h3>Hồ sơ sinh viên</h3>
  <p class="sub">Quy tắc minh họa chỉ dùng năm nhập học để xét đối tượng.</p>
- <div class="fields"><label class="field">Năm nhập học<input name="cohort" type="number" min="1900" max="2100" value="${profile.cohort ?? ''}"></label>${profileSelect('degree_level', 'Bậc học')}
- <label class="field">Ngành học<input name="major" maxlength="60" value="${esc(profile.major ?? '')}"></label>
- <label class="field">Chương trình<input name="program" maxlength="60" value="${esc(profile.program ?? '')}"></label>
- ${profileSelect('status', 'Tình trạng học tập')}</div></section>
+ <div class="fields">${profileFields(board.profile, false)}</div></section>
  <section class="panel card"><div class="spread prefTop"><h3>Yêu cầu riêng</h3>${btn('newPref', icon('plus') + 'Thêm yêu cầu', 'soft')}</div>
  <p class="sub">Ghi chú riêng trong thẻ này. Nguồn tin chưa phân loại chủ đề nên yêu cầu chưa tự lọc lịch.</p>
  <div id="preferences"><p class="missing">Chưa có yêu cầu riêng.</p>${preferences.map(preferenceRow).join('')}</div>
  <div class="recover" hidden><small>Đã xóa yêu cầu khỏi bản nháp.</small>${btn('restorePref', 'Hoàn tác', 'link')}</div>
  <p class="alert" role="alert"></p></section>
- <details class="card panelBox"><summary>Quản lý phiên</summary><div class="actions">
- ${btn('sync', 'Đồng bộ lịch', 'box')}${btn('clear', 'Xóa hồ sơ', 'box')}${btn('demo', 'Mở phiên mẫu', 'box')}${btn('blank', 'Mở phiên trống', 'box')}${btn('end', 'Kết thúc phiên', 'box')}
- ${loggedIn() ? btn('logout', 'Đăng xuất', 'box') : ''}</div>
- </details>
- <div class="actions">${btn('back', 'Quay lại', 'box')}<button class="primary">Lưu hồ sơ</button></div></form>`;
+ <div class="actions">${loggedIn() ? btn('logout', 'Đăng xuất', 'trash') : '<a class="authLink" href="./auth.html" target="_blank" rel="noopener">Đăng nhập / Đăng ký</a>'}
+ ${btn('back', 'Quay lại', 'box')}<button class="primary">Lưu hồ sơ</button></div></form>`;
 }
 function updatePreferences(cmd, b) {
   const rows = el('#preferences');
@@ -408,42 +370,12 @@ function openDetail(e, seq) {
     seq
   );
 }
-function changeSession(action) {
-  const text =
-    action === 'clear'
-      ? 'Xóa hồ sơ và yêu cầu riêng, đánh giá lại mọi thông báo?'
-      : board.calendar
-        ? 'Lịch đã lưu vẫn còn trên máy chủ. Bạn sẽ mất dữ liệu chỉ lưu trong thẻ.'
-        : 'Bạn sẽ mất lịch, hồ sơ, yêu cầu riêng và lịch sử của phiên hiện tại.';
+function confirmLogout() {
   show(
-    'Xác nhận',
-    '<p>' +
-      text +
-      '</p><div class="actions">' +
-      btn('close', 'Quay lại', 'box') +
-      btn('confirm:' + action, 'Xác nhận', 'primary') +
-      '</div>'
+    'Đăng xuất?',
+    '<p>Lịch chưa lưu, sự kiện cá nhân và ghi chú trong thẻ này sẽ mất. Bạn cần khóa để mở lại lịch đã lưu.</p>' +
+    '<div class="actions">' + btn('close', 'Quay lại', 'box') + btn('signOut', 'Đăng xuất', 'primary') + '</div>'
   );
-}
-function confirmAction(action) {
-  if (action === 'logout') return run(logout, () => clearSession('Đã đăng xuất.', true));
-  if (action === 'clear')
-    return run(
-      () => request('profile', 'PUT', {}),
-      () => {
-        preferences = [];
-        dirty = false;
-        deleted.length = 0;
-        dialog.close();
-        render();
-      }
-    );
-  if (action === 'end')
-    return run(
-      () => request('session', 'DELETE'),
-      () => clearSession('Đã kết thúc phiên.')
-    );
-  openSession(action === 'demo');
 }
 function receive(next) {
   const task = next.events.find((t) => t.id === next.changes.at(-1)?.event_id);
@@ -484,7 +416,8 @@ document.addEventListener('click', (ev) => {
   if (busy) return;
   if (cmd === 'restart' || cmd === 'start') return openSession(cmd === 'restart');
   if (cmd === 'retry') return openSession(false, savedKey());
-  if (cmd === 'logout') return board ? changeSession(cmd) : confirmAction(cmd);
+  if (cmd === 'logout' && board) return confirmLogout();
+  if (cmd === 'logout' || cmd === 'signOut') return run(logout, () => clearSession('Đã đăng xuất.', true));
   if (!board) return;
   if (cmd === 'sync') {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
@@ -493,8 +426,6 @@ document.addEventListener('click', (ev) => {
   if (cmd === 'chooseMerge') return chooseMerge(e, events, (into) => resolveMerge(e, into));
   if (cmd === 'merge') return resolveMerge(e, e.task.suggestion.event_id);
   if (cmd === 'separate') return resolveMerge(e);
-  if (['clear', 'end', 'demo', 'blank'].includes(cmd)) return changeSession(cmd);
-  if (cmd === 'confirm') return confirmAction(arg);
   if (cmd === 'change') {
     const id = board.changes.find((c) => c.seq === i).event_id;
     return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
