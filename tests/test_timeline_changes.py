@@ -89,9 +89,10 @@ def test_short_postponement_keeps_audience_and_drops_the_old_date(client):
     assert event["event_date"] is None
     assert event["audience"] == ["K24"] and event["channel"] == ["Hội trường A"]
     assert event["decision"]["label"] == "APPLIES"
-    assert event["basis"]["text"][: len(SEMINAR)] == SEMINAR
-    for span in event["basis"]["spans"]:
-        assert event["basis"]["text"][span["start"] : span["end"]] == span["text"]
+    (basis,) = event["basis"]
+    assert basis["text"][: len(SEMINAR)] == SEMINAR
+    for span in basis["spans"]:
+        assert basis["text"][span["start"] : span["end"]] == span["text"]
     assert board["changes"][-1]["alerts"] == ["postponed"]
     resumed = _post(client, "Hội thảo AI | Diễn ra 08/01/2027")["events"][0]
     assert resumed["source_status"] == "scheduled"

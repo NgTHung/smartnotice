@@ -1,9 +1,9 @@
 """Define the public JSON contract shared by the tracker and its clients."""
 
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
 Source = Literal["web", "email"]
@@ -36,6 +36,8 @@ Alert = Literal[
 ]
 EventId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{20}$")]
 Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
+ProfileField = Literal["cohort", "degree_level", "major", "program", "status"]
+Confirmation = Literal["yes", "no", "unsure"]
 FeedState = Literal["starting", "ok", "stale", "error", "blocked"]
 Year = Annotated[int, Field(strict=True, ge=1900, le=2100)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
@@ -117,27 +119,55 @@ class Student(Record):
     status: StudentStatus | None = None
 
 
+class Option(Record):
+    """Offer one selectable value with its display text."""
+
+    value: str
+    label: str
+
+
 class Decision(Record):
-    """Identify the decision provider and its optional winning probability."""
+    """Identify the decision provider and its optional winning probability.
+
+    `lean` names the more likely firm label when the model abstained because its
+    confidence was below the threshold.
+    """
 
     label: Applicability
     provider: str
     confidence: float | None = Field(default=None, ge=0, le=1)
+    lean: Literal["APPLIES", "NOT_APPLIES"] | None = None
 
 
 class Question(Record):
-    """Ask for an admission year only when the event mentions a cohort."""
+    """Ask for one missing profile field, or whether the task applies.
 
-    field: Literal["cohort"] = "cohort"
+    An empty `options` list means that the answer is typed.
+    """
+
+    field: ProfileField | Literal["applies"]
     prompt: str
+    options: list[Option] = []
 
 
 class Answer(Record):
-    """Answer a pending question on the displayed event version."""
+    """Answer a question on the displayed event version.
+
+    `applies` takes yes, no or unsure. Every other field takes a value that the
+    profile accepts for it.
+    """
 
     version: int = Field(ge=1)
-    field: Literal["cohort"]
-    value: Year
+    field: ProfileField | Literal["applies"]
+    value: Year | Code
+
+    @model_validator(mode="after")
+    def _value_fits_field(self) -> "Answer":
+        if self.field != "applies":
+            Student(**{self.field: self.value})
+        elif self.value not in get_args(Confirmation):
+            raise ValueError("applies takes yes, no or unsure")
+        return self
 
 
 class Edit(Record):
@@ -177,10 +207,16 @@ class Basis(Record):
     """Keep an earlier notice that supplies audience, channel, condition or document spans.
 
     A short follow-up notice may repeat only the action and a new date. Offsets in
-    `spans` index `text` of the earlier notice in Unicode code points.
+    `spans` index `text` of the earlier notice in Unicode code points. A study year in
+    the audience counts from `reference_date`, the date of the earlier notice. The date
+    is None when that notice had none or an older version saved the workspace. `stream`
+    names the stream of the earlier notice, or is None when an older version saved a
+    merged task.
     """
 
+    stream: Stream | None = None
     doc_id: str
+    reference_date: date | None = None
     text: str
     spans: list[Span]
 
@@ -229,7 +265,12 @@ class Evidence(Fields):
 
     `source_dates` holds the dates the school last stated, so a user correction can
     be compared with the next notice. `merged_streams` names the other streams that
-    revise this task.
+    revise this task, and `notice_stream` the one that gave the current notice. It is
+    None when an older version saved a merged task. `basis` lists the earlier notices
+    that supply details missing from this one, and the evidence for each label is in one
+    notice. `confirmation` is the student's own answer to whether the task applies, and
+    stays while the audience and condition keep their text and the meaning of any study
+    year.
     """
 
     id: str
@@ -246,20 +287,34 @@ class Evidence(Fields):
     privacy_review_required: bool
     extractor: str
     edited: list[DateField] = []
-    basis: Basis | None = None
+    basis: list[Basis] = []
     status_text: str | None = None
     attention: list[Alert] = []
     suggestion: Suggestion | None = None
     merged: list[str] = []
     merged_streams: list[Stream] = []
+    notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
+    confirmation: Confirmation | None = None
+
+    @field_validator("basis", mode="before")
+    @classmethod
+    def _read_single_basis(cls, value: object) -> object:
+        # Workspaces saved before API 1.4.0 hold one earlier notice or null.
+        if value is None:
+            return []
+        return [value] if isinstance(value, dict) else value
 
 
 class Task(Evidence):
-    """Show the current assessment separately from the source evidence."""
+    """Show the current assessment separately from the source evidence.
+
+    `prediction` keeps the automatic decision when the student's answer replaced it.
+    """
 
     decision: Decision
     question: Question | None
+    prediction: Decision | None = None
 
 
 class Change(Record):
