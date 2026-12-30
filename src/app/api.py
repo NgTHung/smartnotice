@@ -5,8 +5,10 @@ import logging
 import sqlite3
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import BoundedSemaphore
+from time import monotonic
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, Response
@@ -40,6 +42,7 @@ from .contracts import (
     Source,
     Student,
     Submission,
+    TaskDetail,
 )
 from .database import open_from_env
 from .decisions import Predictor, demo_decision, predictor_from_env
@@ -64,6 +67,7 @@ from .web_feed import WebFeed
 from .workspaces import AccountWorkspaces
 
 MAX_ACCOUNTS = 1000
+PRUNE_SECONDS = 24 * 3600
 HTTP_CODES: dict[int, ErrorCode] = {404: "not_found", 405: "method_not_allowed"}
 HEADERS = {
     "Cache-Control": "no-store",
@@ -158,13 +162,17 @@ def create_app(
                 return space.view()
         annotation = run_limited(notice)
         with space.use() as tracker:
-            tracker.commit(stream, notice, annotation)
-            return spaces.publish(space)
+            changed = tracker.commit(stream, notice, annotation)
+            return spaces.publish(space, changed)
 
     async def cleanup():
+        pruned = None
         while True:
             await asyncio.sleep(30)
             await asyncio.to_thread(expire)
+            if pruned is None or monotonic() - pruned >= PRUNE_SECONDS:
+                pruned = monotonic()
+                await asyncio.to_thread(spaces.prune, datetime.now(UTC).date())
 
     @asynccontextmanager
     async def lifespan(app):
@@ -189,7 +197,8 @@ def create_app(
         redoc_url="/redoc" if api_reference else None,
         description="Academic task timeline. Default predictions use demo rules.",
         responses={
-            code: {"model": Error} for code in (401, 403, 404, 409, 413, 422, 429, 500, 502, 503)
+            code: {"model": Error}
+            for code in (401, 403, 404, 409, 410, 413, 422, 429, 500, 502, 503)
         },
     )
 
@@ -318,15 +327,19 @@ def create_app(
 
     @app.get("/v1/timeline", tags=["events"])
     def timeline(space: Current) -> Board:
-        """List current tasks, change history and pending synthetic revisions."""
+        """List current tasks and pending synthetic revisions."""
         with space.use():
             return space.view()
 
     @app.get("/v1/changes", tags=["events"])
     def changes(space: Current, after: Annotated[int, Query(ge=0)] = 0) -> list[Change]:
-        """Return workspace transitions with sequence strictly greater than after."""
+        """Return workspace transitions with sequence strictly greater than after.
+
+        Start from `last_change` of the timeline. When a later transition was removed,
+        the answer is 410 `history_removed`, and the client loads the timeline again.
+        """
         with space.use() as tracker:
-            return tracker.changes[after:]
+            return tracker.changes_after(after)
 
     @app.post("/v1/notices", tags=["ingestion"])
     def ingest(data: Submission, space: Current, request: Request) -> Board:
@@ -349,7 +362,22 @@ def create_app(
     def poll(source: Source, space: Current) -> Board:
         """Replay the next synthetic snapshot, if available, for this feed."""
         with space.use() as tracker:
-            tracker.poll(source)
+            return spaces.publish(space, tracker.poll(source))
+
+    @app.get("/v1/events/{event_id}", tags=["events"])
+    def detail(event_id: EventId, space: Current) -> TaskDetail:
+        """Return one task with its evidence, question and history."""
+        with space.use() as tracker:
+            return tracker.detail(event_id)
+
+    @app.delete("/v1/events/{event_id}", tags=["events"])
+    def remove(event_id: EventId, version: Annotated[int, Query(ge=1)], space: Current) -> Board:
+        """Delete the displayed version of a task with its evidence and history.
+
+        The same notice does not add the task again, but a changed one does.
+        """
+        with space.use() as tracker:
+            tracker.remove(event_id, version)
             return spaces.publish(space)
 
     @app.patch("/v1/events/{event_id}", tags=["events"])

@@ -105,7 +105,7 @@ def test_a_changed_page_revises_the_task(site, client, monkeypatch):
     monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
     headers = bearer(client)
     submit(client, headers=headers)
-    assert len(submit(client, headers=headers).json()["changes"]) == 1
+    assert submit(client, headers=headers).json()["last_change"] == 1
     site.pages["/bai-viet/a"] = article(BODY.replace("30/12", "31/12"))
     # The fragment and the default port name the same page.
     (task,) = submit(client, ROOT + ":443/bai-viet/a#top", headers).json()["events"]
@@ -117,7 +117,7 @@ def test_a_redirected_address_names_the_same_notice(site, client):
     headers = bearer(client)
     submit(client, headers=headers)
     board = submit(client, ROOT + "/node/7", headers).json()
-    assert len(board["events"]) == len(board["changes"]) == 1
+    assert len(board["events"]) == board["last_change"] == 1
 
 
 def test_a_recent_copy_saves_a_request(site, feed, client):
@@ -326,7 +326,7 @@ def test_a_page_that_returns_to_an_earlier_version_revises_its_task(site, client
     for day in ("30/12", "31/12", "30/12", "30/12"):
         site.pages["/bai-viet/a"] = article(BODY.replace("30/12", day))
         board = submit(client, headers=headers).json()
-        dues.append((board["events"][0]["due"], len(board["changes"])))
+        dues.append((board["events"][0]["due"], board["last_change"]))
     assert dues == [("2026-12-30", 1), ("2026-12-31", 2), ("2026-12-30", 3), ("2026-12-30", 3)]
 
 
@@ -410,7 +410,7 @@ def test_spellings_of_one_address_name_one_page(site, client):
         "/%74h%c3%b4ng-b%c3%a1o?q=%c3%a1",
     ):
         board = submit(client, ROOT + path, headers).json()
-    assert len(board["events"]) == len(board["changes"]) == 1
+    assert len(board["events"]) == board["last_change"] == 1
 
 
 @pytest.mark.parametrize("path", ["/x/../bai-viet/a", "/./bai-viet/a", "/x/%2e%2E/bai-viet/a"])

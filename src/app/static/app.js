@@ -22,6 +22,8 @@ let board, selected, filter = 'All', timer, busy = false;
 let service, account;
 // The opened task and the alerts it had, shown until the user leaves it.
 let viewed;
+// The task in the detail pane with its evidence and history, the board it belongs to and what the pane shows.
+let detail, detailBoard, painted;
 
 function el(tag, className, ...children) {
   const node = document.createElement(tag);
@@ -56,18 +58,22 @@ async function run(action, message, keepDialog = () => false) {
       show('workspace');
       render();
     }
-    if (message) notify(message);
+    if (message) notify(typeof message === 'function' ? message() : message);
     return true;
   } catch (error) {
-    if (error.code === 'login_required') showLogin('login', 'Your login ended. Log in again.');
-    else if (error.code === 'workspace_required' && loggedIn()) showStorageNotice();
-    else if (modal.open) $('#modal .error').textContent = error.message;
-    else if (!$('#welcome').hidden) $('#welcome .error').textContent = error.message;
-    else notify(error.message);
+    fail(error, modal.open && !keepDialog());
     return false;
   } finally {
     busy = false;
   }
+}
+
+function fail(error, inDialog = false) {
+  if (error.code === 'login_required') showLogin('login', 'Your login ended. Log in again.');
+  else if (error.code === 'workspace_required' && loggedIn()) showStorageNotice();
+  else if (inDialog) $('#modal .error').textContent = error.message;
+  else if (!$('#welcome').hidden) $('#welcome .error').textContent = error.message;
+  else notify(error.message);
 }
 
 function dialog(title, ...body) {
@@ -84,7 +90,7 @@ function show(view) {
 
 function welcome(title, ...body) {
   if (modal.open) modal.close();
-  board = selected = viewed = null;
+  board = selected = viewed = detail = detailBoard = painted = null;
   // The next person at this browser must not find the previous timeline in the page.
   for (const id of ['#timeline', '#detail', '#counts', '#feeds', '#tabs']) $(id).replaceChildren();
   filter = 'All';
@@ -117,19 +123,8 @@ function dateLabel(day) {
 // Order and display a task by its deadline, then event date, then start date.
 const anchor = task => task.due || task.event_date || task.start;
 
-function changesFor(task) {
-  const ids = new Set([task.id, ...task.merged]);
-  return board.changes.filter(change => ids.has(change.event_id));
-}
-
 function alertsOf(task) {
   return viewed?.id === task.id ? [...new Set([...viewed.alerts, ...task.attention])] : task.attention;
-}
-
-function previousDate(task) {
-  const moved = changesFor(task).filter(c => c.before && ['revised', 'merged'].includes(c.kind)
-    && anchor(c.before) && anchor(c.before) !== anchor(c.after)).at(-1);
-  return moved && anchor(moved.before);
 }
 
 function badge(task) {
@@ -260,10 +255,38 @@ function decidedBy(task) {
   return 'Bạn đã xác nhận' + (task.prediction ? ' · ' + automatic(task.prediction, true) : '');
 }
 
-function details(task) {
+// Load the selected task. The list has no evidence or history, because notices can be long.
+async function showDetail(id) {
+  const pane = $('#detail'), wanted = board;
+  if (detail?.task.id !== id) {
+    detail = detailBoard = painted = null;
+    pane.replaceChildren(id ? el('p', 'muted', 'Loading…') : '');
+  }
+  if (!id || detailBoard === board) return paint();
+  try {
+    const next = await request('events/' + id);
+    if (selected !== id || board !== wanted) return;
+    detail = next;
+    detailBoard = board;
+    paint();
+  } catch (error) {
+    if (selected !== id || board !== wanted) return;
+    if (!detail) pane.replaceChildren(el('p', 'muted', 'The details did not load. Refresh to try again.'));
+    fail(error);
+  }
+}
+
+// Redraw only what changed, so an answer being typed survives an update elsewhere.
+function paint() {
+  if (!detail) return;
+  const content = JSON.stringify([detail, alertsOf(detail.task)]);
+  if (content !== painted) details(detail.task, detail.changes);
+  painted = content;
+}
+
+function details(task, changes) {
   const pane = $('#detail');
   pane.replaceChildren();
-  if (!task) return;
   const dates = Object.entries(dateNames).filter(([key]) => task[key]).map(([key, name]) =>
     el('div', '', el('span', 'muted', name + ' · '), el('strong', '', dateLabel(task[key])),
       task.edited.includes(key) ? el('small', '', ' · Edited') : ''));
@@ -308,8 +331,9 @@ function details(task) {
   if (anchor(task) && task.status === 'open' && task.decision.label === 'APPLIES') {
     actions.append(button('Export .ics', () => run(() => downloadCalendar(task)), 'primary'));
   }
+  actions.append(button('Remove task', () => confirmRemoval(task), 'danger'));
   pane.append(actions, el('div', 'block', el('h3', '', 'Timeline of changes'),
-    el('ol', 'versions', ...changesFor(task).reverse().map(entry))));
+    el('ol', 'versions', ...changes.toReversed().map(entry))));
 }
 
 function render() {
@@ -333,7 +357,7 @@ function render() {
   for (const [source, count] of Object.entries(remaining)) {
     $('#feeds').append(button(sources[source] + ' +' + count, () => run(async () => {
       const next = await request('watchers/' + source + '/poll', 'POST');
-      selected = next.changes.at(-1).event_id;
+      selected = next.changed.at(-1) ?? selected;
       filter = 'All';
       return next;
     }, 'Notice updated'), 'live'));
@@ -366,13 +390,13 @@ function render() {
     card.append(el('div','card-head',el('small','',sources[task.source] + ' · v' + task.version), badge(task)));
     if (fresh(task).length) card.append(chips(fresh(task)));
     card.append(el('h3','',task.action));
-    const old = alertsOf(task).some(a => a === 'earlier' || a === 'later') && previousDate(task);
+    const old = alertsOf(task).some(a => a === 'earlier' || a === 'later') && task.moved_from;
     if (old) card.append(el('div', 'moved', el('del', '', dateLabel(old)), ' → ', el('ins', '', dateLabel(anchor(task)))));
     card.append(el('div','muted',[...task.audience, ...task.channel].join(' · ')));
     if (task.suggestion) card.append(el('div', 'muted hint', 'Possible update of “' + task.suggestion.action + '”'));
     list.append(el('div','entry',date,card));
   }
-  details(shown.find(t => t.id === selected));
+  showDetail(selected);
 }
 
 function editTask(task) {
@@ -387,6 +411,13 @@ function editTask(task) {
     run(() => request('events/' + task.id,'PATCH',patch), 'Task saved');
   }, ...inputs.map(input => el('label', '', dateNames[input.name], input)),
     el('label','','Status',status), el('button','primary','Save task')));
+}
+
+function confirmRemoval(task) {
+  dialog('Remove task', el('p', '', 'This deletes “' + task.action + '” with its evidence and history. It cannot be ' +
+    'undone. Adding the same notice again does not restore the task, but a changed notice adds it as a new one.'),
+    el('div', 'actions', button('Remove task', () => run(() =>
+      request('events/' + task.id + '?version=' + task.version, 'DELETE'), 'Task removed'), 'danger')));
 }
 
 const refresh = (path, method) => async () => {
@@ -428,6 +459,7 @@ $('#profile').onclick = () => run(async () => {
 });
 
 $('#import').onclick = () => {
+  let added;
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
@@ -435,10 +467,13 @@ $('#import').onclick = () => {
     'Date fields start with Hạn, Bắt đầu or Diễn ra. A field such as Tạm hoãn or Hủy reports a change of plan.'),
     form(() => run(async () => {
       const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
-      filter = 'All';
-      selected = next.changes.at(-1)?.event_id;
+      added = next.changed.at(-1);
+      if (added) {
+        filter = 'All';
+        selected = added;
+      }
       return next;
-    }), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
+    }, () => added ? 'Notice added' : 'Nothing changed. This notice was added before.'), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
       el('button','primary','Import notice')));
 };
 
@@ -476,28 +511,25 @@ function pageForm() {
     const started = bearer();
     const shown = () => modal.open && node.isConnected;
     submit.disabled = true;
-    $('.error').textContent = '';
+    $('#modal .error').textContent = '';
     progress.textContent = 'Reading the page. This can take half a minute…';
     try {
       const added = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
-      // The board already holds what the user did meanwhile. A newer last change is this page's.
-      const last = added.changes.at(-1);
-      const change = last?.seq > (board.changes.at(-1)?.seq ?? 0) ? last : null;
+      const changed = added.changed.at(-1);
       while (busy) await new Promise(resolve => setTimeout(resolve, 100));
       if (started !== bearer()) return;
       // Another action can have changed the timeline since the server answered.
       await run(async () => {
         const next = await request('timeline');
-        if (change && shown()) {
+        if (changed && shown()) {
           filter = 'All';
-          selected = change.event_id;
+          selected = changed;
         }
         return next;
-      }, change ? 'School page read' : 'Nothing changed on this page', () => !shown());
+      }, changed ? 'School page read' : 'Nothing changed on this page', () => !shown());
     } catch (error) {
       if (started !== bearer()) return;
-      if (shown()) $('.error').textContent = error.message;
-      else notify(error.message);
+      fail(error, shown());
     } finally {
       submit.disabled = false;
       progress.textContent = '';
@@ -562,7 +594,8 @@ function showStorageNotice() {
       el('li', '', 'your student profile and calendar link')),
     el('p', '', 'This data is encrypted on disk, but the operator of the server can read it. Automatic removal ' +
       'can miss personal details, so check a notice before you add it.'),
-    el('p', '', 'The data is deleted 180 days after your last login, or at once when you delete it under Account. ' +
+    el('p', '', 'A task and its history are deleted 90 days after its last date or change. ' +
+      'All data is deleted 180 days after your last login, or at once when you delete it under Account. ' +
       'Backups of the server can keep it longer. Your username and login times stay until you delete the account.'),
     el('div', 'actions', button('Accept and continue', () => run(() =>
       request('workspace', 'PUT', {terms_version: service.terms_version})).then(done => done && oldKey() && showMove()), 'primary'),
@@ -621,7 +654,7 @@ function watcherSection() {
 $('#account').onclick = () => {
   if (loggedIn()) {
     dialog(account, el('div', 'actions', button('Log out', leave)), calendarSection(),
-      board.changes.length ? '' : el('div', 'block', el('h3', '', 'Move a saved timeline'), moveForm()),
+      board.events.length ? '' : el('div', 'block', el('h3', '', 'Move a saved timeline'), moveForm()),
       watcherSection(),
       el('div', 'block', el('h3', '', 'Your data'), el('div', 'actions',
         button('Delete stored data', confirmDataDeletion, 'danger'),

@@ -80,7 +80,7 @@ def test_import_uses_the_profile_present_at_commit(held):
     assert client.put("/v1/profile", json={"cohort": 2024}, headers=headers).status_code == 200
     extract.release[TEXT].set()
     (event,) = pending.result(WAIT).json()["events"]
-    assert event["decision"]["label"] == "APPLIES" and event["question"] is None
+    assert event["decision"]["label"] == "APPLIES"
 
 
 def test_closed_session_rejects_a_finished_extraction(held):
@@ -103,7 +103,7 @@ def test_session_runs_one_import_at_a_time(held):
     assert _import(client, _open(client), newer).status_code == 200
     extract.release[TEXT].set()
     first = pending.result(WAIT).json()
-    assert _import(client, headers).json() == first
+    assert _import(client, headers).json() == first | {"changed": []}
     assert extract.calls == 2
     (event,) = _import(client, headers, newer).json()["events"]
     assert (event["due"], event["version"]) == ("2026-12-22", 2)
@@ -284,10 +284,11 @@ def test_request_errors_carry_stable_codes():
             assert response.json()["detail"]
 
 
-def test_full_session_and_service_report_distinct_codes():
+def test_full_session_and_service_report_distinct_codes(monkeypatch):
+    monkeypatch.setattr("smartnotice.app.timeline.MAX_TASKS", 3)
     with TestClient(create_app(clients=ClientLimit(sessions=100))) as client:
         headers = _open(client)
-        for index in range(60):
+        for index in range(3):
             assert _import(client, headers, "Việc | K24", f"s{index}").status_code == 200
         response = _import(client, headers, "Việc | K24", "last")
         assert (response.status_code, response.json()["code"]) == (409, "session_full")

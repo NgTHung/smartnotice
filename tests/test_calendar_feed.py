@@ -80,7 +80,7 @@ def test_a_replaced_or_removed_link_stops_working_and_keeps_the_timeline(client)
     assert _feed(client, second).status_code == 200
     assert client.delete("/v1/calendar").status_code == 204
     assert _feed(client, second).status_code == 404
-    assert client.get("/v1/timeline").json() == board | {"calendar": None}
+    assert client.get("/v1/timeline").json() == board | {"calendar": None, "changed": []}
 
 
 def test_calendar_errors_carry_stable_codes(client):

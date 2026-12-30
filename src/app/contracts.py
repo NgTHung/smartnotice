@@ -18,6 +18,7 @@ ErrorCode = Literal[
     "method_not_allowed",
     "conflict",
     "session_full",
+    "history_removed",
     "too_large",
     "rate_limited",
     "invalid_input",
@@ -304,7 +305,7 @@ class Evidence(Fields):
     that supply details missing from this one, and the evidence for each label is in one
     notice. `confirmation` is the student's own answer to whether the task applies, and
     stays while the audience and condition keep their text and the meaning of any study
-    year.
+    year. `changed_at` is the time of the last entry in the task's history.
     """
 
     id: str
@@ -330,6 +331,7 @@ class Evidence(Fields):
     notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
     confirmation: Confirmation | None = None
+    changed_at: datetime | None = None
 
     @field_validator("basis", mode="before")
     @classmethod
@@ -368,17 +370,42 @@ class Change(Record):
     alerts: list[Alert] = []
 
 
-class Board(Record):
-    """Return the current profile, dated then undated tasks, and ordered history.
+class ListedTask(Fields):
+    """Show one task in the list, without its evidence, question and history.
 
-    `calendar` holds the subscription path after the user creates a calendar link.
+    `moved_from` is the date that ordered the task before a notice last moved it.
+    """
+
+    id: str
+    version: int
+    source: Source
+    decision: Decision
+    attention: list[Alert]
+    suggestion: Suggestion | None
+    moved_from: date | None = None
+
+
+class Board(Record):
+    """Return the current profile with the dated and then the undated tasks.
+
+    `last_change` is the sequence of the newest change, from which a client can follow
+    `/v1/changes`. `changed` names the tasks that the submitted notice created or
+    changed. `calendar` holds the subscription path after the user creates a link.
     """
 
     profile: Student
-    events: list[Task]
-    changes: list[Change]
+    events: list[ListedTask]
     pending_feeds: list[Source]
+    last_change: int
+    changed: list[str] = []
     calendar: str | None = None
+
+
+class TaskDetail(Record):
+    """Return one task with its evidence and history, including those of merged tasks."""
+
+    task: Task
+    changes: list[Change]
 
 
 class CalendarLink(Record):
@@ -390,8 +417,10 @@ class CalendarLink(Record):
 class Snapshot(Record):
     """Persist one account workspace without raw source bytes or consent references.
 
-    `latest` maps a stream to the raw hash of its last committed notice. Workspaces
-    saved before that field existed load without it.
+    `seen` lists the known notices, oldest first. `latest` maps a stream to the raw hash
+    of its last committed notice. `last_change` counts all changes, and `removed_change`
+    is the newest one that is missing from `changes`. Workspaces saved before these
+    fields existed load without them.
     """
 
     profile: Student
@@ -400,6 +429,8 @@ class Snapshot(Record):
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
     latest: dict[str, str] = {}
+    last_change: int = 0
+    removed_change: int = 0
     pending: list[Source]
 
 

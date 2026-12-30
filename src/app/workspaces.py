@@ -28,8 +28,8 @@ def _hash(token: str) -> str:
 class AccountWorkspaces:
     """Read and change the workspace of one account at a time.
 
-    Every method except `by_calendar` takes the account ID from a checked login and
-    reaches that account's row only. The file holds the `Snapshot` document and the
+    Every method except `by_calendar` and `accounts` takes the account ID from a checked
+    login and reaches that account's row only. The file holds the `Snapshot` document and the
     calendar token encrypted, a hash of the token, and the version and time of the
     accepted storage terms. A workspace ends with its account, on `delete`, or 180 days
     after the last login. Damaged data and a lost key raise DecryptionError.
@@ -120,6 +120,11 @@ class AccountWorkspaces:
             )
             row = db.execute(query, (_hash(token),)).fetchone()
         return self.vault.open(row[1], _state(row[0])) if row else None
+
+    def accounts(self) -> list[str]:
+        """Return the IDs of all accounts with a workspace."""
+        with self._db() as db:
+            return [account for (account,) in db.execute("SELECT account_id FROM workspaces")]
 
     def delete(self, account: str) -> None:
         """Remove the account's workspace and calendar token; the account remains."""

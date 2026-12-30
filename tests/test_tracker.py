@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app import spaces
 from smartnotice.app.api import create_app
@@ -28,8 +29,7 @@ def client():
 
 def _post(client, text=TEXT, stream="course"):
     response = client.post("/v1/notices", json={"stream": stream, "kind": "web", "text": text})
-    assert response.status_code == 200, response.text
-    return response.json()
+    return expand(client, response)
 
 
 def test_web_revision_history_and_idempotency(client):
@@ -61,9 +61,9 @@ def test_only_changed_actions_get_new_versions(client):
     source = TEXT + "\nNộp bài | K24 | Hạn 29/12/2026"
     first = _post(client, source)
     other = first["events"][1]
-    edited = client.patch(
-        "/v1/events/" + other["id"], json={"version": 1, "due": "2026-12-30"}
-    ).json()["events"][1]
+    edited = expand(
+        client, client.patch("/v1/events/" + other["id"], json={"version": 1, "due": "2026-12-30"})
+    )["events"][1]
     latest = _post(client, source.replace("18/", "22/"))
     assert latest["events"][1] == edited
     assert len(latest["changes"]) == 4
@@ -78,7 +78,7 @@ def test_bad_inputs_do_not_mutate_the_timeline_or_echo_text(client):
         )
         assert response.status_code == code
         assert text not in response.text
-    assert client.get("/v1/timeline").json() == before
+    assert expand(client, client.get("/v1/timeline")) == before
 
 
 def test_expired_session_cannot_be_revived(client, monkeypatch):
@@ -91,10 +91,13 @@ def test_lightgbm_abstention_can_survive_an_answer():
     with TestClient(create_app(predict=LightGBMAdapter(lambda row: [0.2, 0.2, 0.6]))) as api:
         api.headers.update(_session(api))
         event = _post(api)["events"][0]
-        after = api.post(
-            f"/v1/events/{event['id']}/answer",
-            json={"version": 1, "field": "cohort", "value": 2024},
-        ).json()["events"][0]
+        after = expand(
+            api,
+            api.post(
+                f"/v1/events/{event['id']}/answer",
+                json={"version": 1, "field": "cohort", "value": 2024},
+            ),
+        )["events"][0]
         assert after["decision"]["label"] == "UNCLEAR"
         assert after["question"]["field"] == "applies"
     with pytest.raises(ValueError):
@@ -110,7 +113,7 @@ def test_follow_up_rescores_session_and_preserves_uncertainty(client):
     url = f"/v1/events/{event['id']}/answer"
     assert client.post(url, json={"version": 1, "field": "cohort", "value": 24}).status_code == 422
     answer = {"version": 1, "field": "cohort", "value": 2024}
-    result = client.post(url, json=answer).json()
+    result = expand(client, client.post(url, json=answer))
     assert [e["decision"]["label"] for e in result["events"]] == [
         "NOT_APPLIES",
         "APPLIES",
@@ -122,7 +125,7 @@ def test_follow_up_rescores_session_and_preserves_uncertainty(client):
         "applies",
     ]
     assert client.post(url, json=answer).status_code == 409
-    assert client.put("/v1/profile", json={}).json()["events"][1]["question"]
+    assert expand(client, client.put("/v1/profile", json={}))["events"][1]["question"]
 
 
 def test_injected_lightgbm_is_called_again_without_silver_features():
@@ -136,10 +139,13 @@ def test_injected_lightgbm_is_called_again_without_silver_features():
         api.headers.update(_session(api))
         event = _post(api)["events"][0]
         assert event["decision"]["confidence"] == 0.98
-        after = api.post(
-            f"/v1/events/{event['id']}/answer",
-            json={"version": 1, "field": "cohort", "value": 2024},
-        ).json()["events"][0]
+        after = expand(
+            api,
+            api.post(
+                f"/v1/events/{event['id']}/answer",
+                json={"version": 1, "field": "cohort", "value": 2024},
+            ),
+        )["events"][0]
         assert after["decision"]["label"] == "APPLIES"
         assert [row["cohort"] for row in calls] == [None, 2024]
         assert calls[1]["audience_texts"] == ["K24"]
@@ -150,7 +156,7 @@ def test_manual_edits_and_cancellation_are_auditable(client):
     event = _post(client)["events"][0]
     url = "/v1/events/" + event["id"]
     edit = {"version": 1, "due": "2026-12-20", "status": "done"}
-    updated = client.patch(url, json=edit).json()
+    updated = expand(client, client.patch(url, json=edit))
     assert updated["events"][0]["status"] == "done"
     assert updated["changes"][-1]["kind"] == "edited"
     assert client.patch(url, json=edit).status_code == 409
@@ -168,8 +174,9 @@ def test_email_requires_consent_and_uses_header_year(client):
     payload = {"kind": "email", "stream": "mail", "eml": base64.b64encode(raw.encode()).decode()}
     assert client.post("/v1/notices", json=payload).status_code == 422
     response = client.post("/v1/notices", json=payload | {"consent_ref": "synthetic"})
-    assert "example.invalid" not in response.text
-    (event,) = response.json()["events"]
+    board = expand(client, response)
+    assert "example.invalid" not in json.dumps(board)
+    (event,) = board["events"]
     assert event["due"] == "2026-12-18" and event["inferred"]
     for span in event["spans"]:
         assert event["text"][span["start"] : span["end"]] == span["text"]
@@ -178,7 +185,7 @@ def test_email_requires_consent_and_uses_header_year(client):
 def test_sessions_are_private_and_deletable(client):
     _post(client)
     other = _session(client)
-    assert not client.get("/v1/timeline", headers=other).json()["events"]
+    assert not expand(client, client.get("/v1/timeline", headers=other), headers=other)["events"]
     assert client.delete("/v1/demo").status_code == 204
     assert client.get("/v1/timeline").status_code == 401
     assert client.get("/v1/timeline", headers=other).status_code == 200
@@ -186,15 +193,15 @@ def test_sessions_are_private_and_deletable(client):
 
 def test_demo_web_and_mail_feeds_finish_without_duplicates(client):
     client.headers.update(_session(client, True))
-    initial = client.get("/v1/timeline").json()
+    initial = expand(client, client.get("/v1/timeline"))
     assert {e["source"] for e in initial["events"]} == {"web", "email"}
     for source in ("web", "email"):
         url = f"/v1/watchers/{source}/poll"
-        result = client.post(url).json()
+        result = expand(client, client.post(url))
         assert result["changes"][-1]["kind"] == "revised"
         while source in result["pending_feeds"]:
-            result = client.post(url).json()
-        assert client.post(url).json() == result
+            result = expand(client, client.post(url))
+        assert expand(client, client.post(url)) == result
     # The last mail arrives in a new thread and waits as a suggested merge.
     assert len(result["events"]) == len(initial["events"]) + 1
 

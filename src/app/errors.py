@@ -74,9 +74,21 @@ class WorkspaceRequired(Conflict):
 
 
 class SessionFull(Conflict):
-    """Reject an update that would exceed a workspace limit."""
+    """Reject a notice that would exceed a workspace limit."""
 
     code = "session_full"
+
+    def __init__(self) -> None:
+        super().__init__("This timeline is full. Remove tasks you no longer need.")
+
+
+class HistoryRemoved(TrackerError):
+    """Tell a client that changes after its last sequence are missing."""
+
+    status, code = 410, "history_removed"
+
+    def __init__(self) -> None:
+        super().__init__("Earlier changes were removed. Load the timeline again.")
 
 
 class InvalidInput(TrackerError):

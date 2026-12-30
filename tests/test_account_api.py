@@ -2,14 +2,18 @@
 
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Event
 
 import pytest
+from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app import account_routes, spaces
 from smartnotice.app import accounts as module
 from smartnotice.app.accounts import LOGIN_SECONDS, Accounts
 from smartnotice.app.api import create_app
+from smartnotice.app.clients import ClientLimit
+from smartnotice.app.decisions import demo_decision
 from smartnotice.app.extraction import extract_demo
 from smartnotice.app.store import SCHEMA, Store
 from smartnotice.app.vault import Vault
@@ -90,8 +94,7 @@ def post(client, headers, text=TEXT):
 
 def board(client, headers):
     response = client.get("/v1/timeline", headers=headers)
-    assert response.status_code == 200, response.text
-    return response.json()
+    return expand(client, response, headers)
 
 
 def refused(response, status, code):
@@ -197,7 +200,8 @@ def test_a_timeline_survives_a_restart_and_opens_on_a_second_device(build):
     with TestClient(build()) as api:
         headers = join(api)
         api.put("/v1/profile", json={"cohort": 2024}, headers=headers).raise_for_status()
-        before = post(api, headers).json()
+        post(api, headers).raise_for_status()
+        before = board(api, headers)
     with TestClient(build()) as api:
         assert board(api, headers) == before
         second = bearer(login(api))
@@ -215,6 +219,8 @@ def test_accounts_cannot_reach_each_other(client):
         client.patch(path, json={"version": 1, "status": "done"}, headers=binh),
         client.post(path + "/seen", json={"version": 1}, headers=binh),
         client.get(path + "/calendar", headers=binh),
+        client.get(path, headers=binh),
+        client.delete(path + "?version=1", headers=binh),
     ):
         refused(response, 404, "not_found")
     client.delete("/v1/workspace", headers=binh)
@@ -254,7 +260,8 @@ def test_a_login_expires(client):
 
 def test_idle_timelines_leave_memory_but_not_storage(client, monkeypatch):
     headers = join(client)
-    before = post(client, headers).json()
+    post(client, headers).raise_for_status()
+    before = board(client, headers)
     now = spaces.monotonic()
     monkeypatch.setattr(spaces, "monotonic", lambda: now + spaces.CACHE_SECONDS + 1)
     loaded = []
@@ -269,7 +276,8 @@ def test_idle_timelines_leave_memory_but_not_storage(client, monkeypatch):
 
 def test_a_failed_save_changes_nothing_and_can_be_repeated(client, monkeypatch, caplog):
     headers = join(client)
-    before = post(client, headers).json()
+    post(client, headers).raise_for_status()
+    before = board(client, headers)
 
     def locked(*args):
         raise sqlite3.OperationalError("private-detail")
@@ -407,8 +415,8 @@ def test_an_old_workspace_moves_to_an_account_once(client):
     old_feed = client.get(path)
     assert "20261218" in old_feed.text  # Subscriptions keep working before the move.
     ann, binh = join(client), join(client, BINH)
-    moved = move(client, ann).json()
-    assert moved == before | {"calendar": path}
+    move(client, ann).raise_for_status()
+    assert board(client, ann) == before | {"calendar": path}
     assert client.get(path).text == old_feed.text
     refused(move(client, binh), 404, "not_found")
     post(client, ann, LATER).raise_for_status()
@@ -419,7 +427,8 @@ def test_an_old_workspace_never_replaces_tasks(client):
     state, _ = old_state(client)
     save_old(client.app, state)
     headers = join(client)
-    before = post(client, headers, LATER).json()
+    post(client, headers, LATER).raise_for_status()
+    before = board(client, headers)
     refused(move(client, headers), 409, "conflict")
     assert board(client, headers) == before
     assert client.get(f"/calendar/{FEED}.ics").status_code == 200
@@ -435,3 +444,33 @@ def test_guessing_old_workspace_keys_is_paused(client):
 def test_the_session_routes_are_gone(client):
     assert client.post("/v1/sessions", json={}).status_code in (404, 405)
     assert client.delete("/v1/session").status_code in (404, 405)
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_ended_tasks_leave_the_stored_timeline(client, monkeypatch, cached):
+    ann, binh = join(client), join(client, BINH)
+    post(client, ann).raise_for_status()
+    post(client, binh, "Nộp đơn | K24 | Hạn 18/12/2090").raise_for_status()
+    files = client.app.state.files["workspaces"]
+    held = spaces.Spaces(demo_decision, ClientLimit(), files)
+    if cached:
+        for account in files.accounts():
+            held.owned(account)
+    held.prune(datetime.now(UTC).date() + timedelta(days=365))
+    monkeypatch.setattr(spaces, "CACHE_SECONDS", 0)
+    client.post("/v1/demo", json={})  # Drops the cached timelines of the service.
+    assert board(client, ann)["events"] == []
+    assert len(board(client, binh)["events"]) == 1
+
+
+def test_an_unreadable_timeline_does_not_stop_the_cleanup(client, caplog):
+    for username in (ANN, BINH):
+        post(client, join(client, username)).raise_for_status()
+    files = client.app.state.files["workspaces"]
+    first, second = files.accounts()
+    with sqlite3.connect(files.path) as db:
+        db.execute("UPDATE workspaces SET state = x'00' WHERE account_id = ?", (first,))
+    late = datetime.now(UTC).date() + timedelta(days=3650)
+    spaces.Spaces(demo_decision, ClientLimit(), files).prune(late)
+    assert '"events":[]' in files.load(second)
+    assert "storage_unavailable" in caplog.text and first not in caplog.text

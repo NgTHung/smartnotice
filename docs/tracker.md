@@ -52,10 +52,12 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `DELETE /v1/workspace` | Delete the stored timeline, profile and calendar link. The account stays. |
 | `POST /v1/workspace/import` | Move a timeline that an earlier version [saved under a key](#move-a-timeline-saved-under-a-key). |
 | `POST /v1/demo`, `DELETE /v1/demo` | Open or discard a demo. `{"empty":true}` starts without the synthetic notices. |
-| `GET /v1/timeline` | Return the profile, current events, ordered changes, remaining demo snapshots and the calendar path. Undated events sort last. |
+| `GET /v1/timeline` | Return the profile, the list of events, the sequence of the last change, remaining demo snapshots and the calendar path. Undated events sort last. |
+| `GET /v1/events/{event_id}` | Return one event with its evidence, question and history. The list omits them, because notices can be long. |
+| `DELETE /v1/events/{event_id}?version=1` | Delete the displayed version of an event with its evidence and history. |
 | `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each of these needs a non-identifying stream ID. Send `{"kind":"url","url":"<address>"}` for a [page of a followed school](#add-a-school-page). |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
-| `GET /v1/changes?after=2` | Return transitions with a sequence above 2. Use the last received sequence as the next cursor. |
+| `GET /v1/changes?after=2` | Return transitions with a sequence above 2. Start from `last_change` of the timeline and use the last received sequence as the next cursor. If a later transition was [removed](#keep-the-timeline-bounded), the answer is 410 `history_removed`. |
 | `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
 | `POST /v1/events/{event_id}/seen` | Send the displayed version to clear its change alerts. The version stays the same. |
 | `POST /v1/events/{event_id}/merge` | Send `{"version":1,"into":"<event_id>"}` to apply a suggested follow-up to the event it updates. |
@@ -192,7 +194,22 @@ The history holds summaries, evidence sentences and source IDs. Only the current
 
 A timeline imports one notice at a time and rejects others with `busy`, including those from another login of the account. Submit revisions in order and wait for each response before sending the next. The service applies revisions in the order it accepts them. An older mail or dated web notice retried after a newer one is recorded as `ignored`; web text without a publication date replaces the newer revision.
 
-Each timeline holds at most 60 tasks, 300 distinct snapshots and 300 transitions. An account that reaches a limit must delete its stored data to continue, because old tasks are not removed. A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
+A submitted body must fit in 750,000 bytes and prepared text in 16,000 code points.
+
+### Keep the timeline bounded
+
+| Content of one timeline | Limit | At the limit |
+|---|---|---|
+| Tasks | 500 | A notice with a new task returns `session_full`. |
+| Notice text kept as evidence | 4,000,000 code points in all tasks | A notice that adds text returns `session_full`. |
+| History entries | 1,500 | The oldest entries go, reassessments first. Each task keeps its newest entry. |
+| Known notices | 2,000 | The oldest is forgotten, so submitting it again counts as new. |
+
+A full timeline still accepts edits, answers, merges and profile changes. `Remove task` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task, so a watcher cannot add it again. A changed notice in the same stream adds the task as a new one.
+
+For an account, the service also removes a task 90 days after its last date or its last history entry, whichever is later. It checks once a day and shortly after a start. Database backups keep removed tasks until the operator deletes the backups.
+
+Sequences come from a counter and are never reused. A client that asks for changes after a sequence that precedes a removed entry gets `history_removed` and must load the timeline again.
 
 ## Show school notices
 
@@ -269,7 +286,8 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
 | 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Choose another username if it is taken. Split notices with ambiguous actions or deadlines. |
 | 409 | `workspace_required` | Show the storage notice and send `PUT /v1/workspace` after the user accepts it. |
-| 409 | `session_full` | Tell the user that the timeline is full. Open a new demo or delete the stored data. |
+| 409 | `session_full` | Tell the user that the timeline is full. Remove tasks before adding the notice. |
+| 410 | `history_removed` | Load the timeline again and continue from its `last_change`. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |

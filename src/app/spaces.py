@@ -3,9 +3,10 @@
 import logging
 import secrets
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
+from datetime import date
 from threading import Lock
 from time import monotonic
 
@@ -68,10 +69,13 @@ class Workspace:
                 raise WorkspaceRequired() if self.account else SessionRequired("Open a new demo")
             yield self.tracker
 
-    def view(self) -> Board:
-        """Return the board with the calendar path. Callers hold the lock."""
+    def view(self, changed: Sequence[str] = ()) -> Board:
+        """Return the board with the calendar path and the IDs of tasks just changed.
+
+        Callers hold the lock.
+        """
         path = calendar_path(self.calendar) if self.calendar else None
-        return self.tracker.board().model_copy(update={"calendar": path})
+        return self.tracker.board().model_copy(update={"calendar": path, "changed": list(changed)})
 
     def idle(self, seconds: float) -> bool:
         """Report idleness. A workspace that imports or reads a page is in use."""
@@ -212,11 +216,12 @@ class Spaces:
             with space.lock:
                 space.closed = True
 
-    def publish(self, space: Workspace) -> Board:
+    def publish(self, space: Workspace, changed: Sequence[str] = ()) -> Board:
         """Save a changed account workspace and return its board. Callers hold its lock.
 
-        A failed save raises and restores the stored version, so memory never shows a
-        change that a restart would lose.
+        `changed` names the tasks that a submitted notice changed. A failed save raises
+        and restores the stored version, so memory never shows a change that a restart
+        would lose.
         """
         if space.account:
             state = space.tracker.snapshot().model_dump_json()
@@ -229,7 +234,31 @@ class Spaces:
                 if not saved:
                     self._lost(space)
                 space.state = state
-        return space.view()
+        return space.view(changed)
+
+    def prune(self, today: date) -> None:
+        """Delete the ended tasks of every account. An unreadable workspace is skipped.
+
+        Read one workspace at a time and do not cache it, because the others are idle.
+        """
+        for account in self.storage.accounts() if self.storage else ():
+            try:
+                self._prune(account, today)
+            except (sqlite3.Error, OSError, ValueError, WorkspaceRequired) as exc:
+                log_storage_failure(exc)
+
+    def _prune(self, account: str, today: date) -> None:
+        with self._loading:  # No request can load the workspace meanwhile.
+            space = self._cached(account)  # It then stays cached until it is saved.
+            if space is None:
+                state = self.storage.load(account)
+                tracker = self._restore(state) if state else None
+                if tracker and tracker.prune(today):
+                    self.storage.save(account, tracker.snapshot().model_dump_json())
+                return
+        with space.lock:
+            if not space.closed and space.tracker.prune(today):
+                self.publish(space)
 
     def _lost(self, space: Workspace) -> None:
         """Close a workspace whose row another process deleted, and raise."""
@@ -325,6 +354,6 @@ class Spaces:
             self._owned.clear()
 
 
-def log_storage_failure(exc: sqlite3.Error | OSError | ValueError) -> None:
+def log_storage_failure(exc: Exception) -> None:
     """Record a storage failure without its message."""
     logger.warning("storage_unavailable: %s", origin(exc))

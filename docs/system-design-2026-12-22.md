@@ -144,7 +144,7 @@ This protects a stolen database or backup. It does not protect against the opera
 | School notice text | 90 days after it leaves the listing |
 | Workspace | The user deletes it, or 180 days pass without a login |
 
-A task keeps the full prepared text of its current notice as evidence, so that text lives as long as the task. An agent upload does not count as a login, because an abandoned computer could otherwise extend storage forever. Users can delete their workspace or account at any time.
+A task keeps the full prepared text of its current notice as evidence, so that text lives as long as the task. An agent upload does not count as a login, because an abandoned computer could otherwise extend storage forever. Users can delete their workspace or account at any time. The implementation of 2026-12-30 counts the 90 days of a dated task from its last date or its last change, whichever is later. Otherwise a notice that states an old date would disappear on the day it is added.
 
 In the 30 days before workspace deletion, the agent's regular connection check and `status` show the deletion date and ask the student to log in. The subscribed calendar shows a single reminder with the same date, even when there are no tasks. Logging in moves the deadline and clears the warning. Calendar refreshes and agent checks never extend retention. Deleting the workspace also revokes the calendar link and agent tokens.
 

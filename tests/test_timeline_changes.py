@@ -6,12 +6,9 @@ Every notice here is invented and uses the pipe-delimited demo format.
 import base64
 
 import pytest
+from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app.api import create_app
-from smartnotice.app.contracts import Merge, WebInput
-from smartnotice.app.decisions import demo_decision
-from smartnotice.app.errors import SessionFull
-from smartnotice.app.timeline import Timeline
 from smartnotice.schemas import Annotation, Argument, Event, Span
 
 SEMINAR = "Hội thảo AI | K24 | Diễn ra 20/12/2026 | Hội trường A"
@@ -33,8 +30,7 @@ def client():
 
 def _post(client, text, stream="faculty"):
     response = client.post("/v1/notices", json={"stream": stream, "kind": "web", "text": text})
-    assert response.status_code == 200, response.text
-    return response.json()
+    return expand(client, response)
 
 
 def _mail(client, text, day, stream="thread"):
@@ -46,8 +42,7 @@ def _mail(client, text, day, stream="thread"):
         "eml": base64.b64encode(raw.encode()).decode(),
     }
     response = client.post("/v1/notices", json=payload)
-    assert response.status_code == 200, response.text
-    return response.json()
+    return expand(client, response)
 
 
 def test_start_and_event_dates_order_the_timeline(client):
@@ -76,7 +71,7 @@ def test_reschedules_raise_alerts_until_the_user_acknowledges_them(client):
     assert earlier["attention"] == ["earlier", "later"]
     url = f"/v1/events/{event['id']}/seen"
     assert client.post(url, json={"version": 1}).status_code == 409
-    seen = client.post(url, json={"version": earlier["version"]}).json()["events"][0]
+    seen = expand(client, client.post(url, json={"version": earlier["version"]}))["events"][0]
     assert seen["attention"] == [] and seen["version"] == earlier["version"]
 
 
@@ -153,7 +148,9 @@ def test_older_mail_arriving_late_is_recorded_but_not_applied(client):
 def test_school_reschedule_overrides_a_manual_date_and_says_so(client):
     (event,) = _post(client, "Nộp báo cáo | K24 | Hạn 20/12/2026 | Moodle")["events"]
     url = "/v1/events/" + event["id"]
-    edited = client.patch(url, json={"version": 1, "due": "2026-12-19"}).json()["events"][0]
+    edited = expand(client, client.patch(url, json={"version": 1, "due": "2026-12-19"}))["events"][
+        0
+    ]
     assert edited["edited"] == ["due"]
     kept = _post(client, "Nộp báo cáo | K24 | Hạn 20/12/2026 | Email")["events"][0]
     assert kept["due"] == "2026-12-19" and kept["edited"] == ["due"]
@@ -171,7 +168,7 @@ def test_follow_up_in_another_stream_is_suggested_then_merged(client):
     assert follow["suggestion"] == {"event_id": target["id"], "action": "Đăng ký học phần"}
     url = f"/v1/events/{follow['id']}/merge"
     assert client.post(url, json={"version": 1, "into": follow["id"]}).status_code == 409
-    merged = client.post(url, json={"version": 1, "into": target["id"]}).json()
+    merged = expand(client, client.post(url, json={"version": 1, "into": target["id"]}))
     (event,) = merged["events"]
     assert event["id"] == target["id"] and event["version"] == 2
     assert event["action"] == "Đăng ký học phần"
@@ -188,7 +185,7 @@ def test_user_can_keep_a_suggested_event_separate(client):
     board = _post(client, "Nộp hồ sơ học bổng đợt 2 | K24 | Hạn 05/01/2027", stream="other")
     follow = next(e for e in board["events"] if e["suggestion"])
     url = f"/v1/events/{follow['id']}/separate"
-    result = client.post(url, json={"version": 1}).json()
+    result = expand(client, client.post(url, json={"version": 1}))
     assert all(e["suggestion"] is None for e in result["events"])
     assert client.post(url, json={"version": 1}).status_code == 409
 
@@ -196,7 +193,7 @@ def test_user_can_keep_a_suggested_event_separate(client):
 def test_edits_cover_every_date_field(client):
     (event,) = _post(client, SEMINAR)["events"]
     patch = {"version": 1, "event_date": "2026-12-21", "start": "2026-12-01"}
-    task = client.patch("/v1/events/" + event["id"], json=patch).json()["events"][0]
+    task = expand(client, client.patch("/v1/events/" + event["id"], json=patch))["events"][0]
     assert task["edited"] == ["start", "event_date"]
     assert (task["start"], task["event_date"]) == ("2026-12-01", "2026-12-21")
 
@@ -221,22 +218,25 @@ def test_one_event_calendar_export_lists_each_date(client):
 
 def test_demo_feeds_show_postponement_and_a_merge_suggestion(client):
     client.headers.update(_session(client, empty=False))
-    board = client.get("/v1/timeline").json()
+    board = expand(client, client.get("/v1/timeline"))
     assert sorted(board["pending_feeds"]) == ["email", "email", "web", "web"]
     for source in ("web", "web", "email", "email"):
-        board = client.post(f"/v1/watchers/{source}/poll").json()
+        board = expand(client, client.post(f"/v1/watchers/{source}/poll"))
     assert board["pending_feeds"] == []
     by_action = {e["action"]: e for e in board["events"]}
     assert by_action["Nộp hồ sơ học bổng"]["source_status"] == "postponed"
     follow = by_action["Đánh giá môn học kỳ 1"]
     assert follow["suggestion"]["event_id"] == by_action["Đánh giá môn học"]["id"]
-    merged = client.post(
-        f"/v1/events/{follow['id']}/merge",
-        json={"version": follow["version"], "into": follow["suggestion"]["event_id"]},
-    ).json()
+    merged = expand(
+        client,
+        client.post(
+            f"/v1/events/{follow['id']}/merge",
+            json={"version": follow["version"], "into": follow["suggestion"]["event_id"]},
+        ),
+    )
     event = next(e for e in merged["events"] if e["action"] == "Đánh giá môn học")
     assert event["due"] == "2026-12-24" and event["attention"] == ["earlier"]
-    assert client.post("/v1/watchers/web/poll").json() == merged
+    assert expand(client, client.post("/v1/watchers/web/poll")) == merged
 
 
 def _event(board, action):
@@ -266,21 +266,6 @@ def test_one_stream_cannot_merge_two_actions_into_the_same_event(client):
     assert client.post(f"/v1/events/{second['id']}/merge", json=body).status_code == 409
     board = _post(client, page.replace("25/", "28/"), stream="mail")
     assert _event(board, "Đăng ký học phần đợt 2")["due"] == "2026-12-28"
-
-
-def test_failed_merge_leaves_the_workspace_unchanged():
-    tracker = Timeline(demo_decision)
-    for stream, text in (
-        ("course", "Đăng ký học phần | K24 | Hạn 18/12/2026"),
-        ("mail", "Đăng ký học phần học kỳ 2 | Hạn 20/12/2026"),
-    ):
-        tracker.replay(WebInput(kind="web", stream=stream, text=text))
-    target, follow = tracker.board().events
-    tracker.changes += [tracker.changes[-1]] * 298
-    before = tracker.snapshot()
-    with pytest.raises(SessionFull):
-        tracker.merge(follow.id, Merge(version=1, into=target.id))
-    assert tracker.snapshot() == before
 
 
 @pytest.mark.parametrize(
@@ -388,7 +373,7 @@ def test_merge_keeps_a_date_the_user_corrected_first(client):
     url = "/v1/events/" + follow["id"]
     client.patch(url, json={"version": 1, "due": "2026-12-24"}).raise_for_status()
     body = {"version": 2, "into": target["id"]}
-    (event,) = client.post(url + "/merge", json=body).json()["events"]
+    (event,) = expand(client, client.post(url + "/merge", json=body))["events"]
     assert event["due"] == "2026-12-24" and event["edited"] == ["due"]
     (event,) = _post(client, text.format("K24, K25"), "mail")["events"]
     assert event["due"] == "2026-12-24" and event["edited"] == ["due"]
