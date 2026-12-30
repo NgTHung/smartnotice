@@ -64,7 +64,7 @@ Comparison uses the redacted title and the prepared text. `revision` rises when 
 | `error` | The last cycle failed and no notice is available. |
 | `blocked` | Robots rules exclude the listing or every article. The next check follows a day later. |
 
-While no request may be sent to the site, `paused_until` holds the end of the pause, and the state keeps describing the last cycle. The site can ask for a pause with a 429, `Retry-After` or a failing robots.txt. An unreachable robots.txt pauses requests for one minute. A [submitted page](tracker.md#add-a-school-page) can cause a pause too.
+While no request may be sent to the site, `paused_until` holds the end of the pause, and the state keeps describing the last cycle. The site can ask for a pause with a 429, `Retry-After` or a failing robots.txt. A robots.txt that is unreachable, damaged or too large pauses requests for one minute. A [submitted page](tracker.md#add-a-school-page) can cause a pause too.
 
 One unusable article keeps its last accepted text and does not affect other articles. The cycle fails in these cases:
 
