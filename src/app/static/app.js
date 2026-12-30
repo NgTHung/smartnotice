@@ -95,6 +95,7 @@ async function importNotice(submit, action) {
     $('.error').textContent = 'Wait for the current request before importing another notice.';
     return;
   }
+  $('.error').textContent = '';
   importing = true;
   try {
     const next = await action();

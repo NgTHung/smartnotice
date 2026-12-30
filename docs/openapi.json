@@ -1219,6 +1219,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_review": {
+            "default": false,
+            "title": "Status Review",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1282,6 +1287,11 @@
             },
             "title": "Basis",
             "type": "array"
+          },
+          "cancellation_cue": {
+            "default": false,
+            "title": "Cancellation Cue",
+            "type": "boolean"
           },
           "channel": {
             "items": {

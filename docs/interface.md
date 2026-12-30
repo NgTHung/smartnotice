@@ -135,7 +135,11 @@ for matched tasks and keeps user corrections and context from prior notices. A d
 replace its newer revision by changing extractors. Newly detected actions create tasks.
 When switching on the same document, one unambiguous nested action span can match
 an existing task in either direction. Exact matches take precedence. Later notices
-in the same stream can use either matched wording to revise that task.
+in the same stream can use either matched wording to revise that task. If a later
+notice lists both actions separately, the tracker drops the inferred match.
+Saved workspaces keep these matches in `wording_aliases` and explicit merges in
+`aliases`. An unrelated notice or an ignored older notice in the same stream
+does not prevent switching extractors on a task's current page.
 A page that repeats a task unchanged updates the action offsets used for matching
 without adding a task version. Saved workspaces keep these offsets in
 `confirmed_actions`, keyed by task ID with the stream, document ID and action spans.
@@ -153,9 +157,15 @@ BamiBERT does not determine school status. The tracker keeps the last known stat
 or uses `unknown` for new tasks. Calendar exports mark unknown or postponed tasks
 and tasks awaiting status or date review as `TENTATIVE`. Cancelled tasks remain
 `CANCELLED`. Cancellation and postponement cues outside annotated spans set `status_review` without changing status or reassigning time roles.
-A cancellation cue without a date keeps prior dates. A new date after postponement
+The `cancellation_cue` field records a cancellation cue outside annotated spans.
+A cancellation cue without a date keeps prior dates, including during a merge.
+When switching extractors, a missing date for a corrected field preserves the
+school's earlier date for comparison with later notices. A new date after postponement
 or cancellation also needs a status check, even when the dates conflict. To dismiss that warning, POST the current
 `version` and `confirm_status_review: true` to `/v1/events/{event_id}/seen`.
-Opening the task alone only clears ordinary alerts. Invalid evidence returns 502. Missing credentials or an
+Clearing an active status warning adds an `edited` change and increments the task
+version used as the calendar sequence. Change summaries include `status_review`.
+Repeating the same evidence after a change elsewhere on the page keeps the
+confirmed status and dates. Opening the task alone only clears ordinary alerts. Invalid evidence returns 502. Missing credentials or an
 unavailable Space return 503. The tracker identifies predictions with
 `extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.

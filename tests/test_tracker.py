@@ -311,7 +311,7 @@ def remote_import(client, monkeypatch):
 
     monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
 
-    def submit(text, rows, role="DEADLINE", stream="course"):
+    def submit(text, rows, role="DEADLINE", stream="course", reference_date=None):
         def span(value, label, offset=0):
             i = text.index(value, offset)
             return dict(start=i, end=i + len(value), label=label, text=value)
@@ -329,7 +329,14 @@ def remote_import(client, monkeypatch):
             events.append(dict(action=anchor, arguments=args))
         monkeypatch.setattr(bamibert, "_request", lambda *_: {"events": events})
         result = client.post(
-            "/v1/notices", json=dict(kind="web", stream=stream, text=text, use_bamibert=True)
+            "/v1/notices",
+            json=dict(
+                kind="web",
+                stream=stream,
+                text=text,
+                use_bamibert=True,
+                reference_date=reference_date,
+            ),
         )
         assert result.status_code == 200, result.text
         return result.json()
@@ -725,3 +732,100 @@ def test_notice_agrees_with_confirmation(client, remote_import):
         "Nộp hồ sơ trước 25/12/2026.", [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])]
     )
     assert "edit_overridden" not in board["changes"][-1]["alerts"]
+
+
+def test_switch_retains_corrected_baseline(client, remote_import):
+    text = "Nộp hồ sơ | Hạn 20/12/2026"
+    task = _post(client, text)["events"][0]
+    assert (
+        client.patch("/v1/events/" + task["id"], json=dict(version=1, due="2026-12-24")).status_code
+        == 200
+    )
+    remote_import(text, [("Nộp hồ sơ", [])])
+    task = _post(client, text + " | Moodle")["events"][0]
+    assert task["due"] == "2026-12-24" and "edit_overridden" not in task["attention"]
+
+
+def test_merge_cancellation_cue(client, remote_import):
+    target = _post(client, "Nộp hồ sơ | Hạn 25/12/2026", "other")["events"][0]
+    board = remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])
+    source = next(t for t in board["events"] if t["stream"] == "course")
+    board = client.post(
+        "/v1/events/" + source["id"] + "/merge", json=dict(version=1, into=target["id"])
+    ).json()
+    assert board["events"][0]["due"] == "2026-12-25"
+    assert "removed" not in board["changes"][-1]["alerts"]
+
+
+@pytest.mark.parametrize("older", [True, False])
+def test_switch_after_independent_import(client, remote_import, older):
+    text = "Nộp hồ sơ | Hạn 20/12/2026"
+    if older:
+        for day in (10, 9):
+            result = client.post(
+                "/v1/notices",
+                json=dict(
+                    kind="web",
+                    stream="course",
+                    text=text if day == 10 else text.replace("20/", "19/"),
+                    reference_date=f"2026-12-{day:02}",
+                ),
+            )
+            assert result.status_code == 200
+        assert result.json()["changes"][-1]["kind"] == "ignored"
+    else:
+        _post(client, text)
+        _post(client, "Đăng ký hội thảo | Hạn 25/12/2026")
+    board = remote_import(text, [("Nộp hồ sơ", [])], reference_date="2026-12-10" if older else None)
+    assert board["changes"][-1]["kind"] == "reextracted"
+
+
+@pytest.mark.parametrize("remote", [True, False])
+def test_switch_wordings_become_distinct(client, remote_import, remote):
+    text = "Đăng ký hội thảo | Hạn 20/12/2026"
+    remote_import(text, [("Đăng ký", [])])
+    _post(client, text)
+    page = "Đăng ký | Hạn 22/12/2026\n" + text
+    board = (
+        remote_import(page, [("Đăng ký", []), ("Đăng ký hội thảo", [])])
+        if remote
+        else _post(client, page)
+    )
+    assert {t["action"] for t in board["events"]} == {"Đăng ký", "Đăng ký hội thảo"}
+    assert len(_post(client, text.replace("20/", "27/"))["events"]) == 2
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_confirmed_review_unchanged_line(client, remote_import, conflict):
+    dates = [("25/12/2026", "2026-12-25")]
+    text = "Sinh viên nộp học phí trước ngày 25/12/2026"
+    if conflict:
+        dates.append(("27/12/2026", "2026-12-27"))
+        text += " hoặc 27/12/2026."
+    else:
+        text += ", quá hạn sẽ bị hủy."
+    rows = [("nộp học phí", dates)]
+    task = remote_import(text, rows)["events"][0]
+    url = "/v1/events/" + task["id"]
+    if conflict:
+        confirmed = client.patch(url, json=dict(version=1, due="2026-12-25")).json()
+    else:
+        confirmed = client.post(
+            url + "/seen", json=dict(version=1, confirm_status_review=True)
+        ).json()
+    assert remote_import(text + "\nLiên hệ phòng đào tạo.", rows) == confirmed
+
+
+def test_status_confirmation_calendar_sequence(client, remote_import):
+    _post(client, "Nộp hồ sơ | Hạn 25/12/2026")
+    task = remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])["events"][0]
+    url = "/v1/events/" + task["id"]
+    before = client.get(url + "/calendar").text
+    assert "SEQUENCE:2" in before and "STATUS:TENTATIVE" in before
+    board = client.post(url + "/seen", json=dict(version=2, confirm_status_review=True)).json()
+    after = client.get(url + "/calendar").text
+    assert "SEQUENCE:3" in after and "STATUS:CONFIRMED" in after
+    assert board["changes"][-1]["version"] == 3
+    assert (
+        client.post(url + "/seen", json=dict(version=3, confirm_status_review=True)).json() == board
+    )

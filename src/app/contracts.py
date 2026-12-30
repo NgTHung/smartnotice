@@ -270,6 +270,7 @@ class Summary(Fields):
     source: Source
     reference_date: date | None = None
     event_text: str = ""
+    status_review: bool = False
     edited: list[DateField] = []
     decision: Decision
 
@@ -303,6 +304,7 @@ class Evidence(Fields):
     extraction_review: bool = False
     review_dates: list[DateField] = []
     status_review: bool = False
+    cancellation_cue: bool = False
     edited: list[DateField] = []
     basis: list[Basis] = []
     status_text: str | None = None
@@ -384,6 +386,7 @@ class Snapshot(Record):
     changes: list[Change]
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
+    wording_aliases: dict[str, str] = {}
     latest: dict[str, str] = {}
     # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
