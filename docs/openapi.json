@@ -2045,7 +2045,7 @@
       },
       "TaskDetail": {
         "additionalProperties": false,
-        "description": "Return one task with its evidence and history, including those of merged tasks.",
+        "description": "Return one task with its evidence and history, including those of merged tasks.\n\n`checklist_available` tells whether the service can write a checklist for this\nversion of the task. `profile_answers` holds the answers that the profile gives to the\nitems of its checklist.",
         "properties": {
           "changes": {
             "items": {
@@ -2053,6 +2053,23 @@
             },
             "title": "Changes",
             "type": "array"
+          },
+          "checklist_available": {
+            "default": false,
+            "title": "Checklist Available",
+            "type": "boolean"
+          },
+          "profile_answers": {
+            "additionalProperties": {
+              "enum": [
+                "yes",
+                "no"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "title": "Profile Answers",
+            "type": "object"
           },
           "task": {
             "$ref": "#/components/schemas/Task"

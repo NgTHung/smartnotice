@@ -258,6 +258,18 @@ class Answer(Record):
         return self
 
 
+class ChecklistAnswers(Record):
+    """Submit the student's answers to the displayed checklist, replacing earlier ones.
+
+    `checklist` is the ID of that checklist. An item without an answer stays open,
+    unless its profile rule answers it.
+    """
+
+    version: int = Field(ge=1)
+    checklist: EventId
+    answers: dict[str, Confirmation] = Field(default={}, max_length=12)
+
+
 class Edit(Record):
     """Edit the current task status or override displayed dates.
 
@@ -459,10 +471,17 @@ class Board(Record):
 
 
 class TaskDetail(Record):
-    """Return one task with its evidence and history, including those of merged tasks."""
+    """Return one task with its evidence and history, including those of merged tasks.
+
+    `checklist_available` tells whether the service can write a checklist for this
+    version of the task. `profile_answers` holds the answers that the profile gives to the
+    items of its checklist.
+    """
 
     task: Task
     changes: list[Change]
+    checklist_available: bool = False
+    profile_answers: dict[str, Literal["yes", "no"]] = {}
 
 
 class CalendarLink(Record):

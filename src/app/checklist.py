@@ -267,6 +267,23 @@ def attach(task: Evidence, draft: ChecklistDraft, model: str) -> Checklist:
     )
 
 
+def carry_over(task: Evidence, checklist: Checklist | None, *, same: bool) -> Checklist | None:
+    """Return the checklist of an earlier version for the revised task.
+
+    With `same`, the audience and condition kept their meaning. The checklist is outdated
+    without that, or when the notices no longer contain one of its quotes.
+    """
+    if checklist is None or checklist.outdated:
+        return checklist
+    places = [_locate(item.quote, task) for item in checklist.items]
+    if not same or None in places:
+        return checklist.model_copy(update={"submitted": False, "outdated": True})
+    items = [
+        item.model_copy(update=place) for item, place in zip(checklist.items, places, strict=True)
+    ]
+    return checklist.model_copy(update={"items": items})
+
+
 def profile_answers(checklist: Checklist, profile: Student) -> dict[str, Literal["yes", "no"]]:
     """Return the answers that the profile gives, whatever the student answered."""
     known = Profile(profile_id="session", **profile.model_dump())
