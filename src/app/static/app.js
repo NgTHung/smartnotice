@@ -15,7 +15,7 @@ import {
 } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
-import { detail, reviewMail, removeEvent } from './details.js';
+import { detail, reviewMail, removeEvent, chooseMerge } from './details.js';
 import { inbox, feeds, importDialog, sourceEvents, schoolNotices } from './pages.js';
 import { createEvent } from './personal.js';
 import { mountAccounts, sampleAccounts } from './accounts.js';
@@ -151,7 +151,9 @@ function nav(mobile = false) {
 }
 function render() {
   if (!board) return;
-  events = board.events.map((task) => schoolEvent(task, overrides.get(task.id))).concat(personal);
+  events = board.events
+    .map((task) => schoolEvent(task, overrides.get(task.id), board.events))
+    .concat(personal);
   if (page === 1) seen = board.changes.at(-1)?.seq || 0;
   unread = board.changes.filter(
     (c) => c.seq > seen && ['created', 'revised', 'merged', 'ignored'].includes(c.kind)
@@ -271,10 +273,23 @@ async function run(action, success) {
       }[error.status] ||
       (error.name === 'NotReadableError' ? 'Không đọc được tệp.' : 'Chưa thể kết nối. Hãy thử lại.');
     if (!board) return clearSession(msg, !!el('#login') && !loggedIn());
-    if (error.status === 409 && error.code === 'conflict' && !el('#import') && !el('#reopen')) {
+    const conflict = error.status === 409 && error.code === 'conflict';
+    const staleMerge = el('#mergeForm') && (error.status === 404 || conflict);
+    if (staleMerge || (conflict && !el('#import') && !el('#reopen'))) {
       try {
         board = await request('timeline');
         render();
+        if (staleMerge) {
+          const source = find(dialog.dataset.event);
+          return show(
+            'Chưa thể gộp công việc',
+            '<p>Lịch đã thay đổi. Hãy kiểm tra lại hai công việc trước khi gộp.</p><div class="actions">' +
+              (source
+                ? btn('chooseMerge:' + source.id, 'Chọn lại', 'primary')
+                : btn('close', 'Đóng', 'box')) +
+              '</div>'
+          );
+        }
         msg = 'Thông báo đã thay đổi. Mở lại sự kiện để đối chiếu trước khi lưu.';
         if (dialog.open) {
           const updated = board.events.find((t) => t.id === dialog.dataset.event);
@@ -362,6 +377,17 @@ function saveEdit(e, fields) {
       throw Object.assign(new Error('changed'), { status: 409, code: 'conflict' });
     return latest;
   }, apply);
+}
+function resolveMerge(e, into) {
+  const cmd = into ? 'merge' : 'separate';
+  return run(
+    () => request('events/' + e.id + '/' + cmd, 'POST', { version: e.task.version, into }),
+    (next) => {
+      render();
+      const change = into && next.changes.at(-1);
+      openDetail(find(change?.event_id || e.id), change?.seq);
+    }
+  );
 }
 function openDetail(e, seq) {
   if (!e) return;
@@ -470,16 +496,9 @@ document.addEventListener('click', (ev) => {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
     return workspace(board, run, openSession, render);
   }
-  if (cmd === 'merge' || cmd === 'separate') {
-    const into = cmd === 'merge' ? e.task.suggestion.event_id : undefined;
-    return run(
-      () => request('events/' + e.id + '/' + cmd, 'POST', { version: e.task.version, into }),
-      () => {
-        render();
-        openDetail(find(into || e.id));
-      }
-    );
-  }
+  if (cmd === 'chooseMerge') return chooseMerge(e, events, (into) => resolveMerge(e, into));
+  if (cmd === 'merge') return resolveMerge(e, e.task.suggestion.event_id);
+  if (cmd === 'separate') return resolveMerge(e);
   if (['clear', 'end', 'demo', 'blank'].includes(cmd)) return changeSession(cmd);
   if (cmd === 'confirm') return confirmAction(arg);
   if (cmd === 'copy')

@@ -68,7 +68,7 @@ The token identifies a temporary session, not a user. A workspace key reopens a 
 | `GET /v1/changes?after=2` | Return transitions with a session sequence above 2. Use the last received sequence as the next cursor. |
 | `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
 | `POST /v1/events/{event_id}/seen` | Send the displayed version to clear its change alerts. The version stays the same. |
-| `POST /v1/events/{event_id}/merge` | Send `{"version":1,"into":"<event_id>"}` to apply a suggested follow-up to the event it updates. |
+| `POST /v1/events/{event_id}/merge` | Send the displayed source version and the target ID as `{"version":1,"into":"<target_id>"}`. The target can be suggested or selected manually. |
 | `POST /v1/events/{event_id}/separate` | Send the displayed version to dismiss a merge suggestion. |
 | `GET /v1/events/{event_id}/calendar` | Download the event's dates as an `.ics` file. An undated event returns 422. |
 | `POST /v1/events/{event_id}/answer` | Send the displayed version, field and answer, for example `{"version":1,"field":"cohort","value":2025}`. |
@@ -138,6 +138,8 @@ Accounts live in a SQLite file at `SMARTNOTICE_ACCOUNTS`, by default `data/track
 A stream represents one related set of notices. The tracker matches case-folded action text within that stream. Two identical actions in one snapshot cause a conflict. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction.
 
 A renamed action or a follow-up in another stream becomes a new task. When its action contains, or closely matches, the action of a task from another stream, the new task carries a `suggestion` and appears under `Cần kiểm tra`. Merging applies the follow-up as a revision of the existing task, which keeps its ID, name and user status. Later notices in either stream then revise the same task. The tracker never merges tasks without the user's confirmation, because similar actions such as `Đăng ký học phần` and `Hủy đăng ký học phần` can be different tasks. It rejects a merge between tasks that share a stream, because one page can list both.
+
+To choose a target yourself, open the follow-up on the calendar and select `Gộp với công việc khác`. Search by task name or stream, select the task to keep and choose `Xác nhận gộp`. The list excludes personal activities and tasks that share any stream with the follow-up, including previously merged streams. Check the target carefully. `Giữ riêng` dismisses a pending suggestion and cannot undo a completed merge.
 
 A revision updates the event as follows:
 

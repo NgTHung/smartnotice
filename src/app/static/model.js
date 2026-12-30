@@ -82,7 +82,19 @@ export function alerts(task) {
   };
   return (task.attention || []).map((k) => names[k]).join(' · ');
 }
-export function schoolEvent(task, override) {
+export function canMerge(source, target) {
+  if (!source || !target || source.id === target.id) return false;
+  const streams = new Set([source.stream, ...source.merged_streams]);
+  return ![target.stream, ...target.merged_streams].some((stream) => streams.has(stream));
+}
+
+export function schoolEvent(task, override, tasks) {
+  if (task.suggestion && tasks) {
+    const id = task.suggestion.event_id;
+    const target = tasks.find((t) => t.id === id || t.merged.includes(id));
+    const suggestion = canMerge(task, target) ? { event_id: target.id, action: target.action } : null;
+    task = { ...task, suggestion };
+  }
   const title = task.action;
   const date = anchor(task);
   const kind = task.due

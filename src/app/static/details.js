@@ -14,6 +14,7 @@ import {
   schoolStatus,
   dateKeys,
   timestamp,
+  canMerge,
 } from './model.js';
 
 export function history(change, selected = false) {
@@ -324,7 +325,9 @@ export function detail(e, changes, answer, seq) {
          .join('') +
        '</details>'
  }
- <div class="actions detailButtons">${personal ? btn('remove:' + e.id, 'Xóa', 'trash') : ''}
+ <div class="actions detailButtons">${personal
+   ? btn('remove:' + e.id, 'Xóa', 'trash')
+   : btn('chooseMerge:' + e.id, 'Gộp với công việc khác', 'box')}
  ${btn('edit:' + e.id, icon('edit') + 'Chỉnh sửa', 'primary')}</div>`
   );
   if (ask)
@@ -334,6 +337,66 @@ export function detail(e, changes, answer, seq) {
     };
   if (seq) el('dialog .selected')?.scrollIntoView({ block: 'nearest' });
 }
+function mergeSummary(e) {
+  const date = e.day ? dateNames[dateKeys[e.kind]] + ' ' + fmt(e.day) : 'Chưa rõ ngày';
+  return `<span class="fill"><b>${esc(e.title)}</b>
+    <small>${esc(date)} · ${sources[e.src]} · ${esc(e.task.stream)}</small></span>`;
+}
+
+export function chooseMerge(source, events, merge) {
+  const targets = events.filter((e) => canMerge(source.task, e.task));
+  const back = btn('event:' + source.id, 'Quay lại', 'box');
+  show(
+    'Gộp công việc',
+    `<form id="mergeForm" class="stack" method="dialog">
+      <div class="mergeSource"><small>Công việc cần gộp</small>${mergeSummary(source)}</div>
+      ${targets.length ? `
+        <label class="field">Chọn công việc đích
+          <input type="search" placeholder="Tìm theo tên hoặc luồng tin">
+        </label>
+        <div class="mergeChoices" role="radiogroup" aria-label="Công việc đích">
+          ${targets.map((e) => `<label class="row">
+            <input class="check" type="radio" name="into" value="${esc(e.id)}">
+            ${mergeSummary(e)}
+            ${source.task.suggestion?.event_id === e.id ? '<span class="tag yes">Đề xuất</span>' : ''}
+          </label>`).join('')}
+          <p class="empty" role="status" hidden>Không tìm thấy công việc phù hợp.</p>
+        </div>
+        <small>Công việc đích giữ tên và trạng thái của bạn. Thông báo mới hơn có thể thay đổi hạn chót. Sau khi gộp, bạn không thể tách lại.</small>`
+        : '<p>Chưa có công việc phù hợp. Chỉ có thể gộp các công việc từ những luồng tin khác nhau.</p>'}
+      <div class="actions">${back}${targets.length ? '<button class="primary" disabled>Xác nhận gộp</button>' : ''}</div>
+    </form>`
+  );
+  if (!targets.length) return;
+  const form = el('#mergeForm');
+  const search = form.querySelector('input[type=search]');
+  const submit = form.querySelector('.primary');
+  const selected = () => form.querySelector('input:checked')?.value;
+  search.focus();
+  search.onkeydown = (event) => {
+    if (event.key === 'Enter') event.preventDefault();
+  };
+  search.oninput = () => {
+    const query = search.value.trim().toLowerCase();
+    const rows = form.querySelectorAll('.mergeChoices label');
+    rows.forEach((row, index) => {
+      const { title, task } = targets[index];
+      row.hidden = ![title, task.action, task.stream].some((v) => v.toLowerCase().includes(query));
+      if (row.hidden) row.querySelector('input').checked = false;
+    });
+    form.querySelector('.empty').hidden = !!form.querySelector('.mergeChoices label:not([hidden])');
+    submit.disabled = !selected();
+  };
+  form.onchange = () => {
+    submit.disabled = !selected();
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const into = selected();
+    if (targets.some((e) => e.id === into)) merge(into);
+  };
+}
+
 export function removeEvent(e) {
   show(
     'Xóa sự kiện?',

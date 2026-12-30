@@ -851,6 +851,41 @@ dialog .detailButtons {
   width: 17px;
   height: 17px;
 }
+#mergeForm {
+  overflow-wrap: anywhere;
+}
+.mergeSource {
+  background: var(--sky);
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+.mergeChoices {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  max-height: 32dvh;
+  overflow: auto;
+}
+.mergeChoices label {
+  padding: 12px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.mergeChoices label + label {
+  border-top: 1px solid var(--line);
+}
+.mergeChoices label:hover {
+  background: var(--page);
+}
+.mergeChoices label:has(:checked) {
+  background: var(--sky);
+  color: #164fc8;
+}
+#mergeForm button {
+  min-height: 44px;
+}
+#mergeForm button:disabled {
+  cursor: not-allowed;
+}
 dialog:has(#reviewMail.singleEdit) {
   width: min(510px, 95vw);
 }

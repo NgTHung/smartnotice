@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { monitorChanges } from '../src/app/static/sync.js';
 import {
   accountInputError,
+  canMerge,
   sourceSummary,
   timestamp,
   iso,
@@ -38,6 +39,34 @@ const task = {
   channel: ['Moodle'],
   decision: { label: 'UNCLEAR' },
 };
+
+test('manual merge allows unrelated names but excludes personal events and shared streams', () => {
+  const source = { ...task, stream: 'mail', merged_streams: ['web'] };
+  const target = { ...task, id: 'b', action: 'Hồ sơ học bổng', stream: 'faculty', merged_streams: [] };
+  assert.equal(canMerge(source, target), true);
+  assert.equal(canMerge(source, undefined), false);
+  assert.equal(canMerge(undefined, target), false);
+  assert.equal(canMerge(source, { ...target, id: source.id }), false);
+  for (const stream of ['mail', 'web']) {
+    assert.equal(canMerge(source, { ...target, stream }), false);
+    assert.equal(canMerge(source, { ...target, merged_streams: [stream] }), false);
+  }
+});
+
+test('a manual merge redirects pending suggestions and never suggests merging into itself', () => {
+  const source = {
+    ...task,
+    stream: 'mail',
+    merged_streams: [],
+    merged: [],
+    suggestion: { event_id: 'b', action: 'Tên cũ' },
+  };
+  const target = { ...task, id: 'c', stream: 'faculty', merged_streams: ['web'], merged: ['b'] };
+  const event = schoolEvent(source, null, [source, target]);
+  assert.deepEqual(event.task.suggestion, { event_id: 'c', action: target.action });
+  const reversed = { ...source, merged: ['b'], merged_streams: ['web'] };
+  assert.equal(schoolEvent(reversed, null, [reversed]).task.suggestion, null);
+});
 
 test('Vietnamese calendar crosses midnight independently of browser time zone', () => {
   assert.equal(iso(todayInVietnam(new Date('2026-12-31T16:59:59Z'))), '2026-12-31');
