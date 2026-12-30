@@ -529,3 +529,117 @@ def test_review_merge_remote_source(client, remote_import, cancelled):
         assert task["source_status"] == "cancelled" and "cancelled" in task["attention"]
     else:
         assert task["due"] == "2026-12-18" and "due" in task["edited"]
+
+
+def test_switch_adds_new_action_without_rolling_back_other_tasks(client, remote_import):
+    text = "Đăng ký hội thảo | Hạn 20/12/2026 | Sinh viên nộp học phí trước 25/12/2026"
+    _post(client, text)
+    rows = [
+        ("Đăng ký hội thảo", [("20/12/2026", "2026-12-20")]),
+        ("nộp học phí", [("25/12/2026", "2026-12-25")]),
+    ]
+    board = remote_import(text, rows)
+    assert {t["action"]: t["due"] for t in board["events"]} == {
+        "Đăng ký hội thảo": "2026-12-20",
+        "nộp học phí": "2026-12-25",
+    }
+    assert remote_import(text, rows) == board
+    _post(client, "Đăng ký hội thảo | Hạn 27/12/2026")
+    replay = _post(client, text)
+    assert (
+        next(t for t in replay["events"] if t["action"] == "Đăng ký hội thảo")["due"]
+        == "2026-12-27"
+    )
+
+
+@pytest.mark.parametrize("local_first", [True, False])
+def test_switch_matches_nested_action_in_either_direction(client, remote_import, local_first):
+    text = "Đăng ký hội thảo | Hạn 20/12/2026"
+
+    def local():
+        return _post(client, text)
+
+    def remote():
+        return remote_import(text, [("Đăng ký", [])])
+
+    first, second = (local, remote) if local_first else (remote, local)
+    original = first()["events"][0]
+    updated = second()
+    (task,) = updated["events"]
+    assert task["id"] == original["id"]
+    assert task["extractor"] != original["extractor"]
+    assert updated["changes"][-1]["kind"] == "reextracted"
+
+
+def test_pending_reviews_survive_neutral_update_and_clear_independently(client, remote_import):
+    action = "Nộp hồ sơ"
+    dates = [("20/12/2026", "2026-12-20"), ("25/12/2026", "2026-12-25")]
+    remote_import("Nộp hồ sơ đã bị hủy.", [(action, [])])
+    remote_import("Nộp hồ sơ trước 20/12/2026 hoặc 25/12/2026.", [(action, dates)])
+    task = remote_import("Nộp hồ sơ theo hướng dẫn.", [(action, [])])["events"][0]
+    assert task["status_review"] and task["review_dates"] == ["due"] and task["extraction_review"]
+    task = remote_import("Nộp hồ sơ trước 25/12/2026.", [(action, dates[1:])])["events"][0]
+    assert task["status_review"] and not task["extraction_review"] and task["due"] == "2026-12-25"
+    result = client.post(
+        "/v1/events/" + task["id"] + "/seen",
+        json=dict(version=task["version"], confirm_status_review=True),
+    )
+    assert not result.json()["events"][0]["status_review"]
+
+
+def test_conflicting_dates_after_pause_keep_status_check(client, remote_import):
+    _post(client, "Đăng ký hội thảo | Tạm hoãn")
+    dates = [("27/12/2026", "2026-12-27"), ("28/12/2026", "2026-12-28")]
+    task = remote_import(
+        "Đăng ký hội thảo ngày 27/12/2026 hoặc 28/12/2026.",
+        [("Đăng ký hội thảo", dates)],
+        "EVENT_TIME",
+    )["events"][0]
+    assert task["status_review"] and task["extraction_review"]
+    response = client.patch(
+        "/v1/events/" + task["id"], json=dict(version=task["version"], event_date="2026-12-27")
+    )
+    confirmed = response.json()["events"][0]
+    assert confirmed["status_review"] and not confirmed["extraction_review"]
+
+
+def test_removed_date_clears_added_alert(client, remote_import):
+    text = "Đăng ký hội thảo | Hạn 20/12/2026"
+    rows = [("Đăng ký hội thảo", [])]
+    remote_import(text, rows)
+    assert "date_added" in _post(client, text)["events"][0]["attention"]
+    task = remote_import(text, rows)["events"][0]
+    assert task["due"] is None and task["attention"] == ["removed"]
+
+
+def test_carried_status_cannot_quote_previous_notice(client, remote_import):
+    old = _post(client, "Đăng ký hội thảo | Tạm hoãn")["events"][0]
+    assert old["status_text"]
+    task = remote_import(
+        "Đăng ký hội thảo ngày 27/12/2026.",
+        [("Đăng ký hội thảo", [("27/12/2026", "2026-12-27")])],
+        "EVENT_TIME",
+    )["events"][0]
+    assert task["source_status"] == "postponed" and task["status_text"] is None
+
+
+def test_switch_keeps_separate_actions_when_overlap_is_ambiguous(client, remote_import):
+    text = "Đăng ký và nộp hồ sơ | Hạn 20/12/2026"
+    _post(client, text)
+    board = remote_import(text, [("Đăng ký", []), ("nộp hồ sơ", [])])
+    assert {t["action"] for t in board["events"]} == {
+        "Đăng ký và nộp hồ sơ",
+        "Đăng ký",
+        "nộp hồ sơ",
+    }
+
+
+def test_acknowledged_status_stays_clear_after_neutral_notice(client, remote_import):
+    rows = [("Nộp hồ sơ", [])]
+    task = remote_import("Nộp hồ sơ đã bị hủy.", rows)["events"][0]
+    response = client.post(
+        "/v1/events/" + task["id"] + "/seen",
+        json=dict(version=task["version"], confirm_status_review=True),
+    )
+    assert response.status_code == 200
+    assert not remote_import("Nộp hồ sơ theo hướng dẫn.", rows)["events"][0]["status_review"]

@@ -1,5 +1,6 @@
 """Track task identity, revisions and user decisions inside one workspace."""
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from difflib import SequenceMatcher
@@ -81,6 +82,37 @@ def _current_notice(task: Task, stream: str, notice: Notice) -> bool:
         and task.doc_id == notice.doc_id
         and task.reference_date == notice.reference_date
     )
+
+
+def _switch_matches(
+    groups: dict[str, list[Event]], spans: dict[str, Span], current: list[Task], existing: set[str]
+) -> dict[str, str]:
+    """Match nested action spans only when both directions are unambiguous.
+
+    Reserve exact identities first. Coordinates are comparable only within the
+    same prepared notice. Do not turn a shorter phrase into a permanent alias.
+    """
+    available = {task.id: task for task in current if task.id not in groups}
+    matches = {}
+    claims: Counter[str] = Counter()
+    for key, group in groups.items():
+        if key in existing:
+            continue
+        actions = [spans[event.action_span_id] for event in group]
+        candidates = {
+            task_id
+            for task_id, task in available.items()
+            if any(
+                (a.start <= b.start and b.end <= a.end) or (b.start <= a.start and a.end <= b.end)
+                for a in actions
+                for b in task.spans
+                if b.label == "ACTION"
+            )
+        }
+        if len(candidates) == 1:
+            matches[key] = next(iter(candidates))
+        claims.update(candidates)
+    return {key: candidate for key, candidate in matches.items() if claims[candidate] == 1}
 
 
 def _summary(task: Task) -> Summary:
@@ -407,15 +439,18 @@ class Timeline:
             and not new.edited
         )
         remote = new.extractor == "bamibert-space"
+        if old.status_review and new.source_status in {"scheduled", "unknown"}:
+            values["status_review"] = True
         if remote and new.source_status == "unknown":
-            dated_after_pause = old.source_status in {"cancelled", "postponed"} and any(
-                item.date for item in new.source_dates.values()
+            dated_after_pause = old.source_status in {"cancelled", "postponed"} and (
+                bool(new.review_dates) or any(item.date for item in new.source_dates.values())
             )
             new = new.model_copy(
                 update={
                     "source_status": old.source_status,
                     "status_review": new.status_review or dated_after_pause,
-                    "status_text": old.status_text,
+                    # The status can persist, but its quotation belongs to its source.
+                    "status_text": old.status_text if old.doc_id == new.doc_id else None,
                 }
             )
         known = self._known_dates(old)
@@ -444,6 +479,18 @@ class Timeline:
                     "edited": [name] if "event_date" in new.edited else [],
                 }
             )
+        # Silence about a previously disputed field does not resolve it.
+        pending = set(new.review_dates)
+        for name in old.review_dates:
+            stated = new.source_dates.get(name)
+            if name not in new.edited and (stated is None or stated.date is None):
+                pending.add(name)
+        new = new.model_copy(
+            update={
+                "review_dates": [name for name in DATE_FIELDS if name in pending],
+                "extraction_review": bool(pending),
+            }
+        )
         values |= _earlier_details(old, new)
         before, after = old.source_dates, dict(new.source_dates)
         for name in new.review_dates:
@@ -482,11 +529,14 @@ class Timeline:
             _source_values(candidate) == _source_values(old)
             and candidate.source_status == old.source_status
             and candidate.status_review == old.status_review
+            and candidate.review_dates == old.review_dates
+            and candidate.status_text == old.status_text
         )
         if not switching and unchanged and candidate.basis == old.basis and not new.edited:
             return None
         alerts = _attention([], _alerts(old, candidate) + alerts)
-        current = [a for a in old.attention if a != "removed" or _anchor(candidate) is None]
+        stale_alert = "removed" if _anchor(candidate) else "date_added"
+        current = [a for a in old.attention if a != stale_alert]
         candidate = candidate.model_copy(update={"attention": _attention(current, alerts)})
         kind = "reextracted" if switching else "revised"
         return _Update(assess(candidate, self.profile, self.predict), kind, alerts)
@@ -524,10 +574,15 @@ class Timeline:
             event_id = self.aliases.get(event_id, event_id)
             groups.setdefault(event_id, []).append(event)
         switching = _key(stream, notice, not remote) in self.seen
-        for event_id, group in groups.items():
+        matches = {}
+        if switching:
+            current = [t for t in self.events.values() if _current_notice(t, stream, notice)]
+            matches = _switch_matches(groups, spans, current, set(self.events))
+        for key, group in groups.items():
+            event_id = matches.get(key, key)
             # A multi-action document may still be current for only some tasks.
             old = self.events.get(event_id)
-            if switching and (old is None or not _current_notice(old, stream, notice)):
+            if switching and old is not None and not _current_notice(old, stream, notice):
                 continue
             if len(group) > 1 and not remote:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
