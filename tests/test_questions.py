@@ -53,15 +53,30 @@ def test_threshold_and_lean(scores, label, lean):
     assert decision.confidence == max(scores)
 
 
-@pytest.mark.parametrize("audience", [[], ["K24"]])
 @pytest.mark.parametrize("conditions", [[], ["đủ tín chỉ"]])
-def test_mail_applies_to_its_recipient_without_the_model(audience, conditions):
+def test_mail_without_audience_applies_without_the_model(conditions):
     def fail(row):
         raise AssertionError
 
-    mail = evidence(source="email", audience=audience, conditions=conditions)
+    mail = evidence(source="email", audience=[], conditions=conditions)
     task = assess(mail, Student(cohort=2021), fail)
     assert (task.decision.label, task.decision.provider) == ("APPLIES", "mail-recipient")
+    assert task.question is None
+
+
+@pytest.mark.parametrize(
+    ("scores", "label", "provider"),
+    [
+        ((0.98, 0.01, 0.01), "APPLIES", "lightgbm"),
+        ((0.01, 0.98, 0.01), "NOT_APPLIES", "lightgbm"),
+        ((0.01, 0.01, 0.98), "APPLIES", "mail-recipient"),
+        ((0.2, 0.7, 0.1), "APPLIES", "mail-recipient"),  # Below the threshold.
+    ],
+)
+def test_mail_applies_unless_the_model_is_sure_that_it_does_not(scores, label, provider):
+    mail = evidence(source="email", conditions=["đủ tín chỉ"])
+    task = assess(mail, Student(), fixed(*scores))
+    assert (task.decision.label, task.decision.provider) == (label, provider)
     assert task.question is None
 
 

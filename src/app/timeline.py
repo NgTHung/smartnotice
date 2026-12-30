@@ -44,7 +44,7 @@ from .contracts import (
     Task,
     TaskDetail,
 )
-from .decisions import Predictor, assess, stated_on
+from .decisions import MAIL_RECIPIENT, Predictor, assess, stated_on
 from .errors import Conflict, HistoryRemoved, InvalidInput, SessionFull, UnknownEvent
 from .extraction import CANCELLED, POSTPONED, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
@@ -367,8 +367,7 @@ class Timeline:
     def restore(cls, snapshot: Snapshot, predict: Predictor) -> "Timeline":
         """Rebuild a workspace from `snapshot` without rescoring stored decisions.
 
-        Mail is the exception: an earlier version scored its audience, and it needs no
-        predictor to apply. An answer of the student stays.
+        Unclear mail is the exception. An earlier version asked about it, but it applies.
         """
         times = {change.event_id: change.at for change in snapshot.changes}
         events = {}
@@ -376,8 +375,9 @@ class Timeline:
             if task.changed_at is None:  # An older version saved it.
                 changed_at = times.get(task.id) or datetime.now(UTC)
                 task = task.model_copy(update={"changed_at": changed_at})
-            if task.source == "email":
-                task = assess(task, snapshot.profile, predict)
+            if task.source == "email" and task.decision.label == "UNCLEAR":
+                update = {"decision": MAIL_RECIPIENT, "question": None}
+                task = task.model_copy(update=update)
             events[task.id] = task
         return cls(
             predict,

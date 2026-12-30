@@ -6,7 +6,7 @@ This is a dated plan. It extends the [applicability questions design](2026-12-25
 
 ## Set the goals
 
-- Treat mail as addressed to its reader, so every mail task applies and needs no question.
+- Treat mail as addressed to its reader, so it applies unless the model says that it does not, and it needs no question.
 - Turn each requirement of an unclear web notice into a yes-or-no question with an exact quote.
 - Skip what the profile already answers, and show the student that it was skipped.
 - Let code decide from the answers. The language model never sees the profile or the answers and never returns a label.
@@ -41,7 +41,7 @@ Counted on 2026-12-30 over the 150 web notices in the train and validation parts
 | The model compares the notice with the profile and chats | Handles free-text answers | Student data leaves the service, every student and task needs a call, and the model can guess |
 | More fixed profile fields | Predictable, no provider | Some requirements are always missing, and LightGBM needs new labels to use the fields |
 
-The project owner chose the first approach on 2026-12-30, with a hosted OpenAI-compatible API from Featherless. The same day the owner decided that mail always applies to its recipient and that web notices are public, so their whole prepared text may be sent.
+The project owner chose the first approach on 2026-12-30, with a hosted OpenAI-compatible API from Featherless. The same day the owner decided that unclear mail applies to its recipient, that mail keeps a `NOT_APPLIES` of the model, and that web notices are public, so their whole prepared text may be sent.
 
 ## Choose what may be sent
 
@@ -121,7 +121,7 @@ The checklist counts only after the student submits it, even when the profile an
 
 1. A direct `yes` or `no` to the whole task, with provider `student`.
 2. A submitted checklist that gives `APPLIES` or `NOT_APPLIES`, with provider `student-checklist`.
-3. Mail, which always gives `APPLIES` with provider `mail-recipient`, whatever audience or condition it names. This replaces the narrower mail rule of the earlier design.
+3. Mail that names no audience, or that the model finds `UNCLEAR`, which gives `APPLIES` with provider `mail-recipient`. This replaces the narrower mail rule of the earlier design.
 4. The existing model rows.
 
 `prediction` keeps the automatic decision in cases 1 and 2. The task says "Theo câu trả lời của bạn" and lists the answers. The student can change them, or answer for the whole task instead. A profile change recalculates the items that the profile answers.
@@ -184,7 +184,7 @@ Use synthetic notices and a fake HTTP transport:
 
 - each acceptance check, a fenced response and the single retry
 - one route, two routes, an exclusion, `unsure`, and a profile answer that the student changes
-- mail with an audience and a condition applies without a question
+- unclear mail applies without a question, and mail that the model excludes does not
 - no request for mail, a task that keeps details from mail, or a demo
 - the request body never contains a profile value or an answer
 - answers kept after a date change and dropped after a wording change
@@ -204,7 +204,7 @@ The team decides from that record whether to turn the feature on. This design se
 ## Know the limits
 
 - The feature has no effect on real pages until an extraction model is connected. The default extractor rejects ordinary prose. #41 connects BamiBERT and is open.
-- Forwarded mail and mail to a large list also count as applying. The student can cancel or remove such a task.
+- Forwarded mail and mail to a large list also apply when the model is unsure. The student can cancel or remove such a task.
 - A wrong or missing task from the extractor leads to a wrong checklist or none.
 - This branch starts from #46, which is open and builds on #44.
 - `feat/frontend` rewrites the dashboard. Its owner needs to add the form.

@@ -308,17 +308,20 @@ def test_a_closed_task_asks_nothing(tracker):
     assert tracker.wants_checklist(task.id)
 
 
-def test_mail_from_an_older_snapshot_applies(tracker):
+def test_unclear_mail_from_an_older_snapshot_applies(tracker):
     task = mail(tracker)
     saved = tracker.snapshot().model_dump(mode="json")
     (old,) = saved["events"]
-    old["decision"] = {"label": "NOT_APPLIES", "provider": "lightgbm", "confidence": 0.97}
+    old["question"] = {"field": "applies", "prompt": "Việc này có áp dụng cho bạn không?"}
 
     def fail(row):
-        raise AssertionError("Mail needs no predictor")
+        raise AssertionError("Loading a timeline scores nothing")
 
-    restored = Timeline.restore(Snapshot.model_validate(saved), fail)
-    assert restored.events == tracker.events
-    old |= {"confirmation": "no", "decision": {"label": "NOT_APPLIES", "provider": "student"}}
-    restored = Timeline.restore(Snapshot.model_validate(saved), fail)
-    assert restored.events[task.id].decision.label == "NOT_APPLIES"
+    for provider in ("lightgbm", "mail-recipient"):
+        old["decision"] = {"label": "UNCLEAR", "provider": provider}
+        restored = Timeline.restore(Snapshot.model_validate(saved), fail)
+        assert restored.events == tracker.events
+    for provider in ("lightgbm", "student"):
+        old["decision"] = {"label": "NOT_APPLIES", "provider": provider}
+        restored = Timeline.restore(Snapshot.model_validate(saved), fail)
+        assert restored.events[task.id].decision.label == "NOT_APPLIES"

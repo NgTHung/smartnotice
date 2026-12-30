@@ -98,6 +98,9 @@ def stated_on(task: Evidence, label: str) -> date | None:
     return task.reference_date
 
 
+MAIL_RECIPIENT = Decision(label="APPLIES", provider="mail-recipient")
+
+
 def _submitted_label(task: Evidence, profile: Student) -> Applicability:
     checklist = task.checklist
     if checklist is None or not checklist.submitted or checklist.outdated:
@@ -108,8 +111,9 @@ def _submitted_label(task: Evidence, profile: Student) -> Applicability:
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
     """Decide the task again and attach a question when the decision stays open.
 
-    Mail reaches the students it concerns, so it always applies, whatever audience or
-    condition it names, and the predictor is not called. The student's own yes or no
+    Mail normally reaches only the students it concerns, so it applies unless the predictor
+    says that its audience excludes the student. Mail without an audience applies without a
+    call to the predictor. Mail never asks a question. The student's own yes or no
     replaces the automatic decision, which moves to `prediction`. A submitted checklist
     does the same when its answers settle the task. The predictor reads
     a study year in the audience from the date of the notice that states it. A failing
@@ -126,13 +130,15 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         source_type=task.source,
         **profile.model_dump(),
     )
-    if task.source == "email":
-        decision = Decision(label="APPLIES", provider="mail-recipient")
+    if task.source == "email" and not task.audience:
+        decision = MAIL_RECIPIENT
     else:
         with model_errors():
             decision = predict(row)
             if not isinstance(decision, Decision):
                 raise TypeError("Expected a Decision")
+        if task.source == "email" and decision.label == "UNCLEAR":
+            decision = MAIL_RECIPIENT
     prediction = question = None
     if task.confirmation in ("yes", "no"):
         prediction = decision

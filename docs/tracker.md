@@ -338,7 +338,7 @@ docker compose -f compose.yaml -f compose.model.yaml up --build
 
 The [packaging record](../reports/validation-2026-12-25-applicability-model.md) lists the inputs and hashes of the current model. Its vocabulary comes from participant mail and web notices. Do not commit or share the directory before a person has reviewed that vocabulary for personal information.
 
-A stored timeline keeps its decisions when the setting changes, except that mail always applies. The next profile change rescores all of them, and a revised notice rescores its own task.
+A stored timeline keeps its decisions when the setting changes, except that unclear mail applies. The next profile change rescores all of them, and a revised notice rescores its own task.
 
 ## Ask about unclear tasks
 
@@ -348,10 +348,10 @@ The first matching row decides a task. `provider` names its source.
 |---|---|---|
 | The student answered yes or no | `APPLIES` or `NOT_APPLIES` | `student` |
 | The student submitted a [checklist](#turn-requirements-into-questions) and the answers settle the task | `APPLIES` or `NOT_APPLIES` | `student-checklist` |
-| Any mail | `APPLIES` | `mail-recipient` |
+| Mail that names no audience, or whose scorer label is `UNCLEAR` | `APPLIES` | `mail-recipient` |
 | Any other task | The scorer's label | `lightgbm` or `demo-rules` |
 
-The mail row assumes that the school chose the recipients. A forwarded message, or one sent to a whole faculty, then applies even if its text names other students. An answer of the student still wins, but the dashboard asks for one only while a task is unclear.
+The mail row assumes that the school chose the recipients, so mail asks no question. Mail whose audience the scorer firmly excludes keeps `NOT_APPLIES`. A forwarded message, or one sent to a whole faculty, applies when the scorer is unsure.
 
 An unclear task asks one question:
 

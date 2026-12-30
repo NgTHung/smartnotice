@@ -264,12 +264,13 @@ def test_follow_up_mail_keeps_the_thread_audience(api):
 
 
 @pytest.mark.parametrize("extra", ["Nộp qua cổng", "Hồ sơ gồm đơn", "Nếu đủ tín chỉ"])
-def test_follow_up_mail_with_other_details_keeps_the_thread_audience(api, extra):
+def test_follow_up_mail_with_other_details_keeps_the_thread_audience(open_api, extra):
+    api = open_api(fixed(0.01, 0.98, 0.01))
     api.mail("Nộp đơn | K24 | Hạn 18/12/2026", "Tue, 1 Dec 2026")
     for day, due in (("Wed, 2 Dec 2026", "22"), ("Thu, 3 Dec 2026", "23")):
         (task,) = api.mail(f"Nộp đơn | Hạn {due}/12/2026 | {extra}", day)
         assert task["due"] == f"2026-12-{due}"
-        assert (task["audience"], task["decision"]["label"]) == (["K24"], "APPLIES")
+        assert (task["audience"], task["decision"]["label"]) == (["K24"], "NOT_APPLIES")
         assert evidence(task, "AUDIENCE") == ["K24"]
         (basis,) = task["basis"]
         assert basis["text"].startswith("Nộp đơn | K24")
@@ -482,14 +483,14 @@ def test_answer_stays_while_a_kept_study_year_keeps_its_date(api):
 
 
 def test_mail_merged_into_a_web_task_keeps_its_audience(open_api):
-    api = open_api()
+    api = open_api(fixed(0.01, 0.98, 0.01))
     (web,) = api.post("Nộp đơn | K24 | Hạn 18/12/2026")
     events = api.mail("Nộp đơn | Hạn 22/12/2026 | Nộp qua cổng", "Wed, 2 Dec 2026")
     mail = next(e for e in events if e["source"] == "email")
     body = {"version": mail["version"], "into": web["id"]}
     (merged,) = api.full(api.send("POST", f"/v1/events/{mail['id']}/merge", body))["events"]
     assert (merged["audience"], merged["channel"]) == (["K24"], ["Nộp qua cổng"])
-    assert merged["decision"]["provider"] == "mail-recipient"
+    assert merged["decision"]["label"] == "NOT_APPLIES"
 
 
 def test_web_revision_can_remove_the_audience(api):

@@ -15,7 +15,7 @@
 - Work on branch `feat/requirement-checklist` in a separate worktree. No attribution lines in commits.
 - Never send or log a profile value, answer, account name, workspace ID or key. Log an error type and HTTP status only.
 - Send a task only when it and every `basis` entry come from the web. Never send mail.
-- Every mail task is `APPLIES` from `mail-recipient` unless the student answered it.
+- Mail without an audience, and mail that the model finds `UNCLEAR`, is `APPLIES` from `mail-recipient`. Mail that the model finds `NOT_APPLIES` keeps that label. Mail asks no question.
 - New decision provider: exactly `student-checklist`. The checklist never changes a label before it is submitted.
 - Limits: 1 to 12 items, 1 to 6 routes, questions up to 200 characters, 45 seconds a request, 2 calls at once, 20 new checklists an hour for each account, 200 provider calls a day, 500 cached results.
 - Settings: `SMARTNOTICE_CHECKLIST_MODEL`, `SMARTNOTICE_CHECKLIST_KEY`, `SMARTNOTICE_CHECKLIST_URL` (default `https://api.featherless.ai/v1`), `SMARTNOTICE_CHECKLIST_DAILY` (default 200).
@@ -275,7 +275,7 @@ Replace `MAJOR_CODES` and `PROGRAM_CODES` with the sorted lexicon keys.
 - [ ] **Step 3: Implement.** A rule is met, unmet or open when `match_profile` returns `APPLIES`, `NOT_APPLIES` or `UNCLEAR`. A met rule answers `expects`, and an unmet one the opposite. In `assess`, put the checklist branch between the direct answer and the question. Add the new row to its docstring.
 - [ ] **Step 4: Run** `uv run pytest tests/test_checklist.py tests/test_applicability_answers.py tests/test_questions.py -q`. Expected: PASS.
 - [ ] **Step 5: Commit** `feat: decide from submitted checklist answers`
-- [ ] **Step 6: Make mail apply.** Change `test_mail_without_audience_skips_the_model` so that mail with an audience, with a condition and with both gives `APPLIES` from `mail-recipient`, no question and no model call. Watch it fail, change `assess`, and update the other mail tests that expected a question. Commit `feat: treat every mail task as applying to its recipient`
+- [ ] **Step 6: Make mail apply.** Change `test_mail_without_audience_skips_the_model` so that mail without an audience gives `APPLIES` from `mail-recipient` without a model call, and mail that the model finds `UNCLEAR` gives the same without a question. Watch it fail, change `assess`, and update the other mail tests that expected a question. Commit `feat: treat every mail task as applying to its recipient`
 
 ---
 
