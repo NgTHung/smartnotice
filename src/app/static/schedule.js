@@ -67,7 +67,7 @@ export function item(e, mode = 'full') {
   ].filter(Boolean);
   const symbol = e.task && e.kind !== 'event' ? 'flag' : symbols[e.cat];
   const tag =
-    e.task && !e.done && (mode !== 'today' || result(e) === 1)
+    e.task && !e.done
       ? '<span class="tag ' +
         ['yes', 'maybe', 'no'][result(e)] +
         '">' +
@@ -144,14 +144,20 @@ function month(data, cursor, now, selected) {
     .join('')}</div></div>`;
  }).join('')}</div>`;
 }
-function agenda(data, now) {
-  const today = data.filter((e) => e.day && +e.day === +now && !e.done && result(e) !== 2);
-  return `<aside class="agenda card">
- <div class="heading"><h3>Hôm nay</h3><time datetime="${iso(now)}">${days[weekday(now)]}, ${dm(now)}</time></div>
- <div class="items">${today.map((e) => item(e, 'today')).join('') || '<p class="empty">Hôm nay không có hoạt động nào.</p>'}</div></aside>`;
+function dayCaption(day, now) {
+  const name = days[weekday(day)];
+  return +day === +now ? ['Hôm nay', name + ', ' + dm(day)] : [name, fmt(day)];
+}
+function agenda(data, selected, now) {
+  const [title, date] = dayCaption(selected, now);
+  const events = data.filter((e) => e.day && +e.day === +selected);
+  return `<aside class="agenda card" aria-label="Sự kiện ngày ${fmt(selected)}">
+ <div class="heading"><h3>${title}</h3><time datetime="${iso(selected)}">${date}</time></div>
+ <div class="items">${events.map((e) => item(e, 'brief')).join('') || '<p class="empty">Không có sự kiện trong ngày này.</p>'}</div></aside>`;
 }
 function dayHeading(cursor, now) {
-  return `<div class="scene">${campus}<h3>${+cursor === +now ? 'Hôm nay' : days[weekday(cursor)]}</h3><p>${+cursor === +now ? days[weekday(cursor)] + ', ' + dm(cursor) : fmt(cursor)}</p></div>`;
+  const [title, date] = dayCaption(cursor, now);
+  return `<div class="scene">${campus}<h3>${title}</h3><p>${date}</p></div>`;
 }
 function weekly(start, shown, cursor) {
   return (
@@ -201,7 +207,7 @@ function reviewList(events) {
 export function calendar(events, cursor, view, now, expanded = false, selected = cursor) {
   const data = visibleEvents(events);
   const pending = reviewQueue(events).flat();
-  const dayOnly = view === 2 && +cursor === +now;
+  const dayOnly = view === 2;
   const start = plus(cursor, -weekday(cursor)),
     end = plus(start, 6);
   const period = (e) =>
@@ -234,7 +240,7 @@ export function calendar(events, cursor, view, now, expanded = false, selected =
  <div class="layout${dayOnly ? ' dayOnly' : ''}"><section class="card">
  ${!view ? month(data.filter((e) => e.day), cursor, now, selected) : view === 1 ? weekly(start, shown, cursor) : '<div class="dayview">' + (view === 2 ? dayHeading(cursor, now) : '') + '<div class="list">' + (list(shown, view) || (filters || tab ? empty('Không có việc phù hợp') : empty('Không có việc trong khoảng này', 'now', 'Về hôm nay'))) + '</div></div>'}
  ${!events.length && !view ? empty('Lịch của bạn đang trống', 'add', 'Thêm sự kiện') : !shown.length && !view ? empty('Không tìm thấy việc trong tháng này', filters || tab ? 'reset' : 'now', filters || tab ? 'Xóa bộ lọc' : 'Về hôm nay') : ''}
- </section>${dayOnly ? '' : agenda(data, now)}</div>`;
+ </section>${dayOnly ? '' : agenda(data, selected, now)}</div>`;
 }
 export function filter(events, render) {
   const codes = [...new Set(events.flatMap(cohorts))].sort();

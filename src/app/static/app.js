@@ -299,15 +299,10 @@ function openSession(demo, key, credentials) {
       if (key) rememberKey(key);
       return next;
     },
-    (next) => {
+    () => {
       checked();
       now = todayInVietnam();
-      const first = next.events.map(anchor).find(Boolean);
-      selectDay(
-        first && first.slice(0, 7) !== iso(now).slice(0, 7)
-          ? new Date(first + 'T00:00:00')
-          : now
-      );
+      selectDay(now);
       render();
       window.scrollTo(0, 0);
     }

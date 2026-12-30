@@ -84,6 +84,28 @@ test('browsing across years and short months keeps the selected calendar date', 
   assert.match(render('2026-12-01').match(picked)?.[1] ?? '', /30\/12\/2026/);
 });
 
+test('agenda follows the selected date even when browsing another month', async (t) => {
+  globalThis.document = { querySelector: () => null };
+  t.after(() => { delete globalThis.document; });
+  const { calendar } = await import('../src/app/static/schedule.js');
+  const now = localDate('2026-12-30');
+  const selected = localDate('2026-12-11');
+  const events = [
+    schoolEvent({ ...task, due: iso(now), attention: [] }),
+    schoolEvent({ ...task, id: 'b', due: iso(selected), attention: [], status: 'done' }),
+    { id: 'c', day: selected, src: 2, cat: 3, title: 'Học nhóm', from: '09:00', to: '10:00' },
+  ];
+  const agenda = (day) => calendar(events, localDate('2027-01-01'), 0, now, false, day)
+    .split('<aside')[1];
+  const panel = agenda(selected);
+  assert.match(panel, /datetime="2026-12-11"/);
+  assert.match(panel, /Học nhóm[\s\S]*Đã xong/);
+  assert.doesNotMatch(panel, /event:a|Hôm nay/);
+  assert.match(agenda(now), /Hôm nay[\s\S]*event:a/);
+  assert.match(agenda(plus(selected, 1)), /Không có sự kiện/);
+  assert.doesNotMatch(calendar(events, selected, 2, now), /<aside/);
+});
+
 test('manual merge allows unrelated names but excludes personal events and shared streams', () => {
   const source = { ...task, stream: 'mail', merged_streams: ['web'] };
   const target = { ...task, id: 'b', action: 'Hồ sơ học bổng', stream: 'faculty', merged_streams: [] };
