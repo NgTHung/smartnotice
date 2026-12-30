@@ -18,7 +18,6 @@ import { calendar, filter, item, reset, visible } from './schedule.js';
 import { addDate, detail, reviewMail, removeEvent, chooseMerge } from './details.js';
 import { inbox, feeds, importDialog, sourceEvents, schoolNotices } from './pages.js';
 import { createEvent } from './personal.js';
-import { mountAccounts, sampleAccounts } from './accounts.js';
 import {
   alerts,
   anchor,
@@ -33,9 +32,8 @@ import {
 } from './model.js';
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus } from './ui.js';
 
-const ACCOUNTS = 3, PROFILE = 4;
+const PROFILE = 3;
 let board,
-  accounts,
   events = [],
   personal = [],
   preferences = [],
@@ -163,18 +161,16 @@ function render() {
     () => calendar(events, cursor, view, now, reviewOpen),
     () => inbox(events, revisions()),
     () => feeds(board, automatic, lastCheck),
-    () => '<section id="accounts"></section>',
     account,
   ][page]();
   const footer = `<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer>`;
   el('#app').innerHTML = `
  <header><div class="top row"><div class="brand">${logo}SmartNotice</div>${nav()}
  <div class="fill"></div>
- ${page < ACCOUNTS ? btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện') : ''}
+ ${page !== PROFILE ? btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện') : ''}
  ${btn('account', '<span class="avatar">SV</span>', page === PROFILE ? 'user selected' : 'user', 'Tài khoản sinh viên')}
  </div></header>
- <main>${content}${page === ACCOUNTS ? '' : footer}</main>${nav(true)}`;
-  if (page === ACCOUNTS) mountAccounts(el('#accounts'), (accounts ??= sampleAccounts()));
+ <main>${content}${footer}</main>${nav(true)}`;
   for (const button of document.querySelectorAll('.grid .date')) {
     button.tabIndex = button.closest('.pick') ? 0 : -1;
     if (button.classList.contains('today')) button.setAttribute('aria-current', 'date');
@@ -184,7 +180,6 @@ function render() {
 }
 function clearSession(message, signIn = false) {
   board = null;
-  accounts = null;
   automatic = true;
   lastCheck = '';
   lastActivity = Date.now();
@@ -712,7 +707,7 @@ document.addEventListener('keydown', (ev) => {
       return;
     }
   }
-  if (ev.key === '/' && page < ACCOUNTS && !dialog.open && !ev.target.matches('input,select,textarea')) {
+  if (ev.key === '/' && page !== PROFILE && !dialog.open && !ev.target.matches('input,select,textarea')) {
     ev.preventDefault();
     search();
   }
@@ -746,7 +741,7 @@ const checkChanges = monitorChanges({
     !document.hidden &&
     !busy &&
     !dialog.open &&
-    page < ACCOUNTS &&
+    page !== PROFILE &&
     Date.now() - lastActivity < idleLimit
       ? board
       : null,

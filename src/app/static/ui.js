@@ -11,10 +11,6 @@ const paths = {
   sources:
     'M4 5h16a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1M4 14h16a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1M7 7.5h1M7 16.5h1',
   user: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21v-1q0-5 8-5t8 5v1',
-  users: 'M13 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M2 20v-1q0-4 7-4t7 4v1M16 4a4 4 0 0 1 0 8m2 3q4 1 4 5',
-  lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 15v2',
-  unlock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0M12 15v2',
-  key: 'M11 12a5.5 5.5 0 1 1 2 2L6 21H3v-4l2-2h3v-2zM17 7h.2',
   web: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M2 12h20M12 2q-8 10 0 20 8-10 0-20',
   mail: 'M5 5h14q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M3 7l9 6 9-6',
   cloud: 'M7 19H6a5 5 0 0 1-1-10 7 7 0 0 1 13-1 5.6 5.6 0 0 1 0 11h-1M9 15l2 2 5-5',
@@ -76,8 +72,8 @@ ${[
   .join('')}
 <path d="M0 114q14-10 27 2 14-5 19 9 17-10 23 0 13-11 24-1 10-9 26 2 10-17 24-7 15-6 22 13H0m234 0q10-20 24-11 9-11 22-4 7-11 20-9v24" fill="#2c60ba"/>
 </svg>`;
-const names = ['Lịch', 'Hộp tin', 'Nguồn tin', 'Tài khoản'],
-  navIcons = ['calendar', 'inbox', 'sources', 'users'];
+const names = ['Lịch', 'Hộp tin', 'Nguồn tin'],
+  navIcons = ['calendar', 'inbox', 'sources'];
 const symbols = ['book', 'award', 'wallet', 'flag'];
 const sources = ['Website trường', 'Email trường', 'Tự thêm', 'Email tự nhập'],
   sourceIcons = ['web', 'mail', 'user', 'mail'];

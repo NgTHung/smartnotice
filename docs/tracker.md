@@ -94,8 +94,6 @@ With Node.js 24 available, run `uv run node --test tests/dashboard.test.mjs` to 
 
 ## Manage accounts and login
 
-Open `Tài khoản` in the dashboard to try account management with sample data. You can search and filter the list, create, lock, unlock or delete a sample account, and simulate a password reset. Enter only dummy passwords. The dashboard checks them locally and keeps only the reset time. Reloading the page or changing sessions restores the sample list. Use the CLI below to manage real accounts.
-
 Operators create accounts on the machine that runs the service. There is no registration or forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset.
 
 ```powershell

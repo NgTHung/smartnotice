@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { monitorChanges } from '../src/app/static/sync.js';
 import {
-  accountInputError,
   canMerge,
   sourceSummary,
   timestamp,
@@ -14,18 +13,6 @@ import {
   evidence,
   reviewQueue,
 } from '../src/app/static/model.js';
-
-test('account creation checks names and reset checks only the new password', () => {
-  const accounts = [{ username: 'demo.01' }];
-  const value = 'a'.repeat(11) + '🔑';
-  for (const name of ['', 'ab', 'a b', '<demo>', 'a'.repeat(33), 'demo.01'])
-    assert.equal(accountInputError(accounts, name, value, value)[0], 'username');
-  assert.equal(accountInputError(accounts, 'sv_01-a', value, value), null);
-  assert.equal(accountInputError(accounts, undefined, value, value), null);
-  for (const password of ['🔑'.repeat(11), 'a'.repeat(129)])
-    assert.equal(accountInputError(accounts, undefined, password, password)[0], 'password');
-  assert.equal(accountInputError(accounts, undefined, value, value + ' ')[0], 'confirmation');
-});
 
 const task = {
   id: 'a',

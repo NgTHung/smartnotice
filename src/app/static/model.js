@@ -32,19 +32,6 @@ export function timestamp(value) {
   return vietnamTime.format(new Date(value));
 }
 
-export function accountInputError(accounts, username, password, confirmation) {
-  if (username !== undefined) {
-    if (!/^[a-z0-9._-]{3,32}$/.test(username))
-      return ['username', 'Dùng 3–32 ký tự gồm chữ cái a–z, chữ số, dấu chấm, gạch dưới hoặc gạch ngang.'];
-    if (accounts.some((a) => a.username === username))
-      return ['username', 'Tên đăng nhập này đã được sử dụng.'];
-  }
-  const length = [...password].length;
-  if (length < 12 || length > 128) return ['password', 'Mật khẩu phải có từ 12 đến 128 ký tự.'];
-  if (password !== confirmation) return ['confirmation', 'Mật khẩu xác nhận chưa khớp.'];
-  return null;
-}
-
 export function sourceSummary(board, source) {
   const tasks = board.events.filter((task) => task.source === source);
   const sample = tasks.filter((task) => task.synthetic).length;
