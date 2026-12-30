@@ -471,6 +471,7 @@ def test_cli_manages_an_account(cli):
         "username",
         "created",
         "disabled",
+        "data_keys",
     }
     cli("enable", USER)
     assert accounts.login(USER, OTHER)

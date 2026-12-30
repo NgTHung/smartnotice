@@ -102,6 +102,8 @@ docker compose -f compose.yaml -f compose.accounts.yaml up --build -d
 docker compose -f compose.yaml -f compose.accounts.yaml exec tracker /app/.venv/bin/smartnotice account add student-01
 ```
 
+Pass both files to every Compose command. A plain `docker compose up` starts the service without the key, and it then refuses a database that holds accounts.
+
 On a Linux host, the container user 10001 must be able to read the key file: `sudo chown 10001 <key file>`.
 
 Set `SMARTNOTICE_REQUIRE_LOGIN=1` before starting the service to require a login for every new session, including the demo. It needs a data key file. Compose passes the variable to the container. Unset, empty and `0` leave the service open; any other value stops it at startup. The dashboard has no login form, and `tools/watch.py --workspace` sends no login token, so neither can open a session while login is required.
@@ -136,11 +138,18 @@ Each password check uses 16 MiB, and the service runs at most four at a time. Ac
 
 Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it. Copy whole lines: the ID before the colon is derived from the key, so a damaged or mixed line is refused. Save the file as UTF-8. In Windows PowerShell 5.1, `>` writes UTF-16, which the service refuses.
 
-The service refuses to start when the key file is missing or invalid, when it lacks a key that the database uses, or when the database holds accounts but `SMARTNOTICE_DATA_KEY_FILE` is not set. `add`, `reset-password` and `enable` stop for the same reasons. The error lists the IDs of missing keys. Ended workspaces are deleted before the key check, also when it then fails, so they do not need their old key. `list`, `disable` and `delete` need no key, so an operator who lost it can still remove an account.
+The service refuses to start when the key file is missing or invalid, when it lacks a key that the database uses, or when the database holds accounts but `SMARTNOTICE_DATA_KEY_FILE` is not set. `add`, `reset-password` and `enable` stop for the same reasons. The error lists the IDs of missing keys, and `account list` shows under `data_keys` which accounts need them. Ended workspaces are deleted before the key check, also when it then fails, so they do not need their old key. `list`, `disable` and `delete` need no key, so an operator who lost it can still remove an account. With Docker, the service does not run without the key, so run these commands in a one-off container with the base file only:
+
+```powershell
+docker compose run --rm tracker /app/.venv/bin/smartnotice account list
+docker compose run --rm tracker /app/.venv/bin/smartnotice account delete student-01
+```
+
+The service and the account commands also stop when `SMARTNOTICE_DATABASE` and `SMARTNOTICE_STORE` name the same file.
 
 Disabling an account ends its logins and stops its calendar link. Its workspace stays until retention ends, and `enable` makes the same link work again.
 
-Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
+Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set or an `accounts.sqlite3` file is beside the database. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
 
 ## Follow changes to an event
 

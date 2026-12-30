@@ -163,7 +163,9 @@ def main(argv: list[str] | None = None) -> None:
     profile_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     account = commands.add_parser("account", help="Manage tracker accounts on this machine")
     actions = account.add_subparsers(dest="action", required=True)
-    actions.add_parser("list", help="Print usernames, creation times and disabled states")
+    actions.add_parser(
+        "list", help="Print usernames, creation times, disabled states and data key IDs"
+    )
     create_key = actions.add_parser("create-key", help="Write a new data key file")
     create_key.add_argument("path", type=Path)
     for name, text in {

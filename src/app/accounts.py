@@ -16,6 +16,7 @@ from threading import Lock
 
 from .database import connect, open_from_env, path_from_env, purge
 from .settings import flag_from_env
+from .vault import ID_LENGTH, key_id
 
 LOGIN_SECONDS = 12 * 3600
 USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
@@ -145,19 +146,27 @@ class Accounts:
         """Remove the account with its logins, workspace and calendar token."""
         self._change(username, "DELETE FROM accounts WHERE username = ?")
 
-    def list(self) -> list[dict[str, str | bool]]:
-        """Return username, UTC creation time and disabled state, sorted by username."""
+    def list(self) -> list[dict[str, object]]:
+        """Return username, UTC creation time, disabled state and data key IDs by username.
+
+        `data_keys` lists the keys that the stored data of the account needs.
+        """
         if not self.path.exists():
             return []
         with self._db() as db:
-            rows = db.execute("SELECT username, created, disabled FROM accounts ORDER BY username")
+            rows = db.execute(
+                f"SELECT username, created, disabled, substr(state, 1, {ID_LENGTH}),"
+                f" substr(calendar, 1, {ID_LENGTH})"
+                " FROM accounts LEFT JOIN workspaces ON account_id = id ORDER BY username"
+            )
             return [
                 {
                     "username": username,
                     "created": datetime.fromtimestamp(created, UTC).isoformat(timespec="seconds"),
                     "disabled": bool(disabled),
+                    "data_keys": sorted({key_id(name) for name in names if name}),
                 }
-                for username, created, disabled in rows
+                for username, created, disabled, *names in rows
             ]
 
     def login(self, username: str, password: str) -> str | None:
