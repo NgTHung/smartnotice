@@ -33,11 +33,11 @@ def evidence(task, label):
 
 
 class Api:
-    """Hold one open session and post notices, answers and profiles to it."""
+    """Hold one empty demo and post notices, answers and profiles to it."""
 
     def __init__(self, client):
         self.client = client
-        token = client.post("/v1/sessions", json={}).json()["token"]
+        token = client.post("/v1/demo", json={"empty": True}).json()["token"]
         self.headers = {"Authorization": "Bearer " + token}
 
     def send(self, method, path, body=None):

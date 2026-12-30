@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from smartnotice.app import spaces
 from smartnotice.app.api import create_app
 from smartnotice.app.decisions import LightGBMAdapter
 
@@ -13,7 +14,7 @@ TEXT = "Đăng ký học phần | K24 | Hạn 18/12/2026 | Cổng đào tạo"
 
 
 def _session(client, demo=False):
-    response = client.post("/v1/sessions", json={"demo": demo})
+    response = client.post("/v1/demo", json={"empty": not demo})
     assert response.status_code == 201
     return {"Authorization": "Bearer " + response.json()["token"]}
 
@@ -81,10 +82,8 @@ def test_bad_inputs_do_not_mutate_the_timeline_or_echo_text(client):
 
 
 def test_expired_session_cannot_be_revived(client, monkeypatch):
-    from smartnotice.app import api
-
-    now = api.monotonic()
-    monkeypatch.setattr(api, "monotonic", lambda: now + api.IDLE_SECONDS + 1)
+    now = spaces.monotonic()
+    monkeypatch.setattr(spaces, "monotonic", lambda: now + spaces.IDLE_SECONDS + 1)
     assert client.get("/v1/timeline").status_code == 401
 
 
@@ -180,7 +179,7 @@ def test_sessions_are_private_and_deletable(client):
     _post(client)
     other = _session(client)
     assert not client.get("/v1/timeline", headers=other).json()["events"]
-    assert client.delete("/v1/session").status_code == 204
+    assert client.delete("/v1/demo").status_code == 204
     assert client.get("/v1/timeline").status_code == 401
     assert client.get("/v1/timeline", headers=other).status_code == 200
 

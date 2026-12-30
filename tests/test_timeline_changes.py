@@ -18,7 +18,7 @@ SEMINAR = "Hội thảo AI | K24 | Diễn ra 20/12/2026 | Hội trường A"
 
 
 def _session(client, **options):
-    response = client.post("/v1/sessions", json=options)
+    response = client.post("/v1/demo", json={"empty": True} | options)
     assert response.status_code == 201, response.text
     return {"Authorization": "Bearer " + response.json()["token"]}
 
@@ -220,7 +220,7 @@ def test_one_event_calendar_export_lists_each_date(client):
 
 
 def test_demo_feeds_show_postponement_and_a_merge_suggestion(client):
-    client.headers.update(_session(client, demo=True))
+    client.headers.update(_session(client, empty=False))
     board = client.get("/v1/timeline").json()
     assert sorted(board["pending_feeds"]) == ["email", "email", "web", "web"]
     for source in ("web", "web", "email", "email"):

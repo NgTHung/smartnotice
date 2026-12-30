@@ -1,14 +1,14 @@
-"""Limit how many sessions one network address can hold and start."""
+"""Limit how many demos one network address can hold and start."""
 
 import logging
 import math
-import os
 from collections import deque
 from collections.abc import Callable
 from ipaddress import IPv6Address, ip_address, ip_network
 from time import monotonic
 
 from .errors import RateLimited
+from .settings import whole_number_from_env
 
 MAX_SESSIONS = 64
 WINDOW_SECONDS = 3600
@@ -31,13 +31,6 @@ def client_key(host: str | None) -> str:
     return str(address)
 
 
-def _whole_number(name: str, default: int, highest: int) -> int:
-    value = os.environ.get(name, "").strip() or str(default)
-    if not (value.isdecimal() and 1 <= int(value) <= highest):
-        raise ValueError(f"{name} must be a whole number from 1 to {highest}")
-    return int(value)
-
-
 def _is_private(key: str) -> bool:
     try:
         return ip_network(key).is_private
@@ -46,11 +39,10 @@ def _is_private(key: str) -> bool:
 
 
 class ClientLimit:
-    """Bound the open sessions and the hourly session starts of each client.
+    """Bound the open demos and the hourly demo starts of each client.
 
-    People behind one router share an address, so sessions must leave room for a
-    class on one network. Each saved workspace needs a session, so starts also
-    bounds how fast one client can fill the store. Instances are not thread-safe.
+    People behind one router share an address, so the limits must leave room for a
+    class on one network. Instances are not thread-safe.
     """
 
     def __init__(
@@ -69,17 +61,17 @@ class ClientLimit:
         Raise ValueError naming the variable that is out of range.
         """
         return cls(
-            sessions=_whole_number("SMARTNOTICE_CLIENT_SESSIONS", 32, MAX_SESSIONS),
-            starts=_whole_number("SMARTNOTICE_CLIENT_STARTS", 600, 10000),
+            sessions=whole_number_from_env("SMARTNOTICE_CLIENT_SESSIONS", 32, MAX_SESSIONS),
+            starts=whole_number_from_env("SMARTNOTICE_CLIENT_STARTS", 600, 10000),
         )
 
     def check(self, client: str, opened: int) -> None:
-        """Raise RateLimited if a client with this many open sessions may not open another."""
+        """Raise RateLimited if a client with this many open demos may not open another."""
         if opened >= self.sessions:
-            self._refuse(client, "Too many open sessions from this network", 60)
+            self._refuse(client, "Too many open demos from this network", 60)
 
     def admit(self, client: str, opened: int) -> None:
-        """Count one session start, or raise RateLimited without counting it."""
+        """Count one demo start, or raise RateLimited without counting it."""
         self.check(client, opened)
         now = self.clock()
         recent = self.recent.setdefault(client, deque())
@@ -87,7 +79,7 @@ class ClientLimit:
             recent.popleft()
         if len(recent) >= self.starts:
             wait = math.ceil(WINDOW_SECONDS - (now - recent[0]))
-            self._refuse(client, "Too many new sessions from this network", wait)
+            self._refuse(client, "Too many new demos from this network", wait)
         recent.append(now)
 
     def refund(self, client: str) -> None:

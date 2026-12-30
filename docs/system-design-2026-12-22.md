@@ -81,7 +81,7 @@ An account has one workspace: the profile, the timeline and the calendar link. T
 
 The dashboard keeps the login token in `sessionStorage`, so closing the tab ends its use there. Requests carry it in the `Authorization` header. Browsers do not attach that header on their own, which prevents cross-site requests from using the login. The database holds only hashes of login and agent tokens.
 
-Operators create accounts and reset passwords with the CLI. Before a reset, the CLI lists paired agents by label and last upload time. Someone with the old password could have paired an unknown agent. The reset ends all logins, revokes every agent token and invalidates unused pairing codes in the same transaction. The student pairs trusted devices again. The CLI and settings page also allow individual revocation, and disabling an account blocks its agents.
+Visitors register in the dashboard, and operators can add accounts and reset passwords with the CLI. The project owner chose open registration on 2026-12-30; before that, only operators created accounts. `SMARTNOTICE_REGISTRATION=0` closes registration, and limits per client address and for the whole service bound new accounts. Before a reset, the CLI lists paired agents by label and last upload time. Someone with the old password could have paired an unknown agent. The reset ends all logins, revokes every agent token and invalidates unused pairing codes in the same transaction. The student pairs trusted devices again. The CLI and settings page also allow individual revocation, and disabling an account blocks its agents.
 
 ### Limit the public demo
 
@@ -261,10 +261,13 @@ Removing sessions breaks existing clients. The dashboard and the watcher are the
 
 | Route | Behavior |
 |---|---|
+| `GET /v1/auth` | Report whether accounts and registration are available |
+| `POST /v1/auth/register` | Create an account and return a login |
 | `POST /v1/auth/login`, `POST /v1/auth/logout` | Return or end a login; the login token authorizes the other routes |
 | `GET /v1/me`, `DELETE /v1/me` | Return the account; delete it after the password is entered again |
 | `PUT /v1/workspace`, `DELETE /v1/workspace` | Accept the storage notice; delete all stored content and keep the account |
-| `POST /v1/demo` | Return a temporary token under the [demo limits](#limit-the-public-demo) |
+| `POST /v1/workspace/import` | Move a workspace saved under an old key |
+| `POST /v1/demo`, `DELETE /v1/demo` | Return a temporary token under the [demo limits](#limit-the-public-demo); end a demo |
 | `POST /v1/notices` | Accept text, an `.eml` file or the URL of a page from an enabled source; from step 3, return 202 with the notice ID and state |
 | `GET /v1/notices`, `POST /v1/notices/{id}/retry`, `DELETE /v1/notices/{id}` | List private notices, retry a failure or remove a record |
 | `GET /v1/sources`, `PUT` and `DELETE /v1/subscriptions/{source_id}` | List sources, which stays public, and change subscriptions |
@@ -281,7 +284,7 @@ The dashboard has these views:
 
 | View | Purpose |
 |---|---|
-| Login | Sign in or open the demo |
+| Login | Register, sign in or open the demo |
 | Timeline | Review tasks, evidence, changes and merge suggestions |
 | Notices | See the state of each submission, retry it or add a notice |
 | School sources | Subscribe and check whether a source is reachable |

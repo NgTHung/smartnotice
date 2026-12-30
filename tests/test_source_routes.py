@@ -114,7 +114,7 @@ def test_public_notices_never_reach_the_extractor_or_a_session(fast):
         pytest.fail("A public notice reached the extractor")
 
     with TestClient(create_app(extract=extract, schools=build())) as client:
-        token = client.post("/v1/sessions", json={}).json()["token"]
+        token = client.post("/v1/demo", json={"empty": True}).json()["token"]
         settle(client)
         board = client.get("/v1/timeline", headers={"Authorization": "Bearer " + token}).json()
         assert board["events"] == [] and board["changes"] == []

@@ -1,0 +1,317 @@
+"""Hold demo workspaces in memory and load account workspaces from encrypted storage."""
+
+import logging
+import secrets
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from threading import Lock
+from time import monotonic
+
+from .clients import MAX_SESSIONS, ClientLimit
+from .contracts import Board, Snapshot
+from .decisions import Predictor
+from .errors import Busy, Conflict, LoginRequired, SessionRequired, WorkspaceRequired
+from .feeds import FEEDS
+from .timeline import Timeline
+from .workspaces import AccountWorkspaces
+
+IDLE_SECONDS = 1800
+CACHE_SECONDS = 300  # An idle account timeline is read from storage again after this time.
+DEMO_PREFIX = "demo-"  # Distinguishes an ended demo from an ended login.
+logger = logging.getLogger(__name__)
+
+
+def origin(exc: BaseException) -> str:
+    """Name the type and location of an error, whose message can quote private text."""
+    frame = exc.__traceback__
+    while frame.tb_next:
+        frame = frame.tb_next
+    return f"{type(exc).__name__} at {frame.tb_frame.f_code.co_filename}:{frame.tb_lineno}"
+
+
+def calendar_path(token: str) -> str:
+    """Return the path under which calendar apps read the workspace with this token."""
+    return f"/calendar/{token}.ics"
+
+
+@dataclass
+class Workspace:
+    """Hold one timeline in memory with its lock and import claim.
+
+    A demo has a client address and no account. An account workspace keeps the snapshot
+    JSON last written to storage in `state`. A closed workspace accepts no further use.
+    """
+
+    tracker: Timeline
+    client: str | None = None
+    account: str | None = None
+    calendar: str | None = None
+    state: str = ""
+    lock: Lock = field(default_factory=Lock)
+    importing: bool = False
+    closed: bool = False
+    touched: float = field(default_factory=monotonic)
+
+    @contextmanager
+    def use(self) -> Iterator[Timeline]:
+        """Hold the workspace for one short read or update.
+
+        Raise SessionRequired for a closed demo and WorkspaceRequired for a deleted
+        account workspace.
+        """
+        with self.lock:
+            if self.closed:
+                raise WorkspaceRequired() if self.account else SessionRequired("Open a new demo")
+            yield self.tracker
+
+    def view(self) -> Board:
+        """Return the board with the calendar path. Callers hold the lock."""
+        path = calendar_path(self.calendar) if self.calendar else None
+        return self.tracker.board().model_copy(update={"calendar": path})
+
+    def idle(self, seconds: float) -> bool:
+        """Report idleness. A workspace that runs an import is in use."""
+        return not self.importing and monotonic() - self.touched >= seconds
+
+
+class Spaces:
+    """Find the workspace of a demo token or an account.
+
+    All logins of one account share one `Workspace`, so this class supports a single
+    process. Without storage, only demos are available.
+    """
+
+    def __init__(
+        self, predict: Predictor, limit: ClientLimit, storage: AccountWorkspaces | None = None
+    ) -> None:
+        self.predict = predict
+        self.limit = limit
+        self.storage = storage
+        self._demos: dict[str, Workspace] = {}
+        self._owned: dict[str, Workspace] = {}
+        self._guard = Lock()  # Protects both dicts, the limit and the import claims.
+        # Without this order, a slow read could cache a workspace deleted meanwhile.
+        self._loading = Lock()
+
+    def open_demo(self, client: str, *, empty: bool = False, replaces: str | None = None) -> str:
+        """Return the token of a new demo, with synthetic notices unless it is empty.
+
+        `replaces` names a demo to close once the new one is open. It does not count
+        toward the limits, and a failed start keeps it. Raise RateLimited or Busy when a
+        limit is reached.
+        """
+        with self._guard:
+            self.limit.admit(client, self._make_room(client, replaces))
+        token = DEMO_PREFIX + secrets.token_urlsafe(32)
+        try:
+            space = Workspace(Timeline(self.predict), client=client)
+            if not empty:
+                for source, feed in FEEDS.items():
+                    space.tracker.replay(feed[0])
+                    space.tracker.pending.extend([source] * (len(feed) - 1))
+            with self._guard:
+                self._make_room(client, replaces)
+                self._demos[token] = space
+                self._discard(replaces)
+        except Exception:
+            with self._guard:
+                self.limit.refund(client)
+            raise
+        return token
+
+    def _make_room(self, client: str, replaced: str | None) -> int:
+        """Return the client's other open demos, or raise if no further one fits."""
+        others = [space for token, space in self._demos.items() if token != replaced]
+        opened = sum(space.client == client for space in others)
+        self.limit.check(client, opened)
+        if len(others) >= MAX_SESSIONS:
+            raise Busy("Demo capacity reached")
+        return opened
+
+    def _discard(self, token: str | None) -> None:
+        # Callers hold the guard. The flag stops requests that already found the demo.
+        space = self._demos.pop(token, None)
+        if space:
+            space.closed = True
+
+    def demo(self, token: str) -> Workspace:
+        """Return an open demo, or raise SessionRequired."""
+        with self._guard:
+            space = self._demos.get(token)
+            if space is None or space.idle(IDLE_SECONDS):
+                self._discard(token)
+                raise SessionRequired("Open a new demo")
+            space.touched = monotonic()
+            return space
+
+    def close_demo(self, token: str) -> None:
+        """Discard a demo and its data."""
+        self.demo(token)
+        with self._guard:
+            self._discard(token)
+
+    def _cached(self, account: str) -> Workspace | None:
+        with self._guard:
+            space = self._owned.get(account)
+            if space:
+                space.touched = monotonic()
+            return space
+
+    def owned(self, account: str) -> Workspace:
+        """Return the account's workspace, or raise WorkspaceRequired if it has none."""
+        if space := self._cached(account):
+            return space
+        with self._loading:
+            if space := self._cached(account):
+                return space
+            state = self.storage.load(account)
+            if state is None:
+                raise WorkspaceRequired()
+            space = Workspace(
+                self._restore(state),
+                account=account,
+                calendar=self.storage.calendar(account),
+                state=state,
+            )
+            with self._guard:
+                self._owned[account] = space
+            return space
+
+    def _restore(self, state: str) -> Timeline:
+        return Timeline.restore(Snapshot.model_validate_json(state), self.predict)
+
+    def create(self, account: str, terms_version: int) -> Workspace:
+        """Store an empty workspace after the user accepted the storage notice.
+
+        An account that already has one keeps it.
+        """
+        with self._loading:
+            if self.storage.load(account) is None:
+                state = Timeline(self.predict).snapshot().model_dump_json()
+                try:
+                    self.storage.create(account, state, terms_version)
+                except ValueError:  # The operator deleted the account in the meantime.
+                    raise LoginRequired("Log in first") from None
+        return self.owned(account)
+
+    def delete(self, account: str) -> None:
+        """Delete the account's stored workspace. A running import can no longer save."""
+        with self._loading:
+            self.forget(account)
+            self.storage.delete(account)
+
+    def forget(self, account: str) -> None:
+        """Close the copy in memory after waiting for its current use."""
+        with self._guard:
+            space = self._owned.pop(account, None)
+        if space:
+            with space.lock:
+                space.closed = True
+
+    def publish(self, space: Workspace) -> Board:
+        """Save a changed account workspace and return its board. Callers hold its lock.
+
+        A failed save raises and restores the stored version, so memory never shows a
+        change that a restart would lose.
+        """
+        if space.account:
+            state = space.tracker.snapshot().model_dump_json()
+            if state != space.state:
+                try:
+                    saved = self.storage.save(space.account, state)
+                except Exception:
+                    space.tracker = self._restore(space.state)
+                    raise
+                if not saved:
+                    self._lost(space)
+                space.state = state
+        return space.view()
+
+    def _lost(self, space: Workspace) -> None:
+        """Close a workspace whose row another process deleted, and raise."""
+        space.closed = True
+        with self._guard:
+            if self._owned.get(space.account) is space:
+                del self._owned[space.account]
+        raise WorkspaceRequired()
+
+    def set_calendar(self, space: Workspace, *, replace: bool) -> str:
+        """Create or replace the calendar token and return its path.
+
+        Raise Conflict for a demo, for a second link and for a replacement without one.
+        """
+        with space.use():
+            if space.account is None:
+                raise Conflict("Log in to get a calendar link")
+            if bool(space.calendar) != replace:
+                raise Conflict("Create a link first" if replace else "A calendar link exists")
+            token = secrets.token_urlsafe(24)
+            if not self.storage.set_calendar(space.account, token):
+                self._lost(space)
+            space.calendar = token
+            return calendar_path(token)
+
+    def remove_calendar(self, space: Workspace) -> None:
+        """Disable the calendar link. Raise Conflict without one."""
+        with space.use():
+            if not space.calendar:
+                raise Conflict("No calendar link")
+            self.storage.set_calendar(space.account, None)
+            space.calendar = None
+
+    def adopt(self, space: Workspace, state: str, calendar: str) -> Board:
+        """Move a snapshot and its calendar token into an unused account workspace.
+
+        Raise Conflict if the workspace has a history.
+        """
+        with space.use() as tracker:
+            if tracker.changes:
+                raise Conflict("Only a timeline without tasks can take over a saved one")
+            restored = self._restore(state)
+            state = restored.snapshot().model_dump_json()
+            if not self.storage.replace(space.account, state, calendar):
+                self._lost(space)
+            space.tracker, space.state, space.calendar = restored, state, calendar
+            return space.view()
+
+    @contextmanager
+    def one_import(self, space: Workspace) -> Iterator[None]:
+        """Claim the workspace for one import, or raise Busy.
+
+        Claim before preparing the notice. Otherwise a later revision can commit first,
+        or a client retry can take a second extraction slot.
+        """
+        with self._guard:
+            if space.importing:
+                raise Busy("This workspace is importing a notice. Retry when it finishes.")
+            space.importing = True
+        try:
+            yield
+        finally:
+            with self._guard:
+                space.importing = False
+                space.touched = monotonic()
+
+    def expire(self) -> None:
+        """Discard idle demos and drop idle account workspaces from memory."""
+        with self._guard:
+            for token, space in list(self._demos.items()):
+                if space.idle(IDLE_SECONDS):
+                    self._discard(token)
+            for account, space in list(self._owned.items()):
+                if space.idle(CACHE_SECONDS):
+                    del self._owned[account]
+            self.limit.purge()
+
+    def clear(self) -> None:
+        """Forget everything in memory at shutdown."""
+        with self._guard:
+            self._demos.clear()
+            self._owned.clear()
+
+
+def log_storage_failure(exc: sqlite3.Error | OSError | ValueError) -> None:
+    """Record a storage failure without its message."""
+    logger.warning("storage_unavailable: %s", origin(exc))

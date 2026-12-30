@@ -10,6 +10,8 @@ from sqlite3 import Connection, IntegrityError
 from .database import connect, purge
 from .vault import Vault
 
+TERMS_VERSION = 1  # Raise it when the storage notice in the dashboard changes its meaning.
+
 
 def _state(account: str) -> str:
     return f"workspaces.state:{account}"
@@ -73,6 +75,18 @@ class AccountWorkspaces:
         with self._db() as db:
             query = "UPDATE workspaces SET state = ? WHERE account_id = ?"
             return db.execute(query, (sealed, account)).rowcount == 1
+
+    def replace(self, account: str, state: str, token: str) -> bool:
+        """Replace the snapshot and calendar token together; return False without a workspace."""
+        sealed = self.vault.seal(state, _state(account))
+        calendar = self.vault.seal(token, _calendar(account))
+        with self._db() as db:
+            cursor = db.execute(
+                "UPDATE workspaces SET state = ?, calendar_hash = ?, calendar = ?"
+                " WHERE account_id = ?",
+                (sealed, _hash(token), calendar, account),
+            )
+            return cursor.rowcount == 1
 
     def set_calendar(self, account: str, token: str | None) -> bool:
         """Replace or remove the calendar token; return False without a workspace.

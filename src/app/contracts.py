@@ -10,7 +10,9 @@ Source = Literal["web", "email"]
 ErrorCode = Literal[
     "session_required",
     "login_required",
+    "registration_closed",
     "invalid_credentials",
+    "workspace_required",
     "too_many_attempts",
     "not_found",
     "method_not_allowed",
@@ -42,7 +44,7 @@ Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 
 class LoginRequest(Record):
-    """Submit the credentials of an account created by an operator."""
+    """Submit the credentials of a new or existing account."""
 
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128, repr=False)
@@ -55,20 +57,52 @@ class Login(Record):
     expires_in: int
 
 
-class SessionRequest(Record):
-    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.
+class AuthOptions(Record):
+    """Report whether the service offers accounts, registration and which storage notice."""
 
-    Set replaces to the token of an open session to close it when the new one opens.
-    That session then does not count toward the session limits.
+    accounts: bool
+    registration: bool
+    terms_version: int
+
+
+class AccountInfo(Record):
+    """Name the account and report whether it accepted the storage notice."""
+
+    username: str
+    workspace: bool
+
+
+class PasswordConfirmation(Record):
+    """Repeat the password before the account is deleted."""
+
+    password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class StorageConsent(Record):
+    """Accept the version of the storage notice that the user has read."""
+
+    terms_version: int = Field(ge=1)
+
+
+class WorkspaceKey(Record):
+    """Name a workspace that an earlier version saved under a key."""
+
+    key: str = Field(min_length=16, max_length=64, repr=False)
+
+
+class DemoRequest(Record):
+    """Open a demo with the two synthetic feeds, or an empty one.
+
+    Set replaces to the token of an open demo to close it when the new one opens.
+    That demo then does not count toward the limits.
     """
 
-    demo: bool = False
-    key: str | None = Field(default=None, min_length=16, max_length=64)
+    empty: bool = False
     replaces: str | None = Field(default=None, min_length=1, max_length=64, repr=False)
 
 
-class Session(Record):
-    """Return the bearer secret once and the idle timeout in seconds."""
+class Demo(Record):
+    """Return the token of a temporary workspace once and its idle timeout in seconds."""
 
     token: str
     idle_seconds: int
@@ -323,7 +357,7 @@ class Change(Record):
 class Board(Record):
     """Return the current profile, dated then undated tasks, and ordered history.
 
-    `calendar` holds the subscription path after the user saves the workspace.
+    `calendar` holds the subscription path after the user creates a calendar link.
     """
 
     profile: Student
@@ -334,14 +368,13 @@ class Board(Record):
 
 
 class CalendarLink(Record):
-    """Return the subscription path and, once at creation, the workspace key."""
+    """Return the path that calendar apps subscribe to."""
 
     path: str
-    key: str | None = None
 
 
 class Snapshot(Record):
-    """Persist one saved workspace without raw source bytes or consent references."""
+    """Persist one account workspace without raw source bytes or consent references."""
 
     profile: Student
     events: list[Task]

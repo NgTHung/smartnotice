@@ -15,7 +15,7 @@ class TrackerError(Exception):
 
 
 class SessionRequired(TrackerError):
-    """Reject a missing, closed or expired session."""
+    """Reject a closed or expired demo."""
 
     status, code = 401, "session_required"
 
@@ -26,19 +26,25 @@ class LoginRequired(TrackerError):
     status, code = 401, "login_required"
 
 
+class RegistrationClosed(TrackerError):
+    """Refuse a new account where only the operator creates them."""
+
+    status, code = 403, "registration_closed"
+
+
 class InvalidCredentials(TrackerError):
-    """Reject a login without saying which part of it was wrong."""
+    """Reject a login or confirmation without saying which part of it was wrong."""
 
     status, code = 401, "invalid_credentials"
 
 
 class TooManyAttempts(TrackerError):
-    """Pause logins for one username or client address after too many attempts."""
+    """Pause logins, registrations or confirmations after too many attempts."""
 
     status, code = 429, "too_many_attempts"
 
     def __init__(self, retry_after: int):
-        super().__init__("Too many login attempts. Retry later.")
+        super().__init__("Too many attempts. Retry later.")
         self.retry_after = retry_after
 
 
@@ -49,7 +55,7 @@ class NotFound(TrackerError):
 
 
 class UnknownEvent(NotFound):
-    """Identify an event absent from the current session."""
+    """Identify an event absent from the current workspace."""
 
 
 class Conflict(TrackerError):
@@ -58,8 +64,17 @@ class Conflict(TrackerError):
     status, code = 409, "conflict"
 
 
+class WorkspaceRequired(Conflict):
+    """Report an account without a stored workspace."""
+
+    code = "workspace_required"
+
+    def __init__(self) -> None:
+        super().__init__("Accept the storage notice first")
+
+
 class SessionFull(Conflict):
-    """Reject an update that would exceed a session limit."""
+    """Reject an update that would exceed a workspace limit."""
 
     code = "session_full"
 
@@ -99,7 +114,7 @@ class Busy(TrackerError):
 
 
 class RateLimited(TrackerError):
-    """Refuse a client that holds or starts too many sessions."""
+    """Refuse a client that holds or starts too many demos."""
 
     status, code = 429, "rate_limited"
 
@@ -109,7 +124,7 @@ class RateLimited(TrackerError):
 
 
 class StorageUnavailable(TrackerError):
-    """Report that saving is disabled, full or failing."""
+    """Report that accounts are disabled, full or failing to load or save."""
 
     status, code = 503, "storage_unavailable"
 

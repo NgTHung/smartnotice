@@ -1,4 +1,5 @@
-import {request, startSession, connectWatcher, savedKey, rememberKey} from './api.js';
+import {request, openDemo, closeDemo, enter, logout, loggedIn, forgetLogin, copyToken, oldKey,
+  forgetOldKey} from './api.js';
 import {downloadCalendar, feedLinks} from './calendar.js';
 
 const $ = selector => document.querySelector(selector);
@@ -17,13 +18,15 @@ const answers = {yes: 'Có', no: 'Không', unsure: 'Chưa chắc'};
 const profileNames = {degree_level: 'Degree level', major: 'Major', program: 'Program', status: 'Study status'};
 let profileOptions;
 let board, selected, filter = 'All', timer, busy = false;
+// What the service offers, and the account behind the login of this tab.
+let service, account;
 // The opened task and the alerts it had, shown until the user leaves it.
 let viewed;
 
 function el(tag, className, ...children) {
   const node = document.createElement(tag);
   node.className = className;
-  node.append(...children);
+  node.append(...children.filter(child => child || child === 0));
   return node;
 }
 
@@ -49,12 +52,16 @@ async function run(action, message) {
     if (next) {
       board = next;
       modal.close();
+      show('workspace');
       render();
     }
     if (message) notify(message);
     return true;
   } catch (error) {
-    if (modal.open) $('.error').textContent = error.message;
+    if (error.code === 'login_required') showLogin('login', 'Your login ended. Log in again.');
+    else if (error.code === 'workspace_required' && loggedIn()) showStorageNotice();
+    else if (modal.open) $('#modal .error').textContent = error.message;
+    else if (!$('#welcome').hidden) $('#welcome .error').textContent = error.message;
     else notify(error.message);
     return false;
   } finally {
@@ -63,9 +70,27 @@ async function run(action, message) {
 }
 
 function dialog(title, ...body) {
-  $('.error').textContent = '';
+  $('#modal .error').textContent = '';
   $('#dialog-body').replaceChildren(el('h2', '', title), ...body);
-  modal.showModal();
+  if (!modal.open) modal.showModal();
+}
+
+function show(view) {
+  $('#welcome').hidden = view !== 'welcome';
+  $('#workspace').hidden = view !== 'workspace';
+  for (const id of ['#profile', '#import', '#account']) $(id).hidden = view !== 'workspace';
+}
+
+function welcome(title, ...body) {
+  if (modal.open) modal.close();
+  board = selected = viewed = null;
+  // The next person at this browser must not find the previous timeline in the page.
+  for (const id of ['#timeline', '#detail', '#counts', '#feeds', '#tabs']) $(id).replaceChildren();
+  filter = 'All';
+  $('#welcome .error').textContent = '';
+  $('#welcome-body').replaceChildren(el('h2', '', title), ...body.filter(Boolean));
+  $('#storage').textContent = 'SmartNotice';
+  show('welcome');
 }
 
 function form(submit, ...fields) {
@@ -294,9 +319,9 @@ function render() {
     'To review':open.filter(t => t.decision.label === 'UNCLEAR' || t.suggestion),
     Changed:events.filter(t => alertsOf(t).length),
     Closed:events.filter(t => t.status !== 'open')};
-  $('#mode').textContent = events.some(t => t.synthetic) ? 'Student workspace · Demo' : 'Student workspace';
-  $('#mode').textContent += board.calendar ? ' · Saved' : '';
-  $('#storage').textContent = board.calendar ? 'Saved workspace' : 'Session-only workspace';
+  const owned = loggedIn();
+  $('#mode').textContent = owned ? 'Signed in as ' + account : 'Demo · Invented notices';
+  $('#storage').textContent = owned ? 'Stored in your account' : 'Demo timeline, not stored';
   $('#counts').textContent = open.length + ' open tasks · ' + filters['To review'].length + ' need review · '
     + filters.Changed.length + ' changed';
   $('#profile').textContent = profile.cohort ? 'K' + String(profile.cohort).slice(-2) : 'Profile';
@@ -363,30 +388,18 @@ function editTask(task) {
     el('label','','Status',status), el('button','primary','Save task')));
 }
 
-function showKey(key, path) {
-  const {webcal} = feedLinks(path);
-  const field = Object.assign(el('input', ''), {readOnly: true, value: key, ariaLabel: 'Workspace key'});
-  const open = Object.assign(el('a', 'button primary', 'Open in calendar app'), {href: webcal});
-  dialog('Keep your workspace key', el('p', 'muted', 'This browser remembers the key. Copy it to open the ' +
-    'timeline elsewhere or to run tools/watch.py --workspace. It is shown only once.'), field,
-    el('div', 'actions', open, button('Copy key', () => run(() => navigator.clipboard.writeText(key), 'Key copied'))));
-}
+const refresh = (path, method) => async () => {
+  await request(path, method);
+  return request('timeline');
+};
 
 function calendarSection() {
   if (!board.calendar) {
-    const create = () => {
-      let link;
-      run(async () => {
-        link = await request('calendar', 'POST');
-        rememberKey(link.key);
-        return request('timeline');
-      }, 'Calendar link created').then(done => done && showKey(link.key, link.path));
-    };
     return el('div', 'block', el('h3', '', 'Calendar link'),
-      el('p', 'muted', 'Save this timeline on the server to get a link that calendar apps subscribe to. ' +
-        'Date changes then reach your calendar without another import. The server keeps your notices, ' +
-        'history and profile until you stop saving, or for 90 days without use.'),
-      el('div', 'actions', button('Save and create link', create, 'primary')));
+      el('p', 'muted', 'Create a link that calendar apps subscribe to. Date changes then reach your ' +
+        'calendar without another import.'),
+      el('div', 'actions', button('Create link', () => run(refresh('calendar', 'POST'),
+        'Link created').then(done => done && $('#account').onclick()), 'primary')));
   }
   const {http, webcal} = feedLinks(board.calendar);
   const open = Object.assign(el('a', 'button primary', 'Open in calendar app'), {href: webcal});
@@ -395,15 +408,8 @@ function calendarSection() {
     Object.assign(el('input', ''), {readOnly: true, value: http, ariaLabel: 'Calendar link'}),
     el('div', 'actions', open,
       button('Copy link', () => run(() => navigator.clipboard.writeText(http), 'Link copied')),
-      button('New link', () => run(async () => {
-        await request('calendar/rotate', 'POST');
-        return request('timeline');
-      }, 'Old link disabled')),
-      button('Stop saving', () => run(async () => {
-        await request('calendar', 'DELETE');
-        rememberKey(null);
-        return request('timeline');
-      }, 'Saved copy deleted'))));
+      button('New link', () => run(refresh('calendar/rotate', 'POST'), 'Old link disabled')),
+      button('Remove link', () => run(refresh('calendar', 'DELETE'), 'Calendar link removed'))));
 }
 
 $('#profile').onclick = () => run(async () => {
@@ -424,7 +430,7 @@ $('#import').onclick = () => {
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
-  dialog('Add notice',el('p','muted','Use synthetic web text. Keep the stream and action identical to revise a task. ' +
+  dialog('Add notice',el('p','muted','Use invented web text. Keep the stream and action identical to revise a task. ' +
     'Date fields start with Hạn, Bắt đầu or Diễn ra. A field such as Tạm hoãn or Hủy reports a change of plan.'),
     form(() => run(async () => {
       const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
@@ -466,31 +472,124 @@ const showSchools = () => run(async () => {
     el('div', 'school-list', ...list.map((source, i) => schoolSection(source, notices[i]))));
 });
 
-function reset(demo, key) {
-  return run(async () => {
-    const next = await startSession(demo, key);
-    if (key) rememberKey(key);
-    filter = 'All';
-    selected = null;
-    return next;
-  });
+const startDemo = empty => run(() => openDemo(empty));
+
+function field(label, name, options) {
+  return el('label', '', label, Object.assign(el('input', ''), {name, required: true, ...options}));
 }
 
-$('#session').onclick = () => {
-  const key = Object.assign(el('input', ''), {name: 'key', required: true, minLength: 16, ariaLabel: 'Workspace key'});
-  const content = el('div','',el('p','muted','Starting over closes this session. A saved workspace stays available with its key.'),
-    el('div','actions',button('Restart demo',() => reset(true)),button('Start empty',() => reset(false))),
-    calendarSection(),
-    el('div', 'block', el('h3', '', 'Open a saved workspace'),
-      form(data => reset(false, data.get('key').trim()), key, el('button', '', 'Open'))));
-  if (['localhost','127.0.0.1'].includes(location.hostname)) {
-    content.append(el('p','muted','Local watcher access grants control of this session. Paste the token only into tools/watch.py.'),
-      el('div','actions',button('Copy session token',() => run(async () => {
-        await connectWatcher();
-        modal.close();
-      }, 'Token copied'))));
+function showLogin(route, message = '') {
+  const creating = route === 'register';
+  const link = (text, target) => button(text, () => showLogin(target), 'link');
+  const password = field('Password', 'password', {type: 'password', maxLength: 128,
+    autocomplete: creating ? 'new-password' : 'current-password', ...(creating && {minLength: 12})});
+  const username = field('Username', 'username', {maxLength: 64, autocomplete: 'username', autocapitalize: 'none',
+    ...(creating && {minLength: 3, maxLength: 32, pattern: '[A-Za-z0-9._\\-]+'})});
+  welcome(creating ? 'Create an account' : 'Log in',
+    message && el('p', '', message),
+    creating && el('p', 'muted', 'Choose a name that does not identify you: 3 to 32 letters without accents, digits, ' +
+      '“.”, “_” or “-”. The password needs at least 12 characters. If you forget it, only the operator of this ' +
+      'service can reset it.'),
+    form(data => run(async () => {
+      await enter(route, data.get('username'), data.get('password'));
+      return openAccount();
+    }), username, password, el('button', 'primary', creating ? 'Create account' : 'Log in')),
+    service.registration && (creating ? el('p', 'muted', 'Already registered? ', link('Log in', 'login'))
+      : el('p', 'muted', 'New here? ', link('Create an account', 'register'))),
+    el('p', 'muted', 'Or ', button('try the demo', () => startDemo(false), 'link'),
+      ' with invented notices. It needs no account and stores nothing.'));
+}
+
+// Return the timeline of the logged-in account, or ask for consent to store one.
+async function openAccount() {
+  const {username, workspace} = await request('me');
+  account = username;
+  if (workspace) return request('timeline');
+  showStorageNotice();
+}
+
+// Raise TERMS_VERSION in workspaces.py when this text changes its meaning.
+function showStorageNotice() {
+  welcome('Store your timeline',
+    el('p', '', 'SmartNotice keeps your timeline on this server, so it opens on all your devices. It stores:'),
+    el('ul', '', el('li', '', 'the text of notices you add, after automatic removal of personal details'),
+      el('li', '', 'your tasks, their history and your answers'),
+      el('li', '', 'your student profile and calendar link')),
+    el('p', '', 'This data is encrypted on disk, but the operator of the server can read it. Automatic removal ' +
+      'can miss personal details, so check a notice before you add it.'),
+    el('p', '', 'The data is deleted 180 days after your last login, or at once when you delete it under Account. ' +
+      'Backups of the server can keep it longer. Your username and login times stay until you delete the account.'),
+    el('div', 'actions', button('Accept and continue', () => run(() =>
+      request('workspace', 'PUT', {terms_version: service.terms_version})).then(done => done && oldKey() && showMove()), 'primary'),
+    button('Log out', leave)));
+}
+
+const leave = () => run(async () => {
+  await logout();
+  showLogin('login');
+}, 'Logged out');
+
+function moveForm() {
+  const key = field('Workspace key', 'key', {minLength: 16, maxLength: 64, value: oldKey() || ''});
+  return form(data => run(async () => {
+    const next = await request('workspace/import', 'POST', {key: data.get('key').trim()});
+    forgetOldKey();
+    return next;
+  }, 'Timeline moved to your account'), key, el('button', 'primary', 'Move to my account'));
+}
+
+function showMove() {
+  dialog('Move your saved timeline', el('p', 'muted', 'This browser remembers a timeline that an earlier version ' +
+    'saved. Move it to your account now, or later from the Account menu while your timeline is empty.'), moveForm());
+}
+
+function confirmDataDeletion() {
+  dialog('Delete stored data', el('p', '', 'This deletes your tasks, their history, your profile and your calendar ' +
+    'link. It cannot be undone. Your account stays.'),
+    el('div', 'actions', button('Delete stored data', () => run(async () => {
+      await request('workspace', 'DELETE');
+      showStorageNotice();
+    }, 'Stored data deleted'), 'danger')));
+}
+
+function confirmAccountDeletion() {
+  dialog('Delete account', el('p', '', 'This deletes the account ' + account + ' and all its stored data. ' +
+    'It cannot be undone.'),
+    form(data => run(async () => {
+      await request('me', 'DELETE', {password: data.get('password')});
+      forgetLogin();
+      showLogin('login');
+    }, 'Account deleted'), field('Password', 'password', {type: 'password', autocomplete: 'current-password'}),
+    el('button', 'danger', 'Delete account')));
+}
+
+function watcherSection() {
+  if (!['localhost', '127.0.0.1'].includes(location.hostname)) return '';
+  return el('div', 'block', el('h3', '', 'Local watcher'),
+    el('p', 'muted', 'The token gives full access to this timeline. Paste it only into tools/watch.py.'),
+    el('div', 'actions', button('Copy token', () => run(async () => {
+      await copyToken();
+      modal.close();
+    }, 'Token copied'))));
+}
+
+$('#account').onclick = () => {
+  if (loggedIn()) {
+    dialog(account, el('div', 'actions', button('Log out', leave)), calendarSection(),
+      board.changes.length ? '' : el('div', 'block', el('h3', '', 'Move a saved timeline'), moveForm()),
+      watcherSection(),
+      el('div', 'block', el('h3', '', 'Your data'), el('div', 'actions',
+        button('Delete stored data', confirmDataDeletion, 'danger'),
+        button('Delete account', confirmAccountDeletion, 'danger'))));
+    return;
   }
-  dialog('Session tools',content);
+  dialog('Demo', el('p', 'muted', 'The demo ends when you leave the page or after 30 minutes without use.'),
+    el('div', 'actions', button('Restart demo', () => startDemo(false)), button('Start empty', () => startDemo(true))),
+    service.accounts ? el('div', 'block', el('h3', '', 'Keep a timeline'),
+      el('p', 'muted', 'An account stores your own timeline and gives you a calendar link.'),
+      el('div', 'actions', ...['login', 'register'].filter(r => r === 'login' || service.registration).map(route =>
+        button(route === 'login' ? 'Log in' : 'Create account', () => closeDemo().then(() => showLogin(route)))))) : '',
+    watcherSection());
 };
 $('.close').onclick = () => modal.close();
 // The close event fires late, so a dialog reopened in the meantime keeps its content.
@@ -499,26 +598,21 @@ modal.onclose = () => {
 };
 
 async function boot() {
-  if (busy) return;
-  let key = savedKey();
-  let failure = {message: ''};
-  const open = () => run(() => startSession(!key, key).catch(error => {
-    failure = error;
-    throw error;
-  }));
-  let opened = await open();
-  // Forget the key only when the server no longer has the workspace, not on a temporary failure.
-  if (!opened && key && failure.status === 404) {
-    rememberKey(key = null);
-    opened = await open();
-    if (opened) notify('The saved workspace expired or was deleted. A new demo opened.');
-  }
-  for (const id of ['#profile', '#import', '#session']) $(id).disabled = !opened;
-  if (opened) return;
-  $('#timeline').replaceChildren(
-    el('p', 'muted', key ? 'Your saved timeline could not be opened. This browser still remembers its key.'
-      : 'No timeline could be opened.'),
-    el('p', 'muted', failure.message),
+  let failure;
+  const opened = await run(async () => {
+    try {
+      service = await request('auth');
+      if (!service.accounts) return await openDemo(false);
+      if (loggedIn()) return await openAccount();
+      showLogin('login');
+    } catch (error) {
+      failure = error;
+      throw error;
+    }
+  });
+  // The other failures already show the login or the storage notice.
+  if (opened || ['login_required', 'workspace_required'].includes(failure?.code)) return;
+  welcome('SmartNotice did not open', el('p', 'muted', failure?.message || 'Request failed'),
     button('Try again', boot, 'primary'));
 }
 boot();

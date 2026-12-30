@@ -301,7 +301,7 @@ class Timeline:
     def _commit(self, updates: list[_Update], removed: tuple[str, ...] = ()) -> None:
         ids = (self.events.keys() - set(removed)) | {u.task.id for u in updates if u.store}
         if len(self.changes) + len(updates) > 300 or len(ids) > 60:
-            raise SessionFull("Session capacity reached. Start a new session.")
+            raise SessionFull("This timeline is full.")
         for update in updates:
             old = self.events.get(update.task.id)
             self.changes.append(
@@ -407,13 +407,13 @@ class Timeline:
         return _Update(assess(candidate, self.profile, self.predict), "revised", alerts)
 
     def accepts(self, stream: str, notice: Notice) -> bool:
-        """Return False for a replay. Raise if this session cannot take the notice."""
+        """Return False for a replay. Raise if this workspace cannot take the notice."""
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
         if _key(stream, notice) in self.seen:
             return False
         if len(self.seen) >= 300:
-            raise SessionFull("Snapshot limit reached. Start a new session.")
+            raise SessionFull("This timeline cannot take further notices.")
         return True
 
     def commit(self, stream: str, notice: Notice, annotation: Annotation) -> None:

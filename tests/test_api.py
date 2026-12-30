@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import api as service
+from smartnotice.app import spaces
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit
 from smartnotice.app.extraction import extract_demo
@@ -34,7 +35,7 @@ class HeldExtractor:
 
 
 def _open(client):
-    token = client.post("/v1/sessions", json={}).json()["token"]
+    token = client.post("/v1/demo", json={"empty": True}).json()["token"]
     return {"Authorization": "Bearer " + token}
 
 
@@ -84,7 +85,7 @@ def test_import_uses_the_profile_present_at_commit(held):
 
 def test_closed_session_rejects_a_finished_extraction(held):
     client, headers, extract, pending = held
-    assert client.delete("/v1/session", headers=headers).status_code == 204
+    assert client.delete("/v1/demo", headers=headers).status_code == 204
     extract.release[TEXT].set()
     response = pending.result(WAIT)
     assert response.status_code == 401
@@ -135,8 +136,8 @@ def test_import_is_claimed_before_the_notice_is_prepared(pool, monkeypatch):
 
 def test_session_survives_an_extraction_longer_than_the_idle_limit(held, monkeypatch):
     client, headers, extract, pending = held
-    now = service.monotonic()
-    monkeypatch.setattr(service, "monotonic", lambda: now + service.IDLE_SECONDS + 1)
+    now = spaces.monotonic()
+    monkeypatch.setattr(spaces, "monotonic", lambda: now + spaces.IDLE_SECONDS + 1)
     _open(client)
     extract.release[TEXT].set()
     assert pending.result(WAIT).status_code == 200
@@ -155,7 +156,7 @@ def test_full_extractor_rejects_work_without_blocking_demo_sessions(pool):
             response = _import(client, other)
             assert (response.status_code, response.json()["code"]) == (503, "busy")
             assert int(response.headers["retry-after"]) > 0
-            assert client.post("/v1/sessions", json={"demo": True}).status_code == 201
+            assert client.post("/v1/demo", json={}).status_code == 201
         finally:
             extract.release[TEXT].set()
         assert pending.result(WAIT).status_code == 200
@@ -242,7 +243,7 @@ def test_request_errors_carry_stable_codes():
         headers = _open(client)
         mail = {"kind": "email", "stream": "mail", "consent_ref": "synthetic"}
         cases = [
-            (client.get("/v1/timeline"), 401, "session_required"),
+            (client.get("/v1/timeline"), 401, "login_required"),
             (client.get("/missing"), 404, "not_found"),
             (client.delete("/health"), 405, "method_not_allowed"),
             (_import(client, headers, "Văn bản tự do"), 422, "invalid_input"),
@@ -292,5 +293,5 @@ def test_full_session_and_service_report_distinct_codes():
         assert (response.status_code, response.json()["code"]) == (409, "session_full")
         for _ in range(63):
             _open(client)
-        response = client.post("/v1/sessions", json={})
+        response = client.post("/v1/demo", json={})
         assert (response.status_code, response.json()["code"]) == (503, "busy")
