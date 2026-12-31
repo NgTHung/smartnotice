@@ -187,7 +187,9 @@ def test_the_file_holds_no_private_text_or_token(path, workspaces, owners, key_f
 
 
 def test_deleted_values_leave_the_file(path, workspaces, owners):
-    sealed = next(row[1] for row in rows(path, "workspaces") if row[0] == owners[0])
+    with connect(path) as db:
+        query = "SELECT state FROM workspaces WHERE account_id = ?"
+        (sealed,) = db.execute(query, (owners[0],)).fetchone()
     assert sealed in path.read_bytes()
     workspaces.delete(owners[0])
     assert sealed not in path.read_bytes()
@@ -327,6 +329,15 @@ def test_a_failed_write_leaves_no_key_file(monkeypatch, tmp_path):
     Vault.read(path)
 
 
+def test_a_new_key_is_on_disk_before_the_command_reports_success(monkeypatch, tmp_path):
+    path, synced = tmp_path / "data.key", []
+    fake = type("Os", (), vars(os) | {"fsync": lambda _: synced.append(path.read_bytes())})
+    with monkeypatch.context() as patch:
+        patch.setattr(vault_module, "os", fake)
+        create_key_file(path)
+    assert synced == [path.read_bytes()]
+
+
 @pytest.mark.skipif(os.name == "nt", reason="Windows does not use POSIX modes")
 def test_only_the_owner_can_read_the_key_and_the_database(path, key_file, owners):
     assert {file.stat().st_mode & 0o777 for file in (path, key_file)} == {0o600}
@@ -335,7 +346,8 @@ def test_only_the_owner_can_read_the_key_and_the_database(path, key_file, owners
 @pytest.fixture
 def settings(monkeypatch, path):
     monkeypatch.setenv("SMARTNOTICE_DATABASE", str(path))
-    monkeypatch.delenv("SMARTNOTICE_DATA_KEY_FILE", raising=False)
+    for name in ("SMARTNOTICE_DATA_KEY_FILE", "SMARTNOTICE_ACCOUNTS", "SMARTNOTICE_STORE"):
+        monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
 
@@ -415,6 +427,50 @@ def test_the_old_accounts_setting_is_reported_as_ignored(settings, tmp_path, cap
     settings.setenv("SMARTNOTICE_ACCOUNTS", str(tmp_path / "accounts.sqlite3"))
     assert open_from_env() is None
     assert "SMARTNOTICE_ACCOUNTS" in caplog.text and str(tmp_path) not in caplog.text
+
+
+@pytest.mark.parametrize("spelling", ["same", "indirect", "link"])
+@pytest.mark.parametrize("exists", [False, True])
+def test_the_database_and_the_store_cannot_be_one_file(settings, path, spelling, exists):
+    if exists or spelling == "link":
+        path.touch()
+    other = path
+    if spelling == "indirect":
+        other = path.parent / "folder" / ".." / path.name
+    elif spelling == "link":
+        other = path.with_name("link.sqlite3")
+        os.link(path, other)
+    settings.setenv("SMARTNOTICE_STORE", str(other))
+    for opened in (open_from_env, Accounts.without_key):
+        with pytest.raises(ValueError, match="SMARTNOTICE_DATABASE and SMARTNOTICE_STORE"):
+            opened()
+
+
+def test_an_old_accounts_file_beside_the_database_is_reported(settings, path, caplog):
+    path.with_name("accounts.sqlite3").touch()
+    assert open_from_env() is None
+    assert "accounts.sqlite3" in caplog.text and "password" in caplog.text
+
+
+def test_the_list_shows_which_accounts_use_a_key(tmp_path, path, accounts, owners, key_file):
+    other = tmp_path / "other.key"
+    create_key_file(other)
+    used, new = (file.read_text(encoding="ascii")[:8] for file in (key_file, other))
+    accounts.add("student-03", PASSWORD)
+    both = tmp_path / "both.key"
+    both.write_text(other.read_text() + key_file.read_text())
+    AccountWorkspaces(path, Vault.read(both), clock=accounts.clock).save(owners[1], STATE)
+    found = {row["username"]: row["data_keys"] for row in accounts.list()}
+    # The calendar token of the second account still needs the older key.
+    assert found == {ANN: [used], BINH: sorted([used, new]), "student-03": []}
+
+
+def test_large_values_follow_the_columns_that_cleanup_reads(path, accounts):
+    # SQLite reads through every earlier value of a row to reach a column.
+    accounts.add(ANN, PASSWORD)
+    with connect(path) as db:
+        names = [row[1] for row in db.execute("PRAGMA table_info(workspaces)")]
+    assert names[-2:] == ["calendar", "state"]
 
 
 @pytest.mark.parametrize("with_key", [False, True])

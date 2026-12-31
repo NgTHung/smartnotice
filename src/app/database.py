@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from . import store
 from .vault import ID_LENGTH, Vault, key_id
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,8 @@ RETENTION_SECONDS = 180 * 24 * 3600
 APPLICATION_ID = 0x536D4E6F  # Stored in the file, so other programs' databases are refused.
 SCHEMA_VERSION = 1  # Stored as user_version. Raise it with every change to SCHEMA.
 # Private tables reference the random account ID, so deleting an account deletes their
-# rows, and a later account with the same username does not inherit them.
+# rows, and a later account with the same username does not inherit them. Large values
+# stand last, because SQLite reads through the earlier values of a row to reach a column.
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY,
@@ -35,11 +37,11 @@ SCHEMA = (
     "CREATE INDEX IF NOT EXISTS logins_by_account ON logins (account_id)",
     """CREATE TABLE IF NOT EXISTS workspaces (
         account_id TEXT PRIMARY KEY REFERENCES accounts (id) ON DELETE CASCADE,
-        state BLOB NOT NULL,
+        terms_version INTEGER NOT NULL,
+        accepted REAL NOT NULL,
         calendar_hash TEXT UNIQUE,
         calendar BLOB,
-        terms_version INTEGER NOT NULL,
-        accepted REAL NOT NULL
+        state BLOB NOT NULL
     )""",
 )
 
@@ -123,11 +125,25 @@ def purge(db: sqlite3.Connection, now: float) -> None:
 def path_from_env() -> Path:
     """Return the path in `SMARTNOTICE_DATABASE`, by default under `data/tracker/`.
 
-    Log a warning when `SMARTNOTICE_ACCOUNTS` is set, because its file is no longer read.
+    Raise ValueError when `SMARTNOTICE_STORE` names the same file, because both formats
+    have a `workspaces` table. Log a warning when `SMARTNOTICE_ACCOUNTS` is set or an
+    `accounts.sqlite3` file is beside the database, because neither is read any more.
     """
+    path = Path(os.environ.get("SMARTNOTICE_DATABASE", "").strip() or DEFAULT_PATH)
+    saved = store.path_from_env()
+    if path.resolve() == saved.resolve() or (
+        path.exists() and saved.exists() and path.samefile(saved)
+    ):
+        raise ValueError("SMARTNOTICE_DATABASE and SMARTNOTICE_STORE must name different files")
     if os.environ.get("SMARTNOTICE_ACCOUNTS", "").strip():
         logger.warning("SMARTNOTICE_ACCOUNTS is ignored. Set SMARTNOTICE_DATABASE instead.")
-    return Path(os.environ.get("SMARTNOTICE_DATABASE", "").strip() or DEFAULT_PATH)
+    old = path.with_name("accounts.sqlite3")
+    if old.name != path.name and old.exists():
+        logger.warning(
+            "The accounts.sqlite3 file beside the database is no longer read. Create its accounts"
+            " again, then delete the file, because it holds password hashes."
+        )
+    return path
 
 
 def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vault] | None:
@@ -135,9 +151,9 @@ def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vaul
 
     Accounts need `SMARTNOTICE_DATA_KEY_FILE`. Raise ValueError when that file is
     invalid, when it lacks a key that the database uses, when it is not set although the
-    database holds accounts, or when the database has another format. With a valid key
-    file, delete expired workspaces first, because they no longer need their key. They
-    stay deleted when the key check then fails.
+    database holds accounts, or when `path_from_env` or `connect` refuses the file. With
+    a valid key file, delete expired workspaces first, because they no longer need their
+    key. They stay deleted when the key check then fails.
     """
     path = path_from_env()
     key_file = os.environ.get("SMARTNOTICE_DATA_KEY_FILE", "").strip()
@@ -145,7 +161,10 @@ def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vaul
         if path.exists():
             with connect(path) as db:
                 if db.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
-                    raise ValueError("The database holds accounts. Set SMARTNOTICE_DATA_KEY_FILE.")
+                    raise ValueError(
+                        "The database holds accounts. Set SMARTNOTICE_DATA_KEY_FILE. With Docker,"
+                        " also pass compose.accounts.yaml to every Compose command."
+                    )
         return None
     try:
         vault = Vault.read(Path(key_file))
@@ -163,6 +182,7 @@ def open_from_env(*, clock: Callable[[], float] = time.time) -> tuple[Path, Vaul
         if missing := [name for name in names if not vault.holds(name)]:
             raise ValueError(
                 "SMARTNOTICE_DATA_KEY_FILE lacks a key that the database uses."
-                f" Missing key IDs: {', '.join(missing)}"
+                f" Missing key IDs: {', '.join(missing)}. The command `smartnotice account list`"
+                " shows the accounts that use them."
             )
     return path, vault

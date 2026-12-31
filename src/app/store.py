@@ -17,6 +17,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS workspaces (
 )"""
 
 
+def path_from_env() -> Path:
+    """Return the path in `SMARTNOTICE_STORE`, by default under `data/tracker/`."""
+    return Path(os.environ.get("SMARTNOTICE_STORE", DEFAULT_PATH))
+
+
 class Store:
     """Find old workspaces by key hash and serve them by calendar token.
 
@@ -32,7 +37,7 @@ class Store:
     @classmethod
     def from_env(cls) -> "Store":
         """Use `SMARTNOTICE_STORE` as the file path, or `data/tracker/` under the cwd."""
-        return cls(Path(os.environ.get("SMARTNOTICE_STORE", DEFAULT_PATH)))
+        return cls(path_from_env())
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
