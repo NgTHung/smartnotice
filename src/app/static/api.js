@@ -1,71 +1,104 @@
-// The session secret stays in this tab's memory. No profile or source goes into a URL.
-let token;
-export let sessions = 0;  // Counts replaced sessions, so a late answer to an earlier one is ignored.
-const KEY = 'smartnotice.workspace';
+// A login lasts until this tab closes. A demo token stays in memory, and no secret goes into a URL.
+const LOGIN = 'smartnotice.login';
+const OLD_KEY = 'smartnotice.workspace';
+let demo = null;
+let login = read(sessionStorage, LOGIN);
 
-// Uvicorn and proxies can answer without JSON, for example at their connection limit.
-async function failure(response) {
-  const {detail} = await response.json().catch(() => ({}));
-  const fallback = response.status === 503 ? 'The service is busy. Retry shortly.' : 'Request failed';
-  return Object.assign(new Error(detail || fallback), {status: response.status});
-}
-
-export async function request(path, method = 'GET', body) {
-  const headers = {}, sent = token;
-  if (token) headers.Authorization = 'Bearer ' + token;
-  if (body) headers['Content-Type'] = 'application/json';
-  const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
-  if (response.status === 204) return;
-  if (!response.ok) {
-    // A late answer to an earlier session must not close the current one.
-    if (response.status === 401 && token === sent) token = null;
-    throw await failure(response);
-  }
-  return response.json();
-}
-
-export async function download(path) {
-  const response = await fetch('/v1/' + path, {headers: {Authorization: 'Bearer ' + token}});
-  if (!response.ok) throw await failure(response);
-  return response.blob();
-}
-
-export async function startSession(demo, key) {
-  // The server closes the current session only when the new one works: a mistyped key must not lose it.
-  const options = key ? {key} : {demo};
-  if (token) options.replaces = token;
-  token = (await request('sessions', 'POST', options)).token;
-  sessions += 1;  // The timeline below can fail, but the earlier session is already closed.
-  return request('timeline');
-}
-
-export function connectWatcher() {
-  return navigator.clipboard.writeText(token);
-}
-
-// A saved workspace key lets this browser reopen the timeline. Storage can be blocked.
-export function savedKey() {
+// Storage can be blocked. The login then ends when the page reloads.
+function read(area, name) {
   try {
-    return localStorage.getItem(KEY);
+    return area.getItem(name);
   } catch {
     return null;
   }
 }
 
-export function rememberKey(key) {
+function write(area, name, value) {
   try {
-    if (key) localStorage.setItem(KEY, key);
-    else localStorage.removeItem(KEY);
+    if (value) area.setItem(name, value);
+    else area.removeItem(name);
   } catch {
-    // The user can still paste the key into Session tools.
+    // The variables above still hold the current value.
   }
 }
 
+function setLogin(value) {
+  login = value;
+  write(sessionStorage, LOGIN, value);
+}
+
+// Compare it to ignore a late answer to an earlier demo or login.
+export const bearer = () => demo || login;
+export const loggedIn = () => !demo && Boolean(login);
+
+// Uvicorn and proxies can answer without JSON, for example at their connection limit.
+async function failure(response) {
+  const {detail, code} = await response.json().catch(() => ({}));
+  const fallback = response.status === 503 ? 'The service is busy. Retry shortly.' : 'Request failed';
+  return Object.assign(new Error(detail || fallback), {status: response.status, code});
+}
+
+async function send(path, method = 'GET', body) {
+  const headers = {}, sent = bearer();
+  if (sent) headers.Authorization = 'Bearer ' + sent;
+  if (body) headers['Content-Type'] = 'application/json';
+  const response = await fetch('/v1/' + path, {method, headers, body: JSON.stringify(body)});
+  if (response.ok) return response;
+  const error = await failure(response);
+  // A late answer to an earlier login must not end the current one.
+  if (bearer() !== sent) throw error;
+  // A wrong password also returns 401, but it does not end the login.
+  if (error.code === 'session_required') demo = null;
+  if (error.code === 'login_required') setLogin(null);
+  throw error;
+}
+
+export async function request(path, method, body) {
+  const response = await send(path, method, body);
+  return response.status === 204 ? undefined : response.json();
+}
+
+export async function download(path) {
+  return (await send(path)).blob();
+}
+
+// Open a demo. The server closes the previous one only when the new one works.
+export async function openDemo(empty) {
+  const options = {empty};
+  if (demo) options.replaces = demo;
+  demo = (await request('demo', 'POST', options)).token;
+  return request('timeline');
+}
+
+export async function closeDemo() {
+  if (demo) await request('demo', 'DELETE').catch(() => {}); // The server expires it independently.
+  demo = null;
+}
+
+// Log in or register, depending on the route.
+export async function enter(route, username, password) {
+  const {token} = await request('auth/' + route, 'POST', {username, password});
+  await closeDemo();
+  setLogin(token);
+}
+
+export async function logout() {
+  await request('auth/logout', 'POST');
+  setLogin(null);
+}
+
+export const forgetLogin = () => setLogin(null);
+export const copyToken = () => navigator.clipboard.writeText(bearer());
+
+// Earlier versions saved a timeline under a key that this browser remembers.
+export const oldKey = () => read(localStorage, OLD_KEY);
+export const forgetOldKey = () => write(localStorage, OLD_KEY, null);
+
 window.addEventListener('pagehide', () => {
-  if (!token) return;
-  fetch('/v1/session', {
-    method: 'DELETE', headers: {Authorization: 'Bearer ' + token}, keepalive: true
-  }).catch(() => {}); // The server expires abandoned sessions independently.
+  if (!demo) return;
+  fetch('/v1/demo', {
+    method: 'DELETE', headers: {Authorization: 'Bearer ' + demo}, keepalive: true
+  }).catch(() => {}); // The server expires abandoned demos independently.
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload();

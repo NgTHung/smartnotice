@@ -168,11 +168,13 @@ def test_a_disabled_account_has_no_readable_calendar(accounts, workspaces, owner
     assert workspaces.by_calendar(TOKEN) == STATE
 
 
-def test_a_running_service_deletes_expired_rows_without_a_login(path, accounts, owners, clock):
-    with TestClient(create_app(accounts=accounts)) as client:
+def test_a_running_service_deletes_expired_rows_without_a_login(
+    path, accounts, workspaces, owners, clock
+):
+    with TestClient(create_app(accounts=accounts, workspaces=workspaces)) as client:
         clock.now += RETENTION_SECONDS
-        # Opening a session runs the same cleanup as the periodic task.
-        assert client.post("/v1/sessions", json={}).status_code == 201
+        # Opening a demo runs the same cleanup as the periodic task.
+        assert client.post("/v1/demo", json={}).status_code == 201
     assert rows(path, "workspaces") == rows(path, "logins") == []
     assert len(rows(path, "accounts")) == 2
 
@@ -484,6 +486,19 @@ def test_a_database_of_an_older_version_is_refused_by_name(settings, path, key_f
     assert path.read_bytes() == before
 
 
+def test_a_version_1_database_is_upgraded_with_its_accounts(path, accounts, workspaces, owners):
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE accounts DROP COLUMN expires")
+        db.execute("PRAGMA user_version = 1")
+    db.close()
+    accounts.purge()
+    assert [account["username"] for account in accounts.list()] == [ANN, BINH]
+    assert workspaces.load(owners[0]) == STATE
+    accounts.add("student-03", PASSWORD, lifetime=60)
+    with connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+
+
 def test_a_database_of_a_later_version_is_refused(settings, path, accounts):
     accounts.add(ANN, PASSWORD)
     with sqlite3.connect(path) as db:
@@ -513,14 +528,17 @@ def test_a_file_of_another_program_is_refused_by_name(settings, path, key_file, 
     assert path.read_bytes() == before
 
 
-def test_a_database_replaced_while_the_service_runs_is_a_storage_failure(path, accounts):
+def test_a_database_replaced_while_the_service_runs_is_a_storage_failure(
+    path, accounts, workspaces
+):
     accounts.add(ANN, PASSWORD)
-    with TestClient(create_app(accounts=accounts), raise_server_exceptions=False) as client:
+    app = create_app(accounts=accounts, workspaces=workspaces)
+    with TestClient(app, raise_server_exceptions=False) as client:
         with sqlite3.connect(path) as db:
             db.execute("PRAGMA user_version = 99")
         db.close()
-        # Opening a session runs the periodic cleanup, which must survive the failure.
-        assert client.post("/v1/sessions", json={}).status_code == 201
+        # Opening a demo runs the periodic cleanup, which must survive the failure.
+        assert client.post("/v1/demo", json={}).status_code == 201
         login = client.post("/v1/auth/login", json={"username": ANN, "password": PASSWORD})
     assert (login.status_code, login.json()["code"]) == (503, "storage_unavailable")
 
@@ -535,12 +553,12 @@ def test_importing_the_factory_ignores_stored_accounts(tmp_path, path, owners):
     assert result.returncode == 0, result.stderr
 
 
-def start_service(tmp_path, **settings):
-    """Import the default service in a new process and try to log in."""
-    code = (
+def start_service(tmp_path, code=None, **settings):
+    """Import the default service in a new process and run code, by default a login."""
+    code = code or (
         "from fastapi.testclient import TestClient; from smartnotice.app.api import app; "
         "api = TestClient(app); "
-        "print(api.post('/v1/sessions', json={'demo': True}).status_code, "
+        "print(api.post('/v1/demo', json={}).status_code, "
         "api.post('/v1/auth/login', json={'username': 'nobody', 'password': 'x'}).status_code)"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("SMARTNOTICE_")}
@@ -569,10 +587,42 @@ def test_the_default_service_stops_when_accounts_have_no_key(tmp_path, path, own
     assert "SMARTNOTICE_DATA_KEY_FILE" in result.stderr.splitlines()[-1]
 
 
-def test_requiring_login_without_a_key_stops_the_service(tmp_path, path):
+def test_the_removed_login_setting_stops_the_service(tmp_path, path):
     result = start_service(tmp_path, SMARTNOTICE_DATABASE=str(path), SMARTNOTICE_REQUIRE_LOGIN="1")
     assert result.returncode == 1
-    assert "SMARTNOTICE_DATA_KEY_FILE" in result.stderr.splitlines()[-1]
+    assert "SMARTNOTICE_REQUIRE_LOGIN was removed" in result.stderr.splitlines()[-1]
+
+
+@pytest.mark.parametrize(
+    ("settings", "status"),
+    [
+        ({}, "201"),
+        ({"SMARTNOTICE_REGISTRATION": ""}, "201"),
+        ({"SMARTNOTICE_REGISTRATION": "0"}, "403"),
+        ({"SMARTNOTICE_REGISTRATION": "no"}, None),
+        ({"SMARTNOTICE_MAX_ACCOUNTS": "0"}, None),
+    ],
+)
+def test_the_default_service_registers_accounts_unless_told_otherwise(
+    tmp_path, path, key_file, settings, status
+):
+    code = (
+        "from fastapi.testclient import TestClient; from smartnotice.app.api import app; "
+        "body = {'username': 'student-03', 'password': 'an invented phrase'}; "
+        "print(TestClient(app).post('/v1/auth/register', json=body).status_code)"
+    )
+    result = start_service(
+        tmp_path,
+        code,
+        SMARTNOTICE_DATABASE=str(path),
+        SMARTNOTICE_DATA_KEY_FILE=str(key_file),
+        **settings,
+    )
+    if status:
+        assert result.stdout.strip() == status, result.stderr
+    else:
+        assert result.returncode == 1
+        assert next(iter(settings)) in result.stderr.splitlines()[-1]
 
 
 def test_the_cli_creates_a_key_and_needs_it_for_accounts(settings, tmp_path, path, capsys):

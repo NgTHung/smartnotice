@@ -18,10 +18,15 @@
     <div class="actions">
       <button id="profile">Profile</button>
       <button id="import" class="primary">＋ Add notice</button>
-      <button id="session" aria-label="Session tools" title="Session tools">•••</button>
+      <button id="account">Account</button>
     </div>
   </nav></header>
   <main>
+    <section id="welcome" hidden>
+      <div id="welcome-body"></div>
+      <p class="error" role="alert"></p>
+    </section>
+    <div id="workspace" hidden>
     <div class="intro">
       <div><div class="eyebrow" id="mode">Student workspace</div>
         <h1>My timeline</h1><div id="counts" class="muted" aria-live="polite"></div>
@@ -38,7 +43,8 @@
       </section>
       <aside id="detail" tabindex="-1" aria-label="Selected task"></aside>
     </div>
-    <footer><span id="storage">Session-only workspace</span> <span>·</span> <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI schema ↗</a></footer>
+    </div>
+    <footer><span id="storage">SmartNotice</span> <span>·</span> <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI schema ↗</a></footer>
   </main>
   <dialog id="modal">
     <button class="close" aria-label="Close">×</button>

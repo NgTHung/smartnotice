@@ -10,6 +10,8 @@ from sqlite3 import Connection, IntegrityError
 from .database import connect, purge
 from .vault import Vault
 
+TERMS_VERSION = 1  # Raise it when the storage notice in the dashboard changes its meaning.
+
 
 def _state(account: str) -> str:
     return f"workspaces.state:{account}"
@@ -26,8 +28,8 @@ def _hash(token: str) -> str:
 class AccountWorkspaces:
     """Read and change the workspace of one account at a time.
 
-    Every method except `by_calendar` takes the account ID from a checked login and
-    reaches that account's row only. The file holds the `Snapshot` document and the
+    Every method except `by_calendar` and `accounts` takes the account ID from a checked
+    login and reaches that account's row only. The file holds the `Snapshot` document and the
     calendar token encrypted, a hash of the token, and the version and time of the
     accepted storage terms. A workspace ends with its account, on `delete`, or 180 days
     after the last login. Damaged data and a lost key raise DecryptionError.
@@ -47,6 +49,8 @@ class AccountWorkspaces:
     def create(self, account: str, state: str, terms_version: int) -> None:
         """Store a first snapshot after the user accepted this version of the storage terms.
 
+        The account then no longer expires.
+
         Raise ValueError for an unknown account or one that already has a workspace.
         """
         sealed = self.vault.seal(state, _state(account))
@@ -57,6 +61,7 @@ class AccountWorkspaces:
                     " VALUES (?, ?, ?, ?)",
                     (account, sealed, terms_version, self.clock()),
                 )
+                db.execute("UPDATE accounts SET expires = NULL WHERE id = ?", (account,))
             except IntegrityError:
                 raise ValueError("Unknown account or existing workspace") from None
 
@@ -73,6 +78,18 @@ class AccountWorkspaces:
         with self._db() as db:
             query = "UPDATE workspaces SET state = ? WHERE account_id = ?"
             return db.execute(query, (sealed, account)).rowcount == 1
+
+    def replace(self, account: str, state: str, token: str) -> bool:
+        """Replace the snapshot and calendar token together; return False without a workspace."""
+        sealed = self.vault.seal(state, _state(account))
+        calendar = self.vault.seal(token, _calendar(account))
+        with self._db() as db:
+            cursor = db.execute(
+                "UPDATE workspaces SET state = ?, calendar_hash = ?, calendar = ?"
+                " WHERE account_id = ?",
+                (sealed, _hash(token), calendar, account),
+            )
+            return cursor.rowcount == 1
 
     def set_calendar(self, account: str, token: str | None) -> bool:
         """Replace or remove the calendar token; return False without a workspace.
@@ -106,6 +123,11 @@ class AccountWorkspaces:
             )
             row = db.execute(query, (_hash(token),)).fetchone()
         return self.vault.open(row[1], _state(row[0])) if row else None
+
+    def accounts(self) -> list[str]:
+        """Return the IDs of all accounts with a workspace."""
+        with self._db() as db:
+            return [account for (account,) in db.execute("SELECT account_id FROM workspaces")]
 
     def delete(self, account: str) -> None:
         """Remove the account's workspace and calendar token; the account remains."""

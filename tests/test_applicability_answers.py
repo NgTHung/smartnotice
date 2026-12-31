@@ -6,6 +6,7 @@ Every notice here is invented and uses the pipe-delimited demo format.
 import base64
 
 import pytest
+from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app.api import create_app
 from smartnotice.app.contracts import Answer, Merge, Snapshot, Student, Task, WebInput
@@ -33,32 +34,33 @@ def evidence(task, label):
 
 
 class Api:
-    """Hold one open session and post notices, answers and profiles to it."""
+    """Hold one empty demo and post notices, answers and profiles to it."""
 
     def __init__(self, client):
         self.client = client
-        token = client.post("/v1/sessions", json={}).json()["token"]
+        token = client.post("/v1/demo", json={"empty": True}).json()["token"]
         self.headers = {"Authorization": "Bearer " + token}
 
     def send(self, method, path, body=None):
         return self.client.request(method, path, json=body, headers=self.headers)
 
     def board(self):
-        return self.send("GET", "/v1/timeline").json()
+        return self.full(self.send("GET", "/v1/timeline"))
+
+    def full(self, response):
+        return expand(self.client, response, self.headers)
 
     def post(self, text, stream="course"):
         body = {"kind": "web", "stream": stream, "text": text}
         response = self.send("POST", "/v1/notices", body)
-        assert response.status_code == 200, response.text
-        return response.json()["events"]
+        return self.full(response)["events"]
 
     def mail(self, text, day):
         raw = f"Date: {day} 09:00:00 +0700\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}"
         eml = base64.b64encode(raw.encode()).decode()
         body = {"kind": "email", "stream": "thread", "consent_ref": "synthetic", "eml": eml}
         response = self.send("POST", "/v1/notices", body)
-        assert response.status_code == 200, response.text
-        return response.json()["events"]
+        return self.full(response)["events"]
 
     def try_answer(self, event, field, value):
         body = {"version": event["version"], "field": field, "value": value}
@@ -66,8 +68,7 @@ class Api:
 
     def answer(self, event, field, value):
         response = self.try_answer(event, field, value)
-        assert response.status_code == 200, response.text
-        return next(e for e in response.json()["events"] if e["id"] == event["id"])
+        return next(e for e in self.full(response)["events"] if e["id"] == event["id"])
 
 
 @pytest.fixture
@@ -167,8 +168,7 @@ def test_merge_keeps_the_target_answer_only(api):
     def merge(target, folded):
         body = {"version": folded["version"], "into": target["id"]}
         response = api.send("POST", f"/v1/events/{folded['id']}/merge", body)
-        assert response.status_code == 200, response.text
-        return next(e for e in response.json()["events"] if e["id"] == target["id"])
+        return next(e for e in api.full(response)["events"] if e["id"] == target["id"])
 
     (target,) = api.post(MATH, "faculty")
     folded = next(
@@ -193,7 +193,7 @@ def test_merge_keeps_the_target_answer_only(api):
 def test_profile_change_leaves_a_confirmed_task_decided(api):
     (event,) = api.post("Nộp đơn | K24")
     answered = api.answer(event, "applies", "no")
-    (after,) = api.send("PUT", "/v1/profile", {"cohort": 2024}).json()["events"]
+    (after,) = api.full(api.send("PUT", "/v1/profile", {"cohort": 2024}))["events"]
     assert after["decision"] == answered["decision"]
 
 
@@ -252,7 +252,7 @@ def test_workspace_saved_with_one_earlier_notice_still_loads():
 
 
 def test_profile_names_become_codes(api):
-    board = api.send("PUT", "/v1/profile", {"major": "Công nghệ thông tin"}).json()
+    board = api.full(api.send("PUT", "/v1/profile", {"major": "Công nghệ thông tin"}))
     assert board["profile"]["major"] == "CNTT"
 
 
@@ -332,7 +332,7 @@ def test_merge_keeps_the_evidence_of_the_folded_audience(api, last):
     events = api.mail(f"Nộp đơn | {last}", "Wed, 2 Dec 2026")
     mail = next(e for e in events if e["source"] == "email")
     body = {"version": mail["version"], "into": web["id"]}
-    (merged,) = api.send("POST", f"/v1/events/{mail['id']}/merge", body).json()["events"]
+    (merged,) = api.full(api.send("POST", f"/v1/events/{mail['id']}/merge", body))["events"]
     assert evidence(merged, "AUDIENCE") == merged["audience"] == ["K24"]
 
 
@@ -356,8 +356,7 @@ def check_refusal(task):
 def merge(api, folded, target):
     body = {"version": folded["version"], "into": target["id"]}
     response = api.send("POST", f"/v1/events/{folded['id']}/merge", body)
-    assert response.status_code == 200, response.text
-    return next(e for e in response.json()["events"] if e["id"] == target["id"])
+    return next(e for e in api.full(response)["events"] if e["id"] == target["id"])
 
 
 @pytest.mark.parametrize("last", ["Hạn 30/12/2026", "K24 | Hạn 30/12/2026"])
@@ -493,7 +492,7 @@ def test_mail_merged_into_a_web_task_keeps_its_audience(open_api):
     events = api.mail("Nộp đơn | Hạn 22/12/2026 | Nộp qua cổng", "Wed, 2 Dec 2026")
     mail = next(e for e in events if e["source"] == "email")
     body = {"version": mail["version"], "into": web["id"]}
-    (merged,) = api.send("POST", f"/v1/events/{mail['id']}/merge", body).json()["events"]
+    (merged,) = api.full(api.send("POST", f"/v1/events/{mail['id']}/merge", body))["events"]
     assert (merged["audience"], merged["channel"]) == (["K24"], ["Nộp qua cổng"])
     assert merged["decision"]["label"] == "NOT_APPLIES"
 
