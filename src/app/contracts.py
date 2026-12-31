@@ -349,6 +349,7 @@ class Evidence(Fields):
     review_dates: list[DateField] = []
     status_review: bool = False
     status_verified: bool = False
+    status_cue_hashes: list[str] = []
     cancellation_cue: bool = False
     postponement_cue: bool = False
     edited: list[DateField] = []

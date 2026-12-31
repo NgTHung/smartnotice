@@ -268,14 +268,24 @@ def _states_new_date(task: Evidence) -> bool:
     return False
 
 
-def _status_context(notice: Notice, sentence_ids: set[str], spans: list[Span]) -> str:
-    """Return evidence outside annotations so an action like Hủy học phần is not a cue."""
+def _status_context(
+    notice: Notice, sentence_ids: set[str], spans: list[Span]
+) -> tuple[str, list[str]]:
+    """Return masked evidence and hashes of sentences with cues outside annotations."""
     chars = list(notice.text)
     for span in spans:
         chars[span.start : span.end] = " " * (span.end - span.start)
-    return " ".join(
-        "".join(chars[s.start : s.end]) for s in notice.sentences if s.sentence_id in sentence_ids
-    ).casefold()
+    parts = []
+    cues = set()
+    for sentence in notice.sentences:
+        if sentence.sentence_id not in sentence_ids:
+            continue
+        masked = "".join(chars[sentence.start : sentence.end]).casefold()
+        parts.append(masked)
+        if CANCELLED.search(masked) or POSTPONED.search(masked):
+            # Compare the original sentence, independent of model spans or offsets.
+            cues.add(sha256(sentence.text.encode()).hexdigest())
+    return " ".join(parts), sorted(cues)
 
 
 def _source_status(text: str, dated: bool) -> tuple[SourceStatus, str | None]:
@@ -432,6 +442,12 @@ class Timeline:
                 changed_at = times.get(task.id) or datetime.now(UTC)
                 task = task.model_copy(update={"changed_at": changed_at})
             events[task.id] = task
+        pages = dict(snapshot.page_actions)
+        if not pages:
+            # The previous format stored the raw digest and insertion order in seen.
+            for stream, _, digest, reference in snapshot.seen:
+                owner = stream.removeprefix("bamibert:")
+                pages[f"{owner}:{digest[:20]}:{reference}"] = []
         return cls(
             predict,
             profile=snapshot.profile,
@@ -443,7 +459,7 @@ class Timeline:
             pending=list(snapshot.pending),
             aliases=aliases,
             wording_aliases=wording | snapshot.wording_aliases,
-            page_actions=dict(snapshot.page_actions),
+            page_actions=pages,
             latest=dict(snapshot.latest),
             confirmed_actions=dict(snapshot.confirmed_actions),
         )
@@ -613,8 +629,10 @@ class Timeline:
             and not new.edited
         )
         remote = new.extractor == "bamibert-space"
+        added_cues = set(new.status_cue_hashes).difference(old.status_cue_hashes)
         same_evidence = (
-            old.notice_stream == new.notice_stream
+            not added_cues
+            and old.notice_stream == new.notice_stream
             and _source_values(old) == _source_values(new)
             and old.cancellation_cue == new.cancellation_cue
             and old.postponement_cue == new.postponement_cue
@@ -635,11 +653,16 @@ class Timeline:
             and bool(old.event_text)
             and old.event_text == new.event_text
         )
-        if old.status_verified and (switching or same_evidence or repeated_text):
+        if (
+            old.status_verified
+            and (switching or same_evidence or repeated_text)
+            and (not added_cues or old.source_status == "cancelled")
+        ):
             new = new.model_copy(
                 update={
                     "source_status": old.source_status,
                     "status_verified": True,
+                    "status_cue_hashes": old.status_cue_hashes,
                     "status_review": False,
                     "status_text": None,
                 }
@@ -734,6 +757,7 @@ class Timeline:
             _source_values(candidate) == _source_values(old)
             and candidate.source_status == old.source_status
             and candidate.status_review == old.status_review
+            and candidate.status_cue_hashes == old.status_cue_hashes
             and candidate.review_dates == old.review_dates
             and candidate.status_text == old.status_text
         )
@@ -829,7 +853,7 @@ class Timeline:
         supplied = {self.aliases.get(owner, owner) for owner, _, _ in positions}
         if switching:
             current = self._current_actions(stream, notice)
-            if page not in self.page_actions:
+            if not positions:
                 # Older snapshots have version history but no action offsets.
                 supplied.update(
                     self.aliases.get(c.event_id, c.event_id)
@@ -840,16 +864,19 @@ class Timeline:
                 )
             # Compare offsets only on this exact page. A nested phrase can name
             # an action that has since moved to a different revision.
+            removed = {
+                notice.text[start:end].casefold() for owner, start, end in positions if not owner
+            }
             stale = [
                 (start, end)
                 for owner, start, end in positions
-                if self.aliases.get(owner, owner) not in current
+                if owner and self.aliases.get(owner, owner) not in current
             ]
             for key, group in list(groups.items()):
                 if key in current:
                     continue
                 actions = [spans[e.action_span_id] for e in group]
-                if any(
+                if any(a.text.casefold() in removed for a in actions) or any(
                     (start <= a.start and a.end <= end) or (a.start <= start and end <= a.end)
                     for a in actions
                     for start, end in stale
@@ -887,7 +914,7 @@ class Timeline:
             arguments = [arg for e in group for arg in e.arguments]
             sentence_ids = {sid for e in group for sid in e.evidence_sentence_ids}
             event_text = "\n".join(sentences[s] for s in sentences if s in sentence_ids)
-            context = _status_context(notice, sentence_ids | unlinked, annotation.spans)
+            context, cue_hashes = _status_context(notice, sentence_ids | unlinked, annotation.spans)
             review_dates = []
             status_review = False
             if remote:
@@ -919,6 +946,7 @@ class Timeline:
                 extraction_review=bool(review_dates),
                 review_dates=review_dates,
                 status_review=status_review,
+                status_cue_hashes=cue_hashes if remote else [],
                 cancellation_cue=remote and bool(CANCELLED.search(context)),
                 postponement_cue=remote and bool(POSTPONED.search(context)),
                 audience=[s.text for s in linked if s.label == "AUDIENCE"],

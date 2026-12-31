@@ -150,13 +150,14 @@ The workspace also stores `page_actions` with task IDs and half-open action offs
 per stream, document and reference date. When switching on an older page, a shorter
 or longer span inside or around a superseded action cannot create a duplicate.
 Snapshots saved before this index existed use the change history to identify tasks
-that the page supplied. They lack historical offsets for nested matches.
+that the page supplied. They recover import order from the saved sequence of seen notices. They lack historical offsets for nested matches.
 Switching extractors still runs when every known task on the page has moved on.
 A newly detected action can revise an existing task from another page subject
 to the reference-date check. When either publication date is missing or the dates
 match, the page first imported later takes precedence. Switching extractors does
 not change this order. After deletion the page retains only the removed action's
-offsets to prevent a switch from restoring it. Merging an older notice leaves the current page's
+offsets to block the same wording on replay. Distinct shorter actions inside a
+removed composite action can still be extracted. Merging an older notice leaves the current page's
 action offsets intact.
 Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
@@ -190,7 +191,10 @@ there is no pending status review returns 409. A task with `status_verified`
 keeps the user's verdict when switching extractors or repeating the same evidence.
 Across extractors, the tracker compares the task's evidence text because the two
 extractors may return different spans. A change elsewhere on the page alone does
-not reverse a verified cancellation.
+not reverse a verified cancellation. The tracker stores SHA-256 hashes of prepared
+sentences with cancellation or postponement cues in `status_cue_hashes`. A new
+cue sentence reopens review of a previously verified schedule and makes the
+calendar entry tentative. A change in unrelated text alone does not reopen it.
 The calendar exports a verified cancellation as `CANCELLED` and a postponement as
 `TENTATIVE`. An older client that acknowledges a cancellation or postponement cue
 without specifying the result leaves a previously scheduled event unconfirmed.

@@ -214,7 +214,7 @@ A submitted body must fit in 750,000 bytes and prepared text in 16,000 code poin
 | History entries | 1,500 | The oldest entries go, reassessments first. Each task keeps its newest entry. |
 | Known notices | 2,000 | The oldest is forgotten, so submitting it again counts as new. |
 
-A full timeline still accepts edits, answers, merges and profile changes. `Remove task` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task, so a watcher cannot add it again. A changed notice in the same stream adds the task as a new one.
+A full timeline still accepts edits, answers, merges and profile changes. `Remove task` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task with the same action wording. If a removed task combined several actions, another extractor can still return those actions separately. A changed notice in the same stream adds the task as a new one.
 
 For an account, the service also removes a task 90 days after its last date or its last history entry, whichever is later. It checks once a day and shortly after a start. Database backups keep removed tasks until the operator deletes the backups.
 

@@ -1106,3 +1106,55 @@ def test_switch_newer_undated_page_can_move_deadline(client, remote_import):
     )
     fee = next(t for t in board["events"] if t["action"] == "Nộp học phí")
     assert fee["due"] == "2026-12-27"
+
+
+@pytest.mark.parametrize("switch_local", [False, True])
+def test_new_cancellation_reopens_verified_schedule(client, remote_import, switch_local):
+    if switch_local:
+        action = "Nộp hồ sơ"
+        line = "Nộp hồ sơ | Hạn 25/12/2026"
+        first = line + "\nHội thảo | Hủy"
+        latest = line + "\nĐợt nộp hồ sơ này đã bị hủy."
+    else:
+        action = "nộp học phí"
+        first = "Sinh viên nộp học phí trước ngày 25/12/2026, quá hạn sẽ bị hủy kết quả đăng ký."
+        latest = first + "\nThông báo mới: đợt thu này đã bị hủy."
+    rows = [(action, [("25/12/2026", "2026-12-25")])]
+    task = remote_import(first, rows)["events"][0]
+    path = "/v1/events/" + task["id"]
+    response = client.post(
+        path + "/seen",
+        json=dict(version=task["version"], confirm_status_review=True, verified_status="scheduled"),
+    )
+    assert response.status_code == 200
+    if switch_local:
+        _post(client, first)
+    assert "STATUS:CONFIRMED" in client.get(path + "/calendar").text
+    board = remote_import(latest, rows)
+    updated = next(t for t in board["events"] if t["id"] == task["id"])
+    assert updated["status_review"] and not updated["status_verified"]
+    assert "STATUS:TENTATIVE" in client.get(path + "/calendar").text
+    checked = client.post(
+        path + "/seen",
+        json=dict(
+            version=updated["version"], confirm_status_review=True, verified_status="scheduled"
+        ),
+    )
+    assert checked.status_code == 200
+    assert remote_import(latest + "\nLiên hệ phòng đào tạo.", rows) == expand(client, checked)
+
+
+def test_removed_combined_action_allows_distinct_corrected_spans(client, remote_import):
+    page = "Đăng ký hội thảo và nộp học phí trước 25/12/2026 | K24"
+    task = _post(client, page)["events"][0]
+    assert (
+        client.delete("/v1/events/" + task["id"], params={"version": task["version"]}).status_code
+        == 200
+    )
+    board = remote_import(
+        page, [("Đăng ký hội thảo", []), ("nộp học phí", [("25/12/2026", "2026-12-25")])]
+    )
+    assert {t["action"]: t["due"] for t in board["events"]} == {
+        "Đăng ký hội thảo": None,
+        "nộp học phí": "2026-12-25",
+    }

@@ -191,3 +191,35 @@ def test_the_api_lists_tasks_without_evidence_and_removes_them():
         gone = client.get("/v1/changes")
         assert (gone.status_code, gone.json()["code"]) == (410, "history_removed")
         assert client.post("/v1/notices", json=body).json()["changed"] == []
+
+
+def test_pre_upgrade_snapshot_uses_seen_order_on_switch(tracker):
+    from smartnotice.app.bamibert import _annotation
+    from smartnotice.app.extraction import prepare_input
+
+    page = "Đăng ký hội thảo | Hạn 28/12/2026 | đồng thời nộp học phí trước 20/12/2026"
+    add(tracker, page)
+    add(tracker, "Nộp học phí | Hạn 27/12/2026")
+    saved = tracker.snapshot().model_dump_json(
+        exclude={"page_actions", "confirmed_actions", "wording_aliases"}
+    )
+    restored = Timeline.restore(Snapshot.model_validate_json(saved), demo_decision)
+    notice = prepare_input(WebInput(kind="web", stream="course", text=page), synthetic=True)
+
+    def span(text, label):
+        start = notice.text.index(text)
+        return dict(text=text, start=start, end=start + len(text), label=label)
+
+    event = dict(
+        action=span("nộp học phí", "ACTION"),
+        arguments=[
+            dict(
+                **span("20/12/2026", "TIME"),
+                role="DEADLINE",
+                date="2026-12-20",
+                inferred_year=False,
+            )
+        ],
+    )
+    restored.commit("course", notice, _annotation(notice, {"events": [event]}), remote=True)
+    assert restored.events[task_id(restored, "Nộp học phí")].due == date(2026, 12, 27)

@@ -1815,6 +1815,14 @@
             "title": "Status",
             "type": "string"
           },
+          "status_cue_hashes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Status Cue Hashes",
+            "type": "array"
+          },
           "status_review": {
             "default": false,
             "title": "Status Review",
