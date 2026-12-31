@@ -73,6 +73,7 @@ from .web_feed import WebFeed
 from .workspaces import AccountWorkspaces
 
 MAX_ACCOUNTS = 1000
+CLEANUP_SECONDS = 30
 PRUNE_SECONDS = 24 * 3600
 HTTP_CODES: dict[int, ErrorCode] = {404: "not_found", 405: "method_not_allowed"}
 HEADERS = {
@@ -169,7 +170,8 @@ def create_app(
                 if not slot.acquire(blocking=False):
                     raise Busy("The extractor is busy. Retry shortly.")
                 held.callback(slot.release)
-            return run_extractor(extract, notice)
+            with spaces.one_extraction(space):
+                return run_extractor(extract, notice)
 
     def import_notice(
         space: Workspace, stream: str, notice: Notice, *, current: bool = False
@@ -192,11 +194,14 @@ def create_app(
     async def cleanup():
         pruned = None
         while True:
-            await asyncio.sleep(30)
-            await asyncio.to_thread(expire)
-            if pruned is None or monotonic() - pruned >= PRUNE_SECONDS:
-                pruned = monotonic()
-                await asyncio.to_thread(spaces.prune, datetime.now(UTC).date())
+            await asyncio.sleep(CLEANUP_SECONDS)
+            try:
+                await asyncio.to_thread(expire)
+                if pruned is None or monotonic() - pruned >= PRUNE_SECONDS:
+                    await asyncio.to_thread(spaces.prune, datetime.now(UTC).date())
+                    pruned = monotonic()
+            except Exception as exc:  # The next cycle tries again.
+                logger.error("cleanup: %s", origin(exc))
 
     @asynccontextmanager
     async def lifespan(app):

@@ -107,6 +107,9 @@ def create_key_file(path: Path) -> None:
     try:
         with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as file:
             file.write(f"{_name(key)}:{base64.b64encode(key).decode()}\n")
+            # Data sealed with this key can reach the disk soon after this call returns.
+            file.flush()
+            os.fsync(file.fileno())
     except BaseException:
         path.unlink(missing_ok=True)  # O_EXCL ensures that this call created the file.
         raise

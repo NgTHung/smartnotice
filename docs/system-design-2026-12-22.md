@@ -91,7 +91,7 @@ A demo token opens a temporary workspace in memory. Expiry discards its data and
 |---|---|---|
 | Open demo workspaces | 32 by default, set by `SMARTNOTICE_CLIENT_SESSIONS` | 64 |
 | New demo workspaces | 600 per rolling hour by default, set by `SMARTNOTICE_CLIENT_STARTS` | Subject to the open workspace limit |
-| Demo submissions including manual retries | 120 per rolling hour by default, set by `SMARTNOTICE_DEMO_SUBMISSIONS` | At most one running extraction |
+| Extracted demo notices including manual retries | 120 per rolling hour by default, set by `SMARTNOTICE_DEMO_SUBMISSIONS` | At most one running extraction |
 | Unfinished demo notices, including delayed retries | 8 by default, set by `SMARTNOTICE_DEMO_PENDING` | 16 |
 
 Count IPv6 addresses by /64 and trust forwarded addresses only from the configured proxy. Check limits before accepting work. Return HTTP 429 with `Retry-After` on refusal. Opening a new workspace does not reset the hourly counts. People behind one router share an address. The submission default allows a class of 30 four notices each per hour. Step 2 adds the two `SMARTNOTICE_DEMO_` settings, so the operator can raise the limits before a demonstration. Their defaults are starting values. Check them with the selected model on the deployment host.
@@ -350,7 +350,7 @@ On 2026-12-23 the team agreed to follow the solutions proposed in this design. T
 | Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Self-host it on the project owner's server if the instructor accepts this. Otherwise choose a public cloud host. Either host needs an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both processes active before the public deployment. | Before step 1, ask the instructor and check HTTPS, the disk and key storage. Measure memory in step 2. |
 | May the course submission go without automatic school tasks and the mail agent? | Yes. Pasted text, `.eml` upload, supported URLs and the local watcher CLI cover the course target. | None |
 | Does the public deployment need a login? | Require it for stored data and keep the demo open. | None |
-| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | None |
+| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. Delete a registration after 12 hours if it never accepts the storage notice. | None |
 | May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | None |
 | Will each school allow Google app passwords or delegated `Mail.Read`? | Check each school's policy. Offer the `.eml` folder in the meantime. | The mail watcher's owner settles this before steps 6 and 7 |
 

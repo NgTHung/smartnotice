@@ -9,7 +9,7 @@ from threading import Event
 import pytest
 from boards import expand
 from fastapi.testclient import TestClient
-from smartnotice.app import account_routes, spaces
+from smartnotice.app import account_routes, api, spaces
 from smartnotice.app import accounts as module
 from smartnotice.app.accounts import LOGIN_SECONDS, Accounts
 from smartnotice.app.api import create_app
@@ -180,6 +180,25 @@ def test_the_number_of_registered_accounts_is_bounded(build):
         register(api).raise_for_status()
         refused(register(api, BINH), 503, "storage_unavailable")
         api.app.state.files["accounts"].add(BINH, PASSWORD)  # The operator is not limited.
+
+
+def test_a_registration_without_a_workspace_ends_with_its_first_login(build):
+    with TestClient(build(max_accounts=2)) as service:
+        files, clock = service.app.state.files, service.app.state.clock
+        register(service).raise_for_status()
+        deleted = join(service, BINH)
+        service.delete("/v1/workspace", headers=deleted).raise_for_status()
+        files["accounts"].add("student-03", PASSWORD)  # The operator's accounts have no expiry.
+        clock.now += LOGIN_SECONDS - 1
+        refused(register(service, "student-04"), 503, "storage_unavailable")
+        login(service).raise_for_status()  # A later login does not extend the account.
+        clock.now += 1
+        files["accounts"].purge()
+        kept = [account["username"] for account in files["accounts"].list()]
+        assert kept == [BINH, "student-03"]
+        refused(login(service), 401, "invalid_credentials")
+        files["accounts"].delete("student-03")
+        assert accept(service, bearer(register(service))).status_code == 200
 
 
 def test_nothing_is_stored_before_the_notice_is_accepted(client):
@@ -396,11 +415,12 @@ def save_old(app, state):
     db.close()
 
 
-def old_state(api):
+def old_state(api, texts=(TEXT,)):
     """Return the snapshot an earlier version would have saved for a used timeline."""
     headers = join(api, "earlier-user")
     api.put("/v1/profile", json={"cohort": 2024}, headers=headers).raise_for_status()
-    post(api, headers).raise_for_status()
+    for text in texts:
+        post(api, headers, text).raise_for_status()
     account = api.app.state.files["accounts"]
     owner = account.owner(module.token_hash(headers["Authorization"].split()[1]))
     return api.app.state.files["workspaces"].load(owner), board(api, headers)
@@ -436,6 +456,56 @@ def test_an_old_workspace_never_replaces_tasks(client):
     refused(move(client, headers), 409, "conflict")
     assert board(client, headers) == before
     assert client.get(f"/calendar/{FEED}.ics").status_code == 200
+
+
+def test_a_moved_timeline_fills_only_the_empty_fields_of_the_profile(client):
+    state, _ = old_state(client)  # Its profile holds the admission year 2024 only.
+    save_old(client.app, state)
+    headers = join(client)
+    client.put("/v1/profile", json={"major": "CNTT"}, headers=headers).raise_for_status()
+    move(client, headers).raise_for_status()
+    profile = board(client, headers)["profile"]
+    assert (profile["cohort"], profile["major"]) == (2024, "CNTT")
+
+
+def test_the_profile_of_the_account_decides_the_moved_tasks(client):
+    state, before = old_state(client)
+    assert before["events"][0]["decision"]["label"] == "APPLIES"
+    save_old(client.app, state)
+    headers = join(client)
+    client.put("/v1/profile", json={"cohort": 2025}, headers=headers).raise_for_status()
+    move(client, headers).raise_for_status()
+    after = board(client, headers)
+    assert after["profile"]["cohort"] == 2025
+    assert after["events"][0]["decision"]["label"] == "NOT_APPLIES"
+
+
+def test_a_moved_timeline_never_replaces_a_calendar_link(client):
+    state, _ = old_state(client)
+    save_old(client.app, state)
+    headers = join(client)
+    path = client.post("/v1/calendar", headers=headers).json()["path"]
+    refused(move(client, headers), 409, "conflict")
+    assert board(client, headers)["calendar"] == path
+    assert client.get(path).status_code == 200
+    assert client.get(f"/calendar/{FEED}.ics").status_code == 200
+    client.delete("/v1/calendar", headers=headers).raise_for_status()
+    assert move(client, headers).json()["calendar"] == f"/calendar/{FEED}.ics"
+
+
+def test_a_client_that_follows_changes_reloads_after_a_move(client):
+    state, before = old_state(client, (TEXT, LATER, TEXT.replace("18/", "24/")))
+    save_old(client.app, state)
+    headers = join(client)
+    (event,) = post(client, headers, LATER).json()["events"]
+    path = f"/v1/events/{event['id']}?version=1"
+    cursor = client.delete(path, headers=headers).json()["last_change"]
+    assert cursor < before["last_change"]
+    last = move(client, headers).json()["last_change"]
+    missed = client.get(f"/v1/changes?after={cursor}", headers=headers)
+    refused(missed, 410, "history_removed")
+    assert client.get(f"/v1/changes?after={last}", headers=headers).json() == []
+    assert board(client, headers)["changes"] == before["changes"]
 
 
 def test_guessing_old_workspace_keys_is_paused(client):
@@ -478,3 +548,40 @@ def test_an_unreadable_timeline_does_not_stop_the_cleanup(client, caplog):
     spaces.Spaces(demo_decision, ClientLimit(), files).prune(late)
     assert '"events":[]' in files.load(second)
     assert "storage_unavailable" in caplog.text and first not in caplog.text
+
+
+def test_a_storage_failure_does_not_end_the_cleanup(build, monkeypatch, caplog):
+    with TestClient(build()) as service:
+        join(service)
+    app = build()
+    storage = app.state.files["workspaces"]
+    pruned, list_accounts, calls = Event(), storage.accounts, []
+
+    def locked_once():
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("private-detail")
+        return list_accounts()
+
+    monkeypatch.setattr(api, "CLEANUP_SECONDS", 0.01)
+    monkeypatch.setattr(storage, "accounts", locked_once)
+    monkeypatch.setattr(spaces.Spaces, "_prune", lambda *args: pruned.set())
+    with TestClient(app):
+        assert pruned.wait(10)  # The next cycle repeats it, not the next day.
+    assert "OperationalError at" in caplog.text and "private-detail" not in caplog.text
+
+
+def test_an_unexpected_failure_does_not_end_the_cleanup(monkeypatch, caplog):
+    monkeypatch.setattr(api, "CLEANUP_SECONDS", 0.01)
+    again, calls = Event(), []
+
+    def broken(self):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("private-detail")
+        again.set()
+
+    monkeypatch.setattr(spaces.Spaces, "expire", broken)
+    with TestClient(create_app()):
+        assert again.wait(10)
+    assert "RuntimeError at" in caplog.text and "private-detail" not in caplog.text

@@ -397,6 +397,19 @@ class Timeline:
             latest=dict(snapshot.latest),
         )
 
+    def succeed(self, emptied: "Timeline") -> None:
+        """Take the place of a workspace without tasks, keeping the profile fields it has.
+
+        Its sequences are used up. A client that followed them must reload, because it has
+        not seen the changes of this timeline.
+        """
+        chosen = emptied.profile.model_dump(exclude_none=True)
+        if chosen:
+            self.replace_profile(self.profile.model_copy(update=chosen))
+        if emptied.last_change:
+            self.last_change = max(self.last_change, emptied.last_change) + 1
+            self.removed_change = self.last_change
+
     def _commit(self, updates: list[_Update], removed: tuple[str, ...] = ()) -> None:
         """Apply the updates together, or raise SessionFull if a growing timeline is full.
 

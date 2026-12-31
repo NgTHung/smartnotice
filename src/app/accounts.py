@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Lock
 
 from .database import connect, open_from_env, path_from_env, purge
+from .vault import ID_LENGTH, key_id
 
 LOGIN_SECONDS = 12 * 3600
 USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
@@ -116,8 +117,15 @@ class Accounts:
         with connect(self.path) as db:
             yield db
 
-    def add(self, username: str, password: str, *, limit: int | None = None) -> None:
-        """Create an account.
+    def add(
+        self,
+        username: str,
+        password: str,
+        *,
+        limit: int | None = None,
+        lifetime: float | None = None,
+    ) -> None:
+        """Create an account, which ends after `lifetime` seconds if it gets no workspace.
 
         Raise ValueError for an invalid username or password, AccountExists for a taken
         username, and AccountsFull if the database already holds `limit` accounts.
@@ -125,6 +133,8 @@ class Accounts:
         check_new_account(username, password)
         username = normalize_username(username)
         stored = _protect(password)
+        now = self.clock()
+        expires = None if lifetime is None else now + lifetime
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")  # Two registrations must not both take the last place.
             if limit is not None:
@@ -133,8 +143,9 @@ class Accounts:
                     raise AccountsFull("Account capacity reached")
             try:
                 db.execute(
-                    "INSERT INTO accounts (id, username, password, created) VALUES (?, ?, ?, ?)",
-                    (secrets.token_hex(16), username, stored, self.clock()),
+                    "INSERT INTO accounts (id, username, password, created, expires)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (secrets.token_hex(16), username, stored, now, expires),
                 )
             except sqlite3.IntegrityError:
                 raise AccountExists("Account already exists") from None
@@ -183,19 +194,27 @@ class Accounts:
             row = db.execute("SELECT username FROM accounts WHERE id = ?", (account,)).fetchone()
         return row[0] if row else None
 
-    def list(self) -> list[dict[str, str | bool]]:
-        """Return username, UTC creation time and disabled state, sorted by username."""
+    def list(self) -> list[dict[str, object]]:
+        """Return username, UTC creation time, disabled state and data key IDs by username.
+
+        `data_keys` lists the keys that the stored data of the account needs.
+        """
         if not self.path.exists():
             return []
         with self._db() as db:
-            rows = db.execute("SELECT username, created, disabled FROM accounts ORDER BY username")
+            rows = db.execute(
+                f"SELECT username, created, disabled, substr(state, 1, {ID_LENGTH}),"
+                f" substr(calendar, 1, {ID_LENGTH})"
+                " FROM accounts LEFT JOIN workspaces ON account_id = id ORDER BY username"
+            )
             return [
                 {
                     "username": username,
                     "created": datetime.fromtimestamp(created, UTC).isoformat(timespec="seconds"),
                     "disabled": bool(disabled),
+                    "data_keys": sorted({key_id(name) for name in names if name}),
                 }
-                for username, created, disabled in rows
+                for username, created, disabled, *names in rows
             ]
 
     def login(self, username: str, password: str) -> str | None:
@@ -236,7 +255,7 @@ class Accounts:
         return row[0] if row else None
 
     def purge(self) -> None:
-        """Delete ended logins and expired workspaces without waiting for the next access."""
+        """Delete ended logins, unused registrations and expired workspaces right away."""
         if self.path.exists():
             with self._db() as db:
                 purge(db, self.clock())

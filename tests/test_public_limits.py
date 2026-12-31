@@ -202,7 +202,7 @@ def send(client, opened, forwarded, text="Nộp đơn | K24"):
 def test_new_demos_do_not_reset_the_hourly_submissions():
     now = [0.0]
     client = proxied(ClientLimit(submissions=2, clock=lambda: now[0]))
-    for text in ("Nộp đơn | K24", "Văn bản tự do"):  # An unusable notice costs work too.
+    for text in ("Nộp đơn | K24", "Văn bản tự do"):  # Extracting an unusable notice counts too.
         send(client, start(client, "203.0.113.7"), "203.0.113.7", text)
     refused = send(client, start(client, "203.0.113.7"), "203.0.113.7")
     assert (refused.status_code, refused.json()["code"]) == (429, "rate_limited")
@@ -212,33 +212,43 @@ def test_new_demos_do_not_reset_the_hourly_submissions():
     assert send(client, start(client, "203.0.113.7"), "203.0.113.7").status_code == 200
 
 
+def test_repeated_notices_do_not_use_up_the_submissions():
+    client = proxied(ClientLimit(submissions=2))
+    opened = start(client, "203.0.113.7")
+    for _ in range(4):  # A watcher sends its whole folder at every poll.
+        for text in ("Nộp đơn | K24", "Nộp học phí | K24"):
+            assert send(client, opened, "203.0.113.7", text).status_code == 200
+    refused = send(client, opened, "203.0.113.7", "Đăng ký học phần | K24")
+    assert refused.json()["code"] == "rate_limited"
+
+
 def test_a_busy_service_does_not_use_up_the_submissions():
     limit = ClientLimit(submissions=1)
     space = spaces.Workspace(tracker=None, client="a")
     demos = spaces.Spaces(demo_decision, limit)
     for _ in range(3):
-        with pytest.raises(Busy), demos.one_submission(space):
+        with pytest.raises(Busy), demos.one_submission(space), demos.one_extraction(space):
             raise Busy("full")
-    with demos.one_submission(space):
+    with demos.one_submission(space), demos.one_extraction(space):
         assert limit.unfinished == {"a": 1}
     assert not limit.unfinished
-    with pytest.raises(RateLimited), demos.one_submission(space):
+    with pytest.raises(RateLimited), demos.one_extraction(space):
         pass
 
 
 def test_unfinished_submissions_are_limited_per_client_and_in_total(monkeypatch):
     monkeypatch.setattr(clients, "MAX_PENDING", 3)
     limit = ClientLimit(pending=2)
-    limit.submit("a")
-    limit.submit("a")
+    limit.begin("a")
+    limit.begin("a")
     with pytest.raises(RateLimited):
-        limit.submit("a")
-    limit.submit("b")
+        limit.begin("a")
+    limit.begin("b")
     with pytest.raises(Busy):
-        limit.submit("c")
+        limit.begin("c")
     limit.finish("a")
-    limit.submit("c")
-    assert len(limit.submitted["a"]) == 2
+    limit.begin("c")
+    assert limit.unfinished == {"a": 1, "b": 1, "c": 1}
 
 
 @pytest.mark.parametrize(
