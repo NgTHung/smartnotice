@@ -910,3 +910,99 @@ def test_verified_resumption_after_cancellation(client, remote_import):
     ).json()
     assert board["events"][0]["source_status"] == "scheduled"
     assert "STATUS:CONFIRMED" in client.get(url + "/calendar").text
+
+
+def _dated_page(client, text, day=10, stream="course"):
+    response = client.post(
+        "/v1/notices",
+        json=dict(kind="web", stream=stream, text=text, reference_date=f"2026-12-{day:02}"),
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("switch_first", [False, True])
+def test_verified_status_survives_local_import(client, remote_import, switch_first):
+    text = "Nộp hồ sơ | Hạn 25/12/2026\nHội thảo | Hủy"
+    board = remote_import(text, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])])
+    if switch_first:
+        board = _post(client, text)
+    task = next(t for t in board["events"] if t["action"] == "Nộp hồ sơ")
+    path = "/v1/events/" + task["id"]
+    result = client.post(
+        path + "/seen",
+        json=dict(version=task["version"], confirm_status_review=True, verified_status="cancelled"),
+    )
+    assert result.json()["events"][0]["source_status"] == "cancelled"
+    updated = _post(client, text.replace("Hội thảo", "Hội nghị") if switch_first else text)
+    task = next(t for t in updated["events"] if t["id"] == task["id"])
+    assert task["source_status"] == "cancelled" and "resumed" not in task["attention"]
+    assert "STATUS:CANCELLED" in client.get(path + "/calendar").text
+
+
+def test_switch_discovers_newer_deadline_for_existing_task(client, remote_import):
+    _dated_page(client, "Nộp học phí | Hạn 20/12/2026", 1)
+    page = "Đăng ký hội thảo | Hạn 28/12/2026 | đồng thời nộp học phí trước 25/12/2026"
+    _dated_page(client, page)
+    rows = [
+        ("Đăng ký hội thảo", [("28/12/2026", "2026-12-28")]),
+        ("nộp học phí", [("25/12/2026", "2026-12-25")]),
+    ]
+    board = remote_import(page, rows, reference_date="2026-12-10")
+    fee = next(t for t in board["events"] if t["action"] == "Nộp học phí")
+    assert fee["due"] == "2026-12-25"
+    assert board["changes"][-1]["kind"] == "revised"
+    assert remote_import(page, rows, reference_date="2026-12-10") == board
+
+
+def test_older_merge_preserves_current_page_for_switch(client, remote_import):
+    line = "Nộp hồ sơ | Hạn 20/12/2026"
+    target = _dated_page(client, line)["events"][0]
+    page = line + "\nĐăng ký hội thảo | Hạn 28/12/2026"
+    _dated_page(client, page)
+    source = next(
+        t for t in _dated_page(client, line, 1, "other")["events"] if t["stream"] == "other"
+    )
+    result = client.post(
+        "/v1/events/" + source["id"] + "/merge", json=dict(version=1, into=target["id"])
+    )
+    assert result.status_code == 200
+    board = remote_import(
+        page, [("Nộp hồ sơ", []), ("Đăng ký hội thảo", [])], reference_date="2026-12-10"
+    )
+    assert len(board["events"]) == 2 and all(
+        t["extractor"] == "bamibert-space" for t in board["events"]
+    )
+
+
+def test_switch_discovers_missing_action_on_superseded_page(client, remote_import):
+    page = "Nộp hồ sơ | Hạn 20/12/2026 | xem Đăng ký hội thảo"
+    _post(client, page)
+    _post(client, "Nộp hồ sơ | Hạn 27/12/2026")
+    board = remote_import(page, [("Nộp hồ sơ", []), ("Đăng ký hội thảo", [])])
+    assert {t["action"]: t["due"] for t in board["events"]} == {
+        "Nộp hồ sơ": "2026-12-27",
+        "Đăng ký hội thảo": None,
+    }
+
+
+def test_seen_rejects_discarded_verdict(client, remote_import):
+    task = remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])["events"][0]
+    path = "/v1/events/" + task["id"] + "/seen"
+    payload = dict(version=1, verified_status="cancelled")
+    assert client.post(path, json=payload).status_code == 422
+    payload["confirm_status_review"] = True
+    assert client.post(path, json=payload).status_code == 200
+    assert client.post(path, json=payload | {"version": 2}).status_code == 409
+
+
+def test_explicit_null_resolves_disputed_date(client, remote_import):
+    task = _conflicting_notice(remote_import)["events"][0]
+    path = "/v1/events/" + task["id"]
+    unchanged = client.patch(path, json=dict(version=1, status="open")).json()["events"][0]
+    assert unchanged["review_dates"] == ["due"]
+    result = client.patch(path, json=dict(version=2, due=None))
+    assert result.status_code == 200
+    task = result.json()["events"][0]
+    assert task["due"] is None and not task["review_dates"] and not task["extraction_review"]
+    assert client.patch(path, json=dict(version=3, due=None)).status_code == 422

@@ -455,17 +455,29 @@ class Timeline:
             and not new.edited
         )
         remote = new.extractor == "bamibert-space"
+        same_evidence = (
+            old.notice_stream == new.notice_stream
+            and _source_values(old) == _source_values(new)
+            and old.cancellation_cue == new.cancellation_cue
+            and old.postponement_cue == new.postponement_cue
+        )
         if (
             remote
             and not switching
             and old.extractor == new.extractor
-            and old.notice_stream == new.notice_stream
             and not new.edited
-            and _source_values(old) == _source_values(new)
-            and old.cancellation_cue == new.cancellation_cue
-            and old.postponement_cue == new.postponement_cue
+            and same_evidence
         ):
             return None
+        if old.status_verified and (switching or same_evidence):
+            new = new.model_copy(
+                update={
+                    "source_status": old.source_status,
+                    "status_verified": True,
+                    "status_review": False,
+                    "status_text": None,
+                }
+            )
         if old.status_review and new.source_status in {"scheduled", "unknown"}:
             values["status_review"] = True
         if remote and new.source_status == "unknown":
@@ -594,7 +606,8 @@ class Timeline:
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
         if _key(stream, notice, not remote) in self.seen:
-            return bool(self._current_actions(stream, notice))
+            # The other extractor can discover actions even on a superseded page.
+            return True
         known = _key(stream, notice, remote) in self.seen
         if known and not (current and self.latest.get(stream) != notice.raw_sha256):
             return False
@@ -637,8 +650,18 @@ class Timeline:
         current = {}
         page = f"{stream}:{notice.doc_id}:{notice.reference_date}"
         positions = set(self.page_actions.get(page, []))
+        supplied = {self.aliases.get(owner, owner) for owner, _, _ in positions}
         if switching:
             current = self._current_actions(stream, notice)
+            if page not in self.page_actions:
+                # Older snapshots have version history but no action offsets.
+                supplied.update(
+                    self.aliases.get(c.event_id, c.event_id)
+                    for c in self.changes
+                    if c.kind != "ignored"
+                    and c.after.doc_id == notice.doc_id
+                    and c.after.reference_date == notice.reference_date
+                )
             # Compare offsets only on this exact page. A nested phrase can name
             # an action that has since moved to a different revision.
             stale = [
@@ -665,7 +688,7 @@ class Timeline:
             event_id = matches.get(key, key)
             # A multi-action document may still be current for only some tasks.
             old = self.events.get(event_id)
-            if switching and old is not None and event_id not in current:
+            if switching and event_id in supplied and event_id not in current:
                 continue
             if len(group) > 1 and not remote:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
@@ -726,7 +749,7 @@ class Timeline:
                 self._revise(
                     old,
                     evidence,
-                    same_page=switching,
+                    same_page=event_id in current,
                 )
                 if old
                 else self._create(evidence)
@@ -770,6 +793,11 @@ class Timeline:
         """Record a user action without modifying the prepared source spans."""
         task = self._current(event_id, edit.version)
         changes = edit.model_dump(exclude_none=True, exclude={"version"})
+        for name in edit.model_fields_set.intersection(DATE_FIELDS):
+            if getattr(edit, name) is None:
+                if name not in task.review_dates:
+                    raise InvalidInput("Only a disputed date can be confirmed absent")
+                changes[name] = None
         if not changes:
             raise InvalidInput("Change the status or a date")
         if task.extraction_review and any(name in changes for name in DATE_FIELDS):
@@ -787,6 +815,8 @@ class Timeline:
     def acknowledge(self, event_id: str, ack: Seen) -> None:
         """Version a status confirmation because it can change calendar status."""
         task = self._current(event_id, ack.version)
+        if ack.verified_status is not None and not task.status_review:
+            raise Conflict("No status review is pending")
         if task.status_review and ack.confirm_status_review:
             status = ack.verified_status or task.source_status
             if (
@@ -801,6 +831,7 @@ class Timeline:
                     "status_review": False,
                     "version": task.version + 1,
                     "source_status": status,
+                    "status_verified": ack.verified_status is not None,
                     "status_text": task.status_text if status == task.source_status else None,
                 }
             )
@@ -857,13 +888,15 @@ class Timeline:
             }
         )
         update = self._revise(target, evidence)
-        if update is None or not update.store:
+        replaced = update is not None and update.store
+        if not replaced:
             update = _Update(target, "merged")
             update.task = target.model_copy(update={"version": target.version + 1})
         update.kind = "merged"
         self._commit([update], removed=(event_id,))
         self.confirmed_actions.pop(event_id, None)
-        self.confirmed_actions.pop(target.id, None)
+        if replaced:
+            self.confirmed_actions.pop(target.id, None)
         for alias, owner in self.aliases.items():
             if owner == event_id:
                 self.aliases[alias] = target.id

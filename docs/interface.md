@@ -147,14 +147,22 @@ Older workspaces without this field use the versioned task evidence.
 The workspace also stores `page_actions` with task IDs and half-open action offsets
 per stream, document and reference date. When switching on an older page, a shorter
 or longer span inside or around a superseded action cannot create a duplicate.
-Snapshots saved before this index existed load with an empty index. They lack
-historical offsets for pages that have since been replaced.
+Snapshots saved before this index existed use the change history to identify tasks
+that the page supplied. They lack historical offsets for nested matches.
+Switching extractors still runs when every known task on the page has moved on.
+A newly detected action can revise an existing task from another page subject
+to the reference-date check. Merging an older notice leaves the current page's
+action offsets intact.
 Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
 Repeated actions share one task. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
 list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
-or a checked confirmation box. A status-only edit leaves date conflicts open.
+or a checked confirmation box. For a disputed date, explicitly sending JSON
+`null` for the field confirms that no date applies. The dashboard offers this
+choice separately for each disputed field. A blank input alone sends no change.
+A null date outside the disputed fields returns 422. A status-only edit leaves
+date conflicts open.
 An omitted field keeps its review flag until confirmation or a clear replacement.
 A carried school status does not copy a quotation from another document.
 
@@ -172,6 +180,10 @@ school's earlier date for comparison with later notices. A new date after postpo
 or cancellation also needs a status check, even when the dates conflict. To record the school's verified status, POST the
 current `version`, `confirm_status_review: true` and `verified_status` to
 `/v1/events/{event_id}/seen`. Choose `scheduled`, `postponed` or `cancelled`.
+Sending a verdict without explicit confirmation returns 422. Sending one when
+there is no pending status review returns 409. A task with `status_verified`
+keeps the user's verdict when switching extractors or repeating the same evidence.
+A change elsewhere on the page alone does not reverse a verified cancellation.
 The calendar exports a verified cancellation as `CANCELLED` and a postponement as
 `TENTATIVE`. An older client that acknowledges a cancellation or postponement cue
 without specifying the result leaves a previously scheduled event unconfirmed.

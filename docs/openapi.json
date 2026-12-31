@@ -385,7 +385,7 @@
       },
       "Edit": {
         "additionalProperties": false,
-        "description": "Edit the current task status or override displayed dates.\n\nA corrected date stays until the source changes that same date.",
+        "description": "Edit the current task status or override displayed dates.\n\nA corrected date stays until the source changes that same date.\nExplicit null confirms the absence of a date only for a disputed field.",
         "properties": {
           "due": {
             "anyOf": [
@@ -1572,6 +1572,11 @@
               }
             ],
             "title": "Status Text"
+          },
+          "status_verified": {
+            "default": false,
+            "title": "Status Verified",
+            "type": "boolean"
           },
           "stream": {
             "pattern": "^[a-z0-9_-]{1,64}$",

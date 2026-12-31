@@ -182,6 +182,7 @@ class Edit(Record):
     """Edit the current task status or override displayed dates.
 
     A corrected date stays until the source changes that same date.
+    Explicit null confirms the absence of a date only for a disputed field.
     """
 
     version: int = Field(ge=1)
@@ -202,6 +203,12 @@ class Seen(Ack):
 
     confirm_status_review: bool = False
     verified_status: Literal["scheduled", "postponed", "cancelled"] | None = None
+
+    @model_validator(mode="after")
+    def _require_confirmation(self) -> "Seen":
+        if self.verified_status is not None and not self.confirm_status_review:
+            raise ValueError("A verified status requires confirm_status_review")
+        return self
 
 
 class Merge(Record):
@@ -305,6 +312,7 @@ class Evidence(Fields):
     extraction_review: bool = False
     review_dates: list[DateField] = []
     status_review: bool = False
+    status_verified: bool = False
     cancellation_cue: bool = False
     postponement_cue: bool = False
     edited: list[DateField] = []

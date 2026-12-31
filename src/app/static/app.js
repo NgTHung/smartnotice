@@ -451,14 +451,28 @@ function editTask(task) {
   const status = el('select','',...['open','done','cancelled'].map(s => new Option(s,s)));
   status.name = 'status';
   status.value = task.status;
-  const confirmations = inputs.filter(input => input.value && task.review_dates.includes(input.name))
-    .map(input => el('label', '', Object.assign(el('input', ''), {
-      type:'checkbox', name:'confirm-' + input.name
-    }), ' Confirm current ' + dateNames[input.name].toLowerCase() + ' (' + input.value + ')'));
+  const confirmations = [];
+  for (const input of inputs.filter(field => task.review_dates.includes(field.name))) {
+    const label = dateNames[input.name];
+    const keep = Object.assign(el('input', ''), {type:'checkbox', name:'confirm-' + input.name});
+    const absent = Object.assign(el('input', ''), {type:'checkbox', name:'absent-' + input.name});
+    if (input.value) {
+      confirmations.push(el('label', '', keep, ' Confirm current ' + label.toLowerCase() + ' (' + input.value + ')'));
+      input.oninput = () => { keep.checked = false; keep.disabled = input.value !== task[input.name]; };
+    }
+    absent.onchange = () => {
+      if (absent.checked) keep.checked = false;
+      keep.disabled = absent.checked || input.value !== task[input.name];
+      input.disabled = absent.checked;
+    };
+    confirmations.push(el('label', '', absent, ' Confirm no date for “' + label + '”'));
+  }
   dialog('Edit task', form(data => {
     const patch = {version:task.version, status:data.get('status')};
     for (const input of inputs) {
-      if (input.value && (input.value !== task[input.name] || data.has('confirm-' + input.name))) {
+      if (data.has('absent-' + input.name)) {
+        patch[input.name] = null;
+      } else if (input.value && (input.value !== task[input.name] || data.has('confirm-' + input.name))) {
         patch[input.name] = input.value;
       }
     }
