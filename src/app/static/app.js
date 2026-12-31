@@ -331,7 +331,10 @@ function eligibility(task) {
   };
   const direct = ['yes', 'no'].includes(task.confirmation);
   const open = task.decision.label === 'UNCLEAR' || task.decision.provider === 'student-checklist';
-  if (checklist && !checklist.outdated && !direct && open) {
+  if (task.decision.provider === 'mail-recipient') {
+    node.append(el('strong', '', 'Việc này áp dụng vì thư được gửi cho bạn.'),
+      el('div', 'actions', button('Không áp dụng cho tôi', () => sendAnswer(task, 'applies', 'no'))));
+  } else if (checklist && !checklist.outdated && !direct && open) {
     const change = () => {
       node.replaceChildren(...checklistForm(task, confirm));
       node.querySelector('input,button').focus();
@@ -360,16 +363,12 @@ function eligibility(task) {
 
 function decidedBy(task) {
   const automatic = ({provider, label, confidence}, named) => {
-    if (provider === 'mail-recipient') {
-      // An earlier version left mail with only a condition open.
-      return label === 'UNCLEAR' ? 'Thư không nêu đối tượng nhưng có điều kiện' : 'Áp dụng vì thư được gửi cho bạn';
-    }
+    if (provider === 'mail-recipient') return 'Áp dụng vì thư được gửi cho bạn';
     return provider + (named ? ' · ' + labels[label] : '')
       + (confidence == null ? '' : ' · ' + (confidence * 100).toFixed(1) + '%');
   };
   const own = {student: 'Bạn đã xác nhận', 'student-checklist': 'Theo câu trả lời của bạn'}[task.decision.provider];
-  if (!own) return automatic(task.decision);
-  return own + (task.prediction ? ' · ' + automatic(task.prediction, true) : '');
+  return (own || automatic(task.decision)) + (task.prediction ? ' · ' + automatic(task.prediction, true) : '');
 }
 
 // Load the selected task. The list has no evidence or history, because notices can be long.

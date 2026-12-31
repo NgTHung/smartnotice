@@ -471,7 +471,8 @@ def create_app(
     def answer(event_id: EventId, answer: Answer, space: Current) -> Board:
         """Store a profile value and rescore every task, or decide this task only.
 
-        `applies` takes yes, no or unsure for an unclear or already answered task.
+        `applies` takes yes, no or unsure for an unclear or already answered task, and for
+        mail that applies because it reached the student.
         Other fields must match the pending question.
         """
         with space.use() as tracker:
@@ -534,7 +535,8 @@ def create_app(
             state = store.by_feed(feed)
         if state is None:
             raise NotFound("Unknown calendar")
-        tasks = subscribed(Snapshot.model_validate_json(state).events)
+        saved = Timeline.restore(Snapshot.model_validate_json(state), predict)
+        tasks = subscribed(saved.events.values())
         return Response(calendar(tasks), media_type="text/calendar; charset=utf-8")
 
     app.mount("/", StaticFiles(directory=Path(__file__).with_name("static"), html=True))

@@ -283,9 +283,26 @@ def test_follow_up_mail_keeps_the_condition(api):
     assert task["channel"] == ["Nộp qua cổng"]
 
 
-def test_mail_has_no_question_and_takes_no_answer(api):
-    (task,) = api.mail("Nộp đơn | K24 | Nếu đủ tín chỉ", "Tue, 1 Dec 2026")
-    assert (task["decision"]["label"], task["question"]) == ("APPLIES", None)
+@pytest.mark.parametrize("text", ["Nộp đơn | K24 | Nếu đủ tín chỉ", "Nộp đơn | Nếu đủ tín chỉ"])
+def test_a_student_can_refuse_mail_that_applies_by_default(api, text):
+    (task,) = api.mail(text + " | Hạn 18/12/2026", "Tue, 1 Dec 2026")
+    assert (task["decision"]["provider"], task["question"]) == ("mail-recipient", None)
+    refused = api.answer(task, "applies", "no")
+    assert (refused["decision"]["label"], refused["decision"]["provider"]) == (
+        "NOT_APPLIES",
+        "student",
+    )
+    (revised,) = api.mail(text + " | Hạn 22/12/2026", "Wed, 2 Dec 2026")
+    assert (revised["due"], revised["decision"]["label"]) == ("2026-12-22", "NOT_APPLIES")
+    again = api.answer(revised, "applies", "unsure")
+    assert again["decision"] == task["decision"]
+    assert again["prediction"] == task["prediction"]
+
+
+@pytest.mark.parametrize("scores", [(0.98, 0.01, 0.01), (0.01, 0.98, 0.01)])
+def test_mail_that_the_model_decides_takes_no_answer(open_api, scores):
+    api = open_api(fixed(*scores))
+    (task,) = api.mail("Nộp đơn | K24", "Tue, 1 Dec 2026")
     assert api.try_answer(task, "applies", "no").status_code == 409
 
 

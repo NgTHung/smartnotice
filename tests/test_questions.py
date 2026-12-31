@@ -61,7 +61,7 @@ def test_mail_without_audience_applies_without_the_model(conditions):
     mail = evidence(source="email", audience=[], conditions=conditions)
     task = assess(mail, Student(cohort=2021), fail)
     assert (task.decision.label, task.decision.provider) == ("APPLIES", "mail-recipient")
-    assert task.question is None
+    assert (task.question, task.prediction) == (None, None)
 
 
 @pytest.mark.parametrize(
@@ -78,6 +78,15 @@ def test_mail_applies_unless_the_model_is_sure_that_it_does_not(scores, label, p
     task = assess(mail, Student(), fixed(*scores))
     assert (task.decision.label, task.decision.provider) == (label, provider)
     assert task.question is None
+    scored = fixed(*scores)({})
+    assert task.prediction == (scored if provider == "mail-recipient" else None)
+
+
+def test_the_scorer_result_of_mail_stays_after_the_student_answers():
+    mail = evidence(source="email", confirmation="no")
+    task = assess(mail, Student(), fixed(0.2, 0.7, 0.1))
+    assert (task.decision.label, task.decision.provider) == ("NOT_APPLIES", "student")
+    assert (task.prediction.label, task.prediction.lean) == ("UNCLEAR", "NOT_APPLIES")
 
 
 def test_web_without_audience_uses_the_model():

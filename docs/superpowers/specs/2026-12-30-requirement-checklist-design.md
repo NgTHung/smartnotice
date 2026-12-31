@@ -121,7 +121,7 @@ The checklist counts only after the student submits it, even when the profile an
 
 1. A direct `yes` or `no` to the whole task, with provider `student`.
 2. A submitted checklist that gives `APPLIES` or `NOT_APPLIES`, with provider `student-checklist`.
-3. Mail that names no audience, or that the model finds `UNCLEAR`, which gives `APPLIES` with provider `mail-recipient`. This replaces the narrower mail rule of the earlier design.
+3. Mail that names no audience, or that the model finds `UNCLEAR`, which gives `APPLIES` with provider `mail-recipient`. This replaces the narrower mail rule of the earlier design. `prediction` keeps the unclear result of the model, and the student can still answer `no`.
 4. The existing model rows.
 
 `prediction` keeps the automatic decision in cases 1 and 2. The task says "Theo câu trả lời của bạn" and lists the answers. The student can change them, or answer for the whole task instead. A profile change recalculates the items that the profile answers.
@@ -204,7 +204,7 @@ The team decides from that record whether to turn the feature on. This design se
 ## Know the limits
 
 - The feature has no effect on real pages until an extraction model is connected. The default extractor rejects ordinary prose. #41 connects BamiBERT and is open.
-- Forwarded mail and mail to a large list also apply when the model is unsure. The student can cancel or remove such a task.
+- Forwarded mail and mail to a large list also apply when the model is unsure. The student can answer that such a task does not apply, or cancel or remove it.
 - A wrong or missing task from the extractor leads to a wrong checklist or none.
 - This branch starts from #46, which is open and builds on #44.
 - `feat/frontend` rewrites the dashboard. Its owner needs to add the form.

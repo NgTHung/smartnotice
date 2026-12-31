@@ -338,7 +338,7 @@ docker compose -f compose.yaml -f compose.model.yaml up --build
 
 The [packaging record](../reports/validation-2026-12-25-applicability-model.md) lists the inputs and hashes of the current model. Its vocabulary comes from participant mail and web notices. Do not commit or share the directory before a person has reviewed that vocabulary for personal information.
 
-A stored timeline keeps its decisions when the setting changes, except that unclear mail applies. The next profile change rescores all of them, and a revised notice rescores its own task.
+A stored timeline keeps its decisions when the setting changes, except that unclear mail applies in the dashboard and in the calendar subscription. The next profile change rescores all of them, and a revised notice rescores its own task.
 
 ## Ask about unclear tasks
 
@@ -351,14 +351,14 @@ The first matching row decides a task. `provider` names its source.
 | Mail that names no audience, or whose scorer label is `UNCLEAR` | `APPLIES` | `mail-recipient` |
 | Any other task | The scorer's label | `lightgbm` or `demo-rules` |
 
-The mail row assumes that the school chose the recipients, so mail asks no question. Mail whose audience the scorer firmly excludes keeps `NOT_APPLIES`. A forwarded message, or one sent to a whole faculty, applies when the scorer is unsure.
+The mail row assumes that the school chose the recipients, so mail asks no question. Mail whose audience the scorer firmly excludes keeps `NOT_APPLIES`. A forwarded message, or one sent to a whole faculty, applies when the scorer is unsure. `prediction` then keeps the scorer's result, and the dashboard shows it beside the reason. The student can select `Không áp dụng cho tôi`, which sends `no` and removes the task from the calendar subscription.
 
 An unclear task asks one question:
 
 1. If the audience names a cohort, degree level, major, program or status that the profile lacks, it asks for that field. The answer updates the profile and rescores every task.
 2. Otherwise it quotes the audience and conditions and asks whether the task applies. This also happens when the profile already conflicts with the audience, or when the notice gives a study year without a date to convert it.
 
-`yes` and `no` decide that task only, replace a submitted checklist and stay in force after a profile change. `prediction` then keeps the automatic decision. `unsure` keeps the automatic decision and hides the question. An unclear task accepts an `applies` answer even while it asks for a profile field, and an answered task accepts a new one. Other tasks return 409.
+`yes` and `no` decide that task only, replace a submitted checklist and stay in force after a profile change. `prediction` then keeps the automatic decision, or the scorer's result for mail that the scorer found unclear. `unsure` keeps the automatic decision and hides the question. An unclear task accepts an `applies` answer even while it asks for a profile field. So does a task that `mail-recipient` decided, and an answered task accepts a new answer. Other tasks return 409.
 
 A revision keeps the answer while the audience and condition text is the same, ignoring case and spacing. New wording drops it, and the task is assessed again. The answer also ends when the same study year, such as `năm thứ hai`, can mean another admission year: in a new academic year, or when a notice dated from 1 July to 15 October leaves the academic year open. Two notices from that period in the same year count as the same meaning, so an answer given in early July stays after a notice from 10 October, even if a new academic year began between them. A merge keeps the answer of the target task and drops the answer of the folded one.
 

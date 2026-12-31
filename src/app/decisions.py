@@ -113,9 +113,11 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
 
     Mail normally reaches only the students it concerns, so it applies unless the predictor
     says that its audience excludes the student. Mail without an audience applies without a
-    call to the predictor. Mail never asks a question. The student's own yes or no
-    replaces the automatic decision, which moves to `prediction`. A submitted checklist
-    does the same when its answers settle the task. The predictor reads
+    call to the predictor. Mail never asks a question, but the student can still answer no.
+    `prediction` keeps an unsure predictor's result for mail. The student's own yes or no
+    replaces the automatic decision, which moves to `prediction` unless a predictor's
+    result is already there. A submitted checklist does the same when its answers settle
+    the task. The predictor reads
     a study year in the audience from the date of the notice that states it. A failing
     predictor raises ModelInvalidOutput or ModelUnavailable.
     """
@@ -130,6 +132,7 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         source_type=task.source,
         **profile.model_dump(),
     )
+    prediction = question = None
     if task.source == "email" and not task.audience:
         decision = MAIL_RECIPIENT
     else:
@@ -138,14 +141,13 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
             if not isinstance(decision, Decision):
                 raise TypeError("Expected a Decision")
         if task.source == "email" and decision.label == "UNCLEAR":
-            decision = MAIL_RECIPIENT
-    prediction = question = None
+            prediction, decision = decision, MAIL_RECIPIENT
     if task.confirmation in ("yes", "no"):
-        prediction = decision
+        prediction = prediction or decision
         label = "APPLIES" if task.confirmation == "yes" else "NOT_APPLIES"
         decision = Decision(label=label, provider="student")
     elif (label := _submitted_label(task, profile)) != "UNCLEAR":
-        prediction = decision
+        prediction = prediction or decision
         decision = Decision(label=label, provider="student-checklist")
     elif decision.label == "UNCLEAR" and task.confirmation is None:
         question = choose_question(task, row)

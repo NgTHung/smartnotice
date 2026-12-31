@@ -419,7 +419,8 @@ class Evidence(Fields):
 class Task(Evidence):
     """Show the current assessment separately from the source evidence.
 
-    `prediction` keeps the automatic decision when the student's answer replaced it.
+    `prediction` keeps the automatic decision when the student's answer replaced it, and
+    the scorer's result when unclear mail applies to its recipient.
     """
 
     decision: Decision

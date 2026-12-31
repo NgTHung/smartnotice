@@ -1728,7 +1728,7 @@
       },
       "Task": {
         "additionalProperties": false,
-        "description": "Show the current assessment separately from the source evidence.\n\n`prediction` keeps the automatic decision when the student's answer replaced it.",
+        "description": "Show the current assessment separately from the source evidence.\n\n`prediction` keeps the automatic decision when the student's answer replaced it, and\nthe scorer's result when unclear mail applies to its recipient.",
         "properties": {
           "action": {
             "title": "Action",
@@ -4335,7 +4335,7 @@
     },
     "/v1/events/{event_id}/answer": {
       "post": {
-        "description": "Store a profile value and rescore every task, or decide this task only.\n\n`applies` takes yes, no or unsure for an unclear or already answered task.\nOther fields must match the pending question.",
+        "description": "Store a profile value and rescore every task, or decide this task only.\n\n`applies` takes yes, no or unsure for an unclear or already answered task, and for\nmail that applies because it reached the student.\nOther fields must match the pending question.",
         "operationId": "answer_v1_events__event_id__answer_post",
         "parameters": [
           {

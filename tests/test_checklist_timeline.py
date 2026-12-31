@@ -320,7 +320,11 @@ def test_unclear_mail_from_an_older_snapshot_applies(tracker):
     for provider in ("lightgbm", "mail-recipient"):
         old["decision"] = {"label": "UNCLEAR", "provider": provider}
         restored = Timeline.restore(Snapshot.model_validate(saved), fail)
-        assert restored.events == tracker.events
+        (event,) = restored.events.values()
+        assert (event.decision, event.question) == (task.decision, None)
+        # The rule of an earlier version is no scorer result.
+        kept = event.prediction and event.prediction.provider
+        assert kept == ("lightgbm" if provider == "lightgbm" else None)
     for provider in ("lightgbm", "student"):
         old["decision"] = {"label": "NOT_APPLIES", "provider": provider}
         restored = Timeline.restore(Snapshot.model_validate(saved), fail)

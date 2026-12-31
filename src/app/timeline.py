@@ -367,7 +367,9 @@ class Timeline:
     def restore(cls, snapshot: Snapshot, predict: Predictor) -> "Timeline":
         """Rebuild a workspace from `snapshot` without rescoring stored decisions.
 
-        Unclear mail is the exception. An earlier version asked about it, but it applies.
+        Unclear mail is the exception. An earlier version asked about it, but it applies,
+        and `prediction` keeps the scorer's result. Every reader of a stored snapshot must
+        use this method, so that all of them show the same decisions.
         """
         times = {change.event_id: change.at for change in snapshot.changes}
         events = {}
@@ -376,7 +378,10 @@ class Timeline:
                 changed_at = times.get(task.id) or datetime.now(UTC)
                 task = task.model_copy(update={"changed_at": changed_at})
             if task.source == "email" and task.decision.label == "UNCLEAR":
-                update = {"decision": MAIL_RECIPIENT, "question": None}
+                scored = (
+                    task.decision if task.decision.provider != MAIL_RECIPIENT.provider else None
+                )
+                update = {"decision": MAIL_RECIPIENT, "question": None, "prediction": scored}
                 task = task.model_copy(update=update)
             events[task.id] = task
         return cls(
@@ -760,8 +765,8 @@ class Timeline:
         """Store a profile value, or the student's own decision about one task.
 
         A profile value needs a matching pending question. `applies` needs an
-        unclear task, an earlier answer to change or a decision by the checklist. Raise
-        Conflict otherwise.
+        unclear task, mail that applies only because it reached the student, an earlier
+        answer to change or a decision by the checklist. Raise Conflict otherwise.
         """
         task = self._current(event_id, answer.version)
         if answer.field != "applies":
@@ -769,7 +774,7 @@ class Timeline:
                 raise Conflict("No matching question is pending")
             self.replace_profile(self.profile.model_copy(update={answer.field: answer.value}))
             return
-        if task.confirmation is None:
+        if task.confirmation is None and task.decision.provider != MAIL_RECIPIENT.provider:
             self._require_open(task)
         if task.confirmation == answer.value:
             return
