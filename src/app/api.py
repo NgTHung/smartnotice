@@ -2,13 +2,11 @@
 
 import asyncio
 import logging
-import secrets
 import sqlite3
 from collections import deque
-from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import asdict, dataclass, field
-from hashlib import sha256
+from contextlib import ExitStack, asynccontextmanager, suppress
+from dataclasses import asdict
+from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -17,81 +15,69 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi import Path as PathParam
-from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from smartnotice.schemas import Annotation, Notice
 from starlette.exceptions import HTTPException
 
-from .accounts import (
-    LOGIN_SECONDS,
-    Accounts,
-    LoginThrottle,
-    login_required_from_env,
-    normalize_username,
-    token_hash,
-)
+from .account_routes import Credentials, account_router, address, login_checker
+from .accounts import Accounts
 from .bamibert import configured, extract_bamibert
-from .clients import MAX_SESSIONS, ClientLimit, client_key
+from .clients import ClientLimit
 from .contracts import (
     Ack,
     Answer,
     Board,
     CalendarLink,
     Change,
+    Demo,
+    DemoRequest,
     Edit,
     Error,
     ErrorCode,
-    Login,
-    LoginRequest,
     Merge,
     Option,
     ProfileField,
     SchoolNotice,
     SchoolSource,
     Seen,
-    Session,
-    SessionRequest,
     Snapshot,
     Source,
     Student,
     Submission,
+    TaskDetail,
 )
+from .database import open_from_env
 from .decisions import Predictor, demo_decision, predictor_from_env
 from .errors import (
     Busy,
-    Conflict,
-    InvalidCredentials,
     InvalidInput,
-    LoginRequired,
     ModelInvalidOutput,
     ModelUnavailable,
     NotFound,
     RateLimited,
-    SessionRequired,
     StorageUnavailable,
-    TooManyAttempts,
     TrackerError,
     UnknownEvent,
+    origin,
 )
 from .extraction import Extractor, extract_demo, prepare_input, run_extractor
-from .feeds import FEEDS
 from .ical import calendar, has_dates, subscribed
+from .model_processes import EXTRACTION_SECONDS, ModelProcesses
 from .questions import PROFILE_OPTIONS
-from .settings import flag_from_env
-from .store import Store, StoreFull
-from .timeline import Timeline
+from .settings import flag_from_env, refuse_removed_login_setting, whole_number_from_env
+from .spaces import DEMO_PREFIX, IDLE_SECONDS, Spaces, Workspace, log_storage_failure
+from .store import Store
+from .vault import DecryptionError
 from .web_feed import WebFeed
+from .workspaces import AccountWorkspaces
 
-IDLE_SECONDS = 1800
 REMOTE_IMPORTS_PER_HOUR = 12
 REMOTE_IMPORTS_PER_CLIENT = 4
-MAX_ACCOUNT_SESSIONS = 8
-MAX_PASSWORD_CHECKS = 4  # Each check holds 16 MiB and a worker thread.
-LOGIN_WAIT_SECONDS = 3
-ADDRESS_ATTEMPTS = 100  # Per 15 minutes. A class can share one address.
+MAX_ACCOUNTS = 1000
+CLEANUP_SECONDS = 30
+PRUNE_SECONDS = 24 * 3600
 HTTP_CODES: dict[int, ErrorCode] = {404: "not_found", 405: "method_not_allowed"}
 HEADERS = {
     "Cache-Control": "no-store",
@@ -106,69 +92,7 @@ API_REFERENCE = ("/docs", "/redoc")  # These pages load scripts from a CDN.
 logger = logging.getLogger(__name__)
 EventId = Annotated[str, PathParam(pattern="^[a-f0-9]{20}$")]
 FeedToken = Annotated[str, PathParam(pattern="^[A-Za-z0-9_-]{32}$")]
-Credentials = Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 ICS = {200: {"description": "iCalendar text", "content": {"text/calendar": {}}}}
-
-
-@dataclass
-class _Workspace:
-    """Share one timeline, its lock and its claims between sessions.
-
-    claims holds "import" while a notice is imported and "page" while a school page is
-    read for this workspace.
-    """
-
-    tracker: Timeline
-    lock: Lock = field(default_factory=Lock)
-    claims: set[str] = field(default_factory=set)
-    key_hash: str | None = None
-    feed: str | None = None
-    state: str | None = None  # The snapshot JSON last written to the store.
-
-
-@dataclass
-class _SessionState:
-    workspace: _Workspace
-    client: str
-    login: str | None = None  # The login token hash when the service requires login.
-    account: str | None = None
-    touched: float = field(default_factory=monotonic)
-    closed: bool = False
-
-    @contextmanager
-    def use(self) -> Iterator[_Workspace]:
-        """Hold the workspace for one short read or update."""
-        with self.workspace.lock:
-            if self.closed:
-                raise SessionRequired("Start a new session")
-            yield self.workspace
-
-    def expired(self) -> bool:
-        """Report idleness. A session whose workspace imports or reads a page is in use."""
-        return not self.workspace.claims and monotonic() - self.touched >= IDLE_SECONDS
-
-
-def _hash(key: str) -> str:
-    return sha256(key.encode()).hexdigest()
-
-
-def _path(feed: str) -> str:
-    return f"/calendar/{feed}.ics"
-
-
-def _view(space: _Workspace) -> Board:
-    path = _path(space.feed) if space.feed else None
-    return space.tracker.board().model_copy(
-        update={"calendar": path, "bamibert_available": configured()}
-    )
-
-
-def _origin(exc: BaseException) -> str:
-    # Exception messages can quote submitted text, so name the type and location only.
-    frame = exc.__traceback__
-    while frame.tb_next:
-        frame = frame.tb_next
-    return f"{type(exc).__name__} at {frame.tb_frame.f_code.co_filename}:{frame.tb_lineno}"
 
 
 def _failure(status: int, code: ErrorCode, detail: str, headers=None) -> JSONResponse:
@@ -178,238 +102,169 @@ def _failure(status: int, code: ErrorCode, detail: str, headers=None) -> JSONRes
 def create_app(
     *,
     extract: Extractor = extract_demo,
+    models: ModelProcesses | None = None,
     predict: Predictor = demo_decision,
     max_extractions: int = 2,
-    store: Store | None = None,
     accounts: Accounts | None = None,
-    require_login: bool = False,
+    workspaces: AccountWorkspaces | None = None,
+    registration: bool = True,
+    max_accounts: int = MAX_ACCOUNTS,
+    store: Store | None = None,
     schools: WebFeed | None = None,
     clients: ClientLimit | None = None,
     api_reference: bool = False,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
-    Local and remote extraction each get max_extractions slots. Each workspace
-    runs one import at a time. Further submissions receive a retryable error, which keeps worker
-    threads available.
-    Synthetic feeds always use the demo extractor.
+    Local and BamiBERT imports each have max_extractions slots, one import per
+    workspace, and at most one of them comes from a demo. Further submissions receive a
+    retryable error, which keeps worker threads available. Synthetic feeds always use the
+    demo extractor.
 
-    Without store, every workspace lives only in memory and saving reports
-    storage_unavailable. With store, a user can save a workspace and subscribe to
-    its calendar URL; sessions opened with the same key share one workspace.
+    models runs the extractor in separate processes instead of extract, and the app
+    starts and stops them. Use it for a real model, because nothing can stop a call to
+    extract that hangs. models start once, so the app then supports a single lifespan.
 
-    With accounts, users can log in and out. With require_login, every new session
-    needs a login token and ends with that login. Calendar URLs stay readable
-    without one, because calendar apps cannot send it. Logins are limited per
-    username and client address, and open sessions per account.
+    accounts and workspaces belong together and use one database. With them, users
+    register, log in and own one stored workspace each, which all their logins share.
+    registration lets visitors create accounts until max_accounts exist. Without them,
+    the service offers only demos, which live in memory. Calendar URLs need no login,
+    because calendar apps cannot send one.
+
+    store holds workspaces that earlier versions saved under a key. Their calendars stay
+    readable, and a user can move one to an account.
 
     With schools, the app starts and stops the polling threads and lists the public
     notices. A feed starts once, so the app then supports a single lifespan. These
     notices reach neither the extractor nor a workspace unless a user submits the URL.
 
-    clients bounds the sessions of each network address, by default with ClientLimit().
+    clients bounds the demos of each network address, by default with ClientLimit().
 
     api_reference serves the Swagger and ReDoc pages. They run scripts from a CDN on
     the dashboard's origin, so keep them off in a public deployment. /openapi.json is
     always served.
     """
-    limit = clients or ClientLimit()
-    if require_login and accounts is None:
-        raise ValueError("SMARTNOTICE_REQUIRE_LOGIN needs accounts and SMARTNOTICE_DATA_KEY_FILE")
-    sessions: dict[str, _SessionState] = {}
-    saved: dict[str, _Workspace] = {}
-    guard = Lock()
-    local_slots = BoundedSemaphore(max_extractions)
+    if (accounts is None) != (workspaces is None):
+        raise ValueError("Configure accounts and workspaces together")
+    spaces = Spaces(predict, clients or ClientLimit(), workspaces)
     remote_slots = BoundedSemaphore(max_extractions)
+    remote_demo = BoundedSemaphore(1)
     remote_calls: deque[tuple[float, str]] = deque()
-    checks = asyncio.BoundedSemaphore(MAX_PASSWORD_CHECKS)
-    throttle = LoginThrottle()
-    addresses = LoginThrottle(attempts=ADDRESS_ATTEMPTS)
-
-    def discard(token: str) -> None:
-        # Callers hold guard. The flag stops requests that already found the state.
-        state = sessions.pop(token, None)
-        if state:
-            state.closed = True
-
-    def make_room(client: str, account: str | None, replaced: str | None) -> int:
-        """Return the client's open sessions, or raise if no further one fits.
-
-        The replaced session does not count. Callers hold guard.
-        """
-        others = [state for token, state in sessions.items() if token != replaced]
-        opened = sum(state.client == client for state in others)
-        limit.check(client, opened)
-        if len(others) >= MAX_SESSIONS:
-            raise Busy("Session capacity reached")
-        if account and sum(state.account == account for state in others) >= MAX_ACCOUNT_SESSIONS:
-            raise Busy("This account has too many open sessions. Close one first.")
-        return opened
-
-    def ended_logins() -> set[str]:
-        # Collect the sessions first. A login issued after the file is read must not
-        # look ended.
-        with guard:
-            logins = {state.login for state in sessions.values() if state.login}
-        try:
-            return accounts.ended(logins) if logins else set()
-        except (sqlite3.Error, OSError) as exc:
-            # Each request checks its own login, so these sessions stay protected.
-            logger.warning("storage_unavailable: %s", _origin(exc))
-            return set()
+    guard = Lock()
+    slots = BoundedSemaphore(max_extractions)
+    demo_slot = BoundedSemaphore(1)  # Demos must leave a slot to signed-in users.
+    if models:
+        extract = models.extract
+    logged_in = login_checker(accounts)
 
     def expire():
-        ended = ended_logins()
-        with guard:
-            for key, state in list(sessions.items()):
-                if state.expired() or state.login in ended:
-                    discard(key)
-            live = {id(state.workspace) for state in sessions.values()}
-            for key_hash, space in list(saved.items()):
-                if id(space) not in live:
-                    del saved[key_hash]
-            limit.purge()
+        spaces.expire()
         for storage in (store, accounts):
             try:
                 if storage:
                     storage.purge()
             except (sqlite3.Error, OSError) as exc:
                 # Expired rows are deleted on the next access; memory cleanup must continue.
-                logger.warning("storage_unavailable: %s", _origin(exc))
+                log_storage_failure(exc)
 
-    def publish(space: _Workspace) -> Board:
-        """Save a changed workspace and return its board. Callers hold its lock.
-
-        An unchanged workspace is not written, so it keeps its retention date.
-        """
-        if space.key_hash and store:
-            state = space.tracker.snapshot().model_dump_json()
-            if state != space.state:
-                if store.save(space.key_hash, state):
-                    space.state = state
-                else:
-                    space.key_hash = space.feed = space.state = None
-        return _view(space)
-
-    def reopen(key: str) -> _Workspace:
-        key_hash = _hash(key)
-        with guard:
-            space = saved.get(key_hash)
-        row = store.load(key_hash) if store else None
-        if row is None:
-            raise NotFound("Unknown or expired workspace key")
-        if space is not None:
-            return space
-        feed, state = row
-        tracker = Timeline.restore(Snapshot.model_validate_json(state), predict)
-        return _Workspace(tracker, key_hash=key_hash, feed=feed, state=state)
-
-    @contextmanager
-    def claim(session: _SessionState, name: str, refusal: str) -> Iterator[None]:
-        claims = session.workspace.claims
-        with guard:
-            if name in claims:
-                raise Busy(refusal + " Retry when it finishes.")
-            claims.add(name)
-        try:
-            yield
-        finally:
-            with guard:
-                claims.discard(name)
-                session.touched = monotonic()
-
-    def one_import(session: _SessionState):
-        # Claim before preparing the notice. Otherwise a later revision can commit
-        # first, or a client retry can take a second extraction slot.
-        return claim(session, "import", "This workspace is importing a notice.")
-
-    def one_page(session: _SessionState):
-        # Hold this claim until the page is committed. Otherwise an older copy of a page
-        # can replace a newer one. Other notices need only the import claim meanwhile.
-        return claim(session, "page", "This workspace is reading a school page.")
-
-    def run_limited(notice: Notice, remote: bool, client: str) -> Annotation:
-        slots = remote_slots if remote else local_slots
-        if not slots.acquire(blocking=False):
-            raise Busy("The extractor is busy. Retry shortly.")
-        try:
-            if remote:
-                if not configured():
-                    raise ModelUnavailable("BamiBERT is not configured on this server.")
-                if len(notice.text) > 12000:
-                    raise InvalidInput("Expected web text up to 12000 characters")
-                with guard:
-                    now = monotonic()
-                    while remote_calls and remote_calls[0][0] <= now - 3600:
-                        remote_calls.popleft()
-                    if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
-                        raise RateLimited(
-                            "BamiBERT hourly limit reached.", ceil(remote_calls[0][0] + 3600 - now)
-                        )
-                    attempts = [at for at, owner in remote_calls if owner == client]
-                    if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
-                        raise RateLimited(
-                            "BamiBERT hourly limit for this client reached.",
-                            ceil(attempts[0] + 3600 - now),
-                        )
-                    remote_calls.append((now, client))
-            return run_extractor(extract_bamibert if remote else extract, notice)
-        finally:
-            slots.release()
+    def run_limited(space: Workspace, notice: Notice, client: str | None) -> Annotation:
+        pool, demo_pool = (remote_slots, remote_demo) if client is not None else (slots, demo_slot)
+        with ExitStack() as held:
+            for slot in (pool,) if space.account else (demo_pool, pool):
+                if not slot.acquire(blocking=False):
+                    raise Busy("The extractor is busy. Retry shortly.")
+                held.callback(slot.release)
+            with spaces.one_extraction(space):
+                if client is not None:
+                    if not configured():
+                        raise ModelUnavailable("BamiBERT is not configured on this server.")
+                    if len(notice.text) > 12000:
+                        raise InvalidInput("Expected web text up to 12000 characters")
+                    with guard:
+                        now = monotonic()
+                        while remote_calls and remote_calls[0][0] <= now - 3600:
+                            remote_calls.popleft()
+                        if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
+                            raise RateLimited(
+                                "BamiBERT hourly limit reached.",
+                                ceil(remote_calls[0][0] + 3600 - now),
+                            )
+                        attempts = [at for at, owner in remote_calls if owner == client]
+                        if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
+                            raise RateLimited(
+                                "BamiBERT hourly limit for this client reached.",
+                                ceil(attempts[0] + 3600 - now),
+                            )
+                        remote_calls.append((now, client))
+                    return run_extractor(extract_bamibert, notice)
+                return run_extractor(extract, notice)
 
     def import_notice(
-        session: _SessionState,
+        space: Workspace,
         stream: str,
         notice: Notice,
         *,
         current: bool = False,
-        remote: bool = False,
+        remote_client: str | None = None,
     ) -> Board:
         """Extract and commit a prepared notice. Callers hold the import claim."""
-        with session.use() as space:
-            if not space.tracker.accepts(stream, notice, current=current, remote=remote):
-                return publish(space)  # A retry also repeats a failed save.
-        annotation = run_limited(notice, remote, session.client)
-        with session.use() as space:
-            space.tracker.commit(stream, notice, annotation, remote=remote)
-            return publish(space)
+        with space.use() as tracker:
+            if not tracker.accepts(
+                stream, notice, current=current, remote=remote_client is not None
+            ):
+                return space.view()
+        annotation = run_limited(space, notice, remote_client)
+        with space.use() as tracker:
+            changed = tracker.commit(stream, notice, annotation, remote=remote_client is not None)
+            return spaces.publish(space, changed)
 
     async def cleanup():
+        pruned = None
         while True:
-            await asyncio.sleep(30)
-            await asyncio.to_thread(expire)
+            await asyncio.sleep(CLEANUP_SECONDS)
+            try:
+                await asyncio.to_thread(expire)
+                if pruned is None or monotonic() - pruned >= PRUNE_SECONDS:
+                    await asyncio.to_thread(spaces.prune, datetime.now(UTC).date())
+                    pruned = monotonic()
+            except Exception as exc:  # The next cycle tries again.
+                logger.error("cleanup: %s", origin(exc))
 
     @asynccontextmanager
     async def lifespan(app):
         worker = asyncio.create_task(cleanup())
+        if models:
+            models.start()
         if schools:
             schools.start()
         try:
             yield
         finally:
+            if models:
+                await asyncio.to_thread(models.stop)
             if schools:
                 await asyncio.to_thread(schools.stop)
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
-            sessions.clear()
-            saved.clear()
+            spaces.clear()
 
     app = FastAPI(
         title="SmartNotice",
-        version="1.5.0",
+        version="2.0.0",
         lifespan=lifespan,
         docs_url="/docs" if api_reference else None,
         redoc_url="/redoc" if api_reference else None,
         description="Academic task timeline. Default predictions use demo rules.",
         responses={
-            code: {"model": Error} for code in (401, 404, 409, 413, 422, 429, 500, 502, 503)
+            code: {"model": Error}
+            for code in (401, 403, 404, 409, 410, 413, 422, 429, 500, 502, 503)
         },
     )
 
     @app.middleware("http")
     async def private(request: Request, call_next):
-        if request.method in {"POST", "PUT", "PATCH"} and (
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and (
             not request.headers.get("content-length", "0").isdigit()
             or int(request.headers.get("content-length", "0")) > 750000
             or "transfer-encoding" in request.headers
@@ -419,7 +274,7 @@ def create_app(
             try:
                 response = await call_next(request)
             except Exception as exc:
-                logger.error("internal: %s", _origin(exc))
+                logger.error("internal: %s", origin(exc))
                 response = _failure(500, "internal", "Unexpected service error")
         response.headers.update(HEADERS)
         if not (api_reference and request.url.path.startswith(API_REFERENCE)):
@@ -433,14 +288,19 @@ def create_app(
     @app.exception_handler(TrackerError)
     async def rejected(request, exc):
         if isinstance(exc, ModelInvalidOutput | ModelUnavailable):
-            logger.warning("%s: %s", exc.code, _origin(exc.__cause__ or exc))
+            logger.warning("%s: %s", exc.code, exc.location or origin(exc.__cause__ or exc))
         headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
         return _failure(exc.status, exc.code, str(exc), headers)
 
     @app.exception_handler(sqlite3.Error)
     async def unsaved(request, exc):
-        logger.warning("storage_unavailable: %s", _origin(exc))
-        return await rejected(request, StorageUnavailable("Saving failed. Retry later."))
+        log_storage_failure(exc)
+        return await rejected(request, StorageUnavailable("Storage failed. Retry later."))
+
+    @app.exception_handler(DecryptionError)
+    async def unreadable(request, exc):
+        log_storage_failure(exc)
+        return await rejected(request, StorageUnavailable("The stored data cannot be read."))
 
     @app.exception_handler(HTTPException)
     async def refused(request, exc):
@@ -449,78 +309,30 @@ def create_app(
         code = HTTP_CODES.get(exc.status_code, "invalid_input")
         return _failure(exc.status_code, code, exc.detail, exc.headers)
 
-    def current(credentials: Credentials) -> _SessionState:
-        # Return without the session lock. A dependency holding it across requests
+    def current(credentials: Credentials) -> Workspace:
+        # Return without the workspace lock. A dependency holding it across requests
         # lets waiting requests occupy every worker thread its owner needs.
-        token = credentials.credentials if credentials else ""
-        with guard:
-            state = sessions.get(token)
-            if state is None or state.expired():
-                discard(token)
-                raise SessionRequired("Start a new session")
-            state.touched = monotonic()
-        # The account CLI runs in another process, so read the file on each request.
-        if state.login and not accounts.owner(state.login):
-            with guard:
-                discard(token)
-            raise LoginRequired("Log in again")
-        return state
+        if credentials and credentials.credentials.startswith(DEMO_PREFIX):
+            return spaces.demo(credentials.credentials)
+        return spaces.owned(logged_in(credentials)[1])
 
-    Current = Annotated[_SessionState, Depends(current)]
+    Current = Annotated[Workspace, Depends(current)]
 
-    def logged_in(credentials: Credentials) -> tuple[str, str]:
-        """Return the hash of a valid login token and its account ID."""
-        login = token_hash(credentials.credentials) if credentials else ""
-        account = accounts.owner(login) if accounts else None
-        if account is None:
-            raise LoginRequired("Log in first")
-        return login, account
+    app.include_router(
+        account_router(
+            accounts,
+            spaces,
+            store,
+            logged_in,
+            registration=registration,
+            max_accounts=max_accounts,
+        )
+    )
 
     @app.get("/health", tags=["service"])
     async def health() -> dict[str, str]:
-        """Check service availability without touching a session."""
+        """Check service availability without touching a workspace."""
         return {"status": "ok"}
-
-    @app.post("/v1/auth/login", tags=["account"], responses={429: {"model": Error}})
-    async def login(data: LoginRequest, request: Request) -> Login:
-        """Exchange a username and password for a login token.
-
-        Send the token as the bearer credential of `POST /v1/sessions` and of logout.
-        """
-        if accounts is None:
-            raise StorageUnavailable("Accounts are disabled")
-        # Count the address before waiting, so one client cannot fill the queue.
-        if seconds := addresses.wait(client_key(request.client.host if request.client else None)):
-            raise TooManyAttempts(seconds)
-        username = normalize_username(data.username)
-        try:
-            # Wait on the event loop. Waiting logins must not occupy the worker threads
-            # that other requests need.
-            async with asyncio.timeout(LOGIN_WAIT_SECONDS):
-                await checks.acquire()
-        except TimeoutError:
-            raise Busy("Too many logins at once. Retry shortly.") from None
-        try:
-            if seconds := throttle.wait(username):
-                raise TooManyAttempts(seconds)
-            token = await run_in_threadpool(accounts.login, username, data.password)
-        finally:
-            checks.release()
-        if token is None:
-            raise InvalidCredentials("Wrong username or password")
-        throttle.clear(username)
-        return Login(token=token, expires_in=LOGIN_SECONDS)
-
-    @app.post("/v1/auth/logout", status_code=204, tags=["account"])
-    def logout(owner: Annotated[tuple[str, str], Depends(logged_in)]) -> Response:
-        """End this login and the sessions opened with it; other logins continue."""
-        login, _ = owner
-        accounts.logout(login)
-        with guard:
-            for key, state in list(sessions.items()):
-                if state.login == login:
-                    discard(key)
-        return Response(status_code=204)
 
     @app.get("/v1/sources", tags=["sources"])
     def list_sources() -> list[SchoolSource]:
@@ -556,121 +368,119 @@ def create_app(
             for item in schools.notices(source_id)
         ]
 
-    @app.post("/v1/sessions", status_code=201, tags=["session"])
-    def start(options: SessionRequest, request: Request, credentials: Credentials) -> Session:
-        """Create an empty or demo session, or reopen a saved workspace by its key.
+    @app.post("/v1/demo", status_code=201, tags=["demo"])
+    def start(options: DemoRequest, request: Request) -> Demo:
+        """Open a temporary workspace that needs no account and stores nothing.
 
-        `replaces` names a session to close once the new one is open. A failed start
-        keeps it. When the service requires login, send the login token as the bearer
-        credential.
+        `replaces` names a demo to close once the new one is open. A failed start keeps
+        it.
         """
-        login, account = logged_in(credentials) if require_login else (None, None)
         expire()
-        if options.key and options.demo:
-            raise InvalidInput("Choose a demo or a saved workspace")
-        client = client_key(request.client.host if request.client else None)
-        with guard:
-            limit.admit(client, make_room(client, account, options.replaces))
-        token = secrets.token_urlsafe(32)
-        try:
-            space = reopen(options.key) if options.key else _Workspace(Timeline(predict))
-            if options.demo:
-                for source, feed in FEEDS.items():
-                    space.tracker.replay(feed[0])
-                    space.tracker.pending.extend([source] * (len(feed) - 1))
-            with guard:
-                make_room(client, account, options.replaces)
-                if space.key_hash:
-                    space = saved.setdefault(space.key_hash, space)
-                sessions[token] = _SessionState(space, client, login, account)
-                if options.replaces:
-                    discard(options.replaces)
-        except NotFound:
-            raise  # Guessed keys count as starts.
-        except Exception:
-            with guard:
-                limit.refund(client)
-            raise
-        return Session(token=token, idle_seconds=IDLE_SECONDS)
+        token = spaces.open_demo(address(request), empty=options.empty, replaces=options.replaces)
+        return Demo(token=token, idle_seconds=IDLE_SECONDS)
 
-    @app.delete("/v1/session", status_code=204, tags=["session"])
-    def close(credentials: Credentials, session: Current) -> Response:
-        """Drop the current bearer session; a saved workspace stays on the server."""
-        with guard:
-            discard(credentials.credentials)
+    @app.delete("/v1/demo", status_code=204, tags=["demo"])
+    def close(credentials: Credentials) -> Response:
+        """Discard the demo sent as the bearer token."""
+        spaces.close_demo(credentials.credentials if credentials else "")
         return Response(status_code=204)
 
     @app.get("/v1/timeline", tags=["events"])
-    def timeline(session: Current) -> Board:
-        """List current tasks, change history and pending synthetic revisions."""
-        with session.use() as space:
-            return _view(space)
+    def timeline(space: Current) -> Board:
+        """List current tasks and pending synthetic revisions."""
+        with space.use():
+            return space.view()
 
     @app.get("/v1/changes", tags=["events"])
-    def changes(session: Current, after: Annotated[int, Query(ge=0)] = 0) -> list[Change]:
-        """Return workspace transitions with sequence strictly greater than after."""
-        with session.use() as space:
-            return space.tracker.changes[after:]
+    def changes(space: Current, after: Annotated[int, Query(ge=0)] = 0) -> list[Change]:
+        """Return workspace transitions with sequence strictly greater than after.
+
+        Start from `last_change` of the timeline. When a later transition was removed,
+        the answer is 410 `history_removed`, and the client loads the timeline again.
+        """
+        with space.use() as tracker:
+            return tracker.changes_after(after)
 
     @app.post("/v1/notices", tags=["ingestion"])
-    def ingest(data: Submission, session: Current) -> Board:
+    def ingest(data: Submission, space: Current, request: Request) -> Board:
         """Process web text, a school page or a consent-referenced MIME snapshot idempotently."""
-        if data.kind == "url":
-            if schools is None:
-                raise InvalidInput("This server follows no school site")
-            with one_page(session):
-                stream, notice = schools.read_page(data.url, session.client)
-                with one_import(session):
-                    return import_notice(session, stream, notice, current=True)
-        with one_import(session):
-            try:
-                notice = prepare_input(data)
-            except (ValueError, LookupError) as exc:
-                raise InvalidInput from exc
-            return import_notice(
-                session, data.stream, notice, remote=data.kind == "web" and data.use_bamibert
-            )
+        with spaces.one_submission(space):
+            if data.kind == "url":
+                if schools is None:
+                    raise InvalidInput("This server follows no school site")
+                with spaces.one_page(space):
+                    stream, notice = schools.read_page(data.url, address(request))
+                    with spaces.one_import(space):
+                        return import_notice(space, stream, notice, current=True)
+            with spaces.one_import(space):
+                try:
+                    notice = prepare_input(data)
+                except (ValueError, LookupError) as exc:
+                    raise InvalidInput from exc
+                return import_notice(
+                    space,
+                    data.stream,
+                    notice,
+                    remote_client=address(request)
+                    if data.kind == "web" and data.use_bamibert
+                    else None,
+                )
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
-    def poll(source: Source, session: Current) -> Board:
+    def poll(source: Source, space: Current) -> Board:
         """Replay the next synthetic snapshot, if available, for this feed."""
-        with session.use() as space:
-            space.tracker.poll(source)
-            return publish(space)
+        with space.use() as tracker:
+            return spaces.publish(space, tracker.poll(source))
+
+    @app.get("/v1/events/{event_id}", tags=["events"])
+    def detail(event_id: EventId, space: Current) -> TaskDetail:
+        """Return one task with its evidence, question and history."""
+        with space.use() as tracker:
+            return tracker.detail(event_id)
+
+    @app.delete("/v1/events/{event_id}", tags=["events"])
+    def remove(event_id: EventId, version: Annotated[int, Query(ge=1)], space: Current) -> Board:
+        """Delete the displayed version of a task with its evidence and history.
+
+        The same notice does not add the task again, but a changed one does.
+        """
+        with space.use() as tracker:
+            tracker.remove(event_id, version)
+            return spaces.publish(space)
 
     @app.patch("/v1/events/{event_id}", tags=["events"])
-    def edit(event_id: EventId, edit: Edit, session: Current) -> Board:
+    def edit(event_id: EventId, edit: Edit, space: Current) -> Board:
         """Change status or correct displayed dates at a known version."""
-        with session.use() as space:
-            space.tracker.edit(event_id, edit)
-            return publish(space)
+        with space.use() as tracker:
+            tracker.edit(event_id, edit)
+            return spaces.publish(space)
 
     @app.post("/v1/events/{event_id}/seen", tags=["events"])
-    def seen(event_id: EventId, ack: Seen, session: Current) -> Board:
-        """Clear alerts and optionally acknowledge the status warning for this version."""
-        with session.use() as space:
-            space.tracker.acknowledge(event_id, ack)
-            return publish(space)
+    def seen(event_id: EventId, ack: Seen, space: Current) -> Board:
+        """Clear the change alerts the user has seen on the displayed version."""
+        with space.use() as tracker:
+            tracker.acknowledge(event_id, ack)
+            return spaces.publish(space)
 
     @app.post("/v1/events/{event_id}/merge", tags=["events"])
-    def merge(event_id: EventId, merge: Merge, session: Current) -> Board:
+    def merge(event_id: EventId, merge: Merge, space: Current) -> Board:
         """Fold the displayed event into the event it updates."""
-        with session.use() as space:
-            space.tracker.merge(event_id, merge)
-            return publish(space)
+        with space.use() as tracker:
+            tracker.merge(event_id, merge)
+            return spaces.publish(space)
 
     @app.post("/v1/events/{event_id}/separate", tags=["events"])
-    def separate(event_id: EventId, ack: Ack, session: Current) -> Board:
+    def separate(event_id: EventId, ack: Ack, space: Current) -> Board:
         """Dismiss a merge suggestion and keep both events."""
-        with session.use() as space:
-            space.tracker.separate(event_id, ack)
-            return publish(space)
+        with space.use() as tracker:
+            tracker.separate(event_id, ack)
+            return spaces.publish(space)
 
     @app.get("/v1/events/{event_id}/calendar", tags=["calendar"], responses=ICS)
-    def event_calendar(event_id: EventId, session: Current) -> Response:
+    def event_calendar(event_id: EventId, space: Current) -> Response:
         """Download one task's dates as an iCalendar file."""
-        with session.use() as space:
-            task = space.tracker.events.get(event_id)
+        with space.use() as tracker:
+            task = tracker.events.get(event_id)
         if task is None:
             raise UnknownEvent("Unknown event")
         if not has_dates(task):
@@ -687,76 +497,48 @@ def create_app(
         return PROFILE_OPTIONS
 
     @app.put("/v1/profile", tags=["applicability"])
-    def profile(profile: Student, session: Current) -> Board:
+    def profile(profile: Student, space: Current) -> Board:
         """Replace the workspace profile and recompute applicability."""
-        with session.use() as space:
-            space.tracker.replace_profile(profile)
-            return publish(space)
+        with space.use() as tracker:
+            tracker.replace_profile(profile)
+            return spaces.publish(space)
 
     @app.post("/v1/events/{event_id}/answer", tags=["applicability"])
-    def answer(event_id: EventId, answer: Answer, session: Current) -> Board:
+    def answer(event_id: EventId, answer: Answer, space: Current) -> Board:
         """Store a profile value and rescore every task, or decide this task only.
 
         `applies` takes yes, no or unsure for an unclear or already answered task.
         Other fields must match the pending question.
         """
-        with session.use() as space:
-            space.tracker.answer(event_id, answer)
-            return publish(space)
+        with space.use() as tracker:
+            tracker.answer(event_id, answer)
+            return spaces.publish(space)
 
     @app.post("/v1/calendar", status_code=201, tags=["calendar"])
-    def save_calendar(session: Current) -> CalendarLink:
-        """Save this workspace on the server and return its calendar path and key.
-
-        The key appears only in this response. Keep it to reopen the workspace.
-        """
-        if store is None:
-            raise StorageUnavailable("Saved calendars are disabled")
-        with session.use() as space:
-            if space.key_hash:
-                raise Conflict("This workspace already has a calendar link")
-            key, feed = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
-            state = space.tracker.snapshot().model_dump_json()
-            try:
-                store.create(_hash(key), feed, state)
-            except StoreFull:
-                raise StorageUnavailable("Saved workspace capacity reached") from None
-            space.key_hash, space.feed, space.state = _hash(key), feed, state
-            with guard:
-                saved[space.key_hash] = space
-        return CalendarLink(path=_path(feed), key=key)
+    def create_calendar(space: Current) -> CalendarLink:
+        """Create the calendar link of an account; a demo has none."""
+        return CalendarLink(path=spaces.set_calendar(space, replace=False))
 
     @app.post("/v1/calendar/rotate", tags=["calendar"])
-    def rotate_calendar(session: Current) -> CalendarLink:
+    def rotate_calendar(space: Current) -> CalendarLink:
         """Replace the calendar path; the previous subscription URL stops working."""
-        with session.use() as space:
-            if not (store and space.key_hash):
-                raise Conflict("Save the workspace first")
-            feed = secrets.token_urlsafe(24)
-            if not store.rotate(space.key_hash, feed):
-                raise Conflict("The saved workspace expired")
-            space.feed = feed
-        return CalendarLink(path=_path(feed))
+        return CalendarLink(path=spaces.set_calendar(space, replace=True))
 
     @app.delete("/v1/calendar", status_code=204, tags=["calendar"])
-    def delete_calendar(session: Current) -> Response:
-        """Delete the saved copy and calendar; this session keeps its data in memory."""
-        with session.use() as space:
-            if not (store and space.key_hash):
-                raise Conflict("No saved workspace")
-            store.delete(space.key_hash)
-            with guard:
-                saved.pop(space.key_hash, None)
-            space.key_hash = space.feed = space.state = None
+    def delete_calendar(space: Current) -> Response:
+        """Disable the calendar link; the stored timeline stays."""
+        spaces.remove_calendar(space)
         return Response(status_code=204)
 
     @app.get("/calendar/{feed}.ics", tags=["calendar"], responses=ICS)
     def feed(feed: FeedToken) -> Response:
-        """Serve the applicable dated tasks of a saved workspace to calendar apps.
+        """Serve the applicable dated tasks of a stored workspace to calendar apps.
 
         The path is a read-only secret, so the request needs no bearer token.
         """
-        state = store.by_feed(feed) if store else None
+        state = workspaces.by_calendar(feed) if workspaces else None
+        if state is None and store:
+            state = store.by_feed(feed)
         if state is None:
             raise NotFound("Unknown calendar")
         tasks = subscribed(Snapshot.model_validate_json(state).events)
@@ -774,13 +556,21 @@ def __getattr__(name: str) -> FastAPI:
     """
     if name != "app":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    refuse_removed_login_setting()
+    registration = flag_from_env("SMARTNOTICE_REGISTRATION", default=True)
+    max_accounts = whole_number_from_env("SMARTNOTICE_MAX_ACCOUNTS", MAX_ACCOUNTS, 100000)
+    timeout = whole_number_from_env("SMARTNOTICE_EXTRACTION_TIMEOUT", EXTRACTION_SECONDS, 600)
+    opened = open_from_env()
     globals()["app"] = service = create_app(
+        models=ModelProcesses(timeout=timeout),
         predict=predictor_from_env(),
+        accounts=Accounts(opened[0]) if opened else None,
+        workspaces=AccountWorkspaces(*opened) if opened else None,
+        registration=registration,
+        max_accounts=max_accounts,
         store=Store.from_env(),
-        accounts=Accounts.from_env(),
         schools=WebFeed.from_env(),
         clients=ClientLimit.from_env(),
-        require_login=login_required_from_env(),
         api_reference=flag_from_env("SMARTNOTICE_API_REFERENCE"),
     )
     return service

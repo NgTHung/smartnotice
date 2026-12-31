@@ -15,7 +15,6 @@ from pathlib import Path
 from threading import Lock
 
 from .database import connect, open_from_env, path_from_env, purge
-from .settings import flag_from_env
 from .vault import ID_LENGTH, key_id
 
 LOGIN_SECONDS = 12 * 3600
@@ -23,6 +22,14 @@ USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
 MIN_PASSWORD, MAX_PASSWORD = 12, 128
 # N, r and p from the OWASP Password Storage Cheat Sheet. One check needs 16 MiB.
 SCRYPT = (2**14, 8, 5)
+
+
+class AccountExists(ValueError):
+    """Report a username that is already in use."""
+
+
+class AccountsFull(RuntimeError):
+    """Refuse a registration when the configured number of accounts exists."""
 
 
 def token_hash(token: str) -> str:
@@ -35,12 +42,19 @@ def normalize_username(username: str) -> str:
     return username.strip().lower()
 
 
-def login_required_from_env() -> bool:
-    """Read `SMARTNOTICE_REQUIRE_LOGIN`: 1 requires login; 0, empty or unset does not.
+def _check_password(password: str) -> None:
+    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        raise ValueError(f"Password must have {MIN_PASSWORD} to {MAX_PASSWORD} characters")
 
-    Other values raise ValueError, so a typing mistake cannot leave the service open.
+
+def check_new_account(username: str, password: str) -> None:
+    """Raise ValueError if a username or password breaks the rules for a new account.
+
+    The message names the rule and never quotes the input.
     """
-    return flag_from_env("SMARTNOTICE_REQUIRE_LOGIN")
+    if not USERNAME.fullmatch(normalize_username(username)):
+        raise ValueError("Username must have 3 to 32 characters from a-z, 0-9, '.', '_', '-'")
+    _check_password(password)
 
 
 def _digest(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
@@ -56,8 +70,7 @@ def _encode(salt: bytes, digest: bytes) -> str:
 
 
 def _protect(password: str) -> str:
-    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
-        raise ValueError(f"Password must have {MIN_PASSWORD} to {MAX_PASSWORD} characters")
+    _check_password(password)
     salt = secrets.token_bytes(16)
     return _encode(salt, _digest(password, salt, *SCRYPT))
 
@@ -104,20 +117,38 @@ class Accounts:
         with connect(self.path) as db:
             yield db
 
-    def add(self, username: str, password: str) -> None:
-        """Create an account; raise ValueError for an invalid or existing username."""
+    def add(
+        self,
+        username: str,
+        password: str,
+        *,
+        limit: int | None = None,
+        lifetime: float | None = None,
+    ) -> None:
+        """Create an account, which ends after `lifetime` seconds if it gets no workspace.
+
+        Raise ValueError for an invalid username or password, AccountExists for a taken
+        username, and AccountsFull if the database already holds `limit` accounts.
+        """
+        check_new_account(username, password)
         username = normalize_username(username)
-        if not USERNAME.fullmatch(username):
-            raise ValueError("Username must have 3 to 32 characters from a-z, 0-9, '.', '_', '-'")
         stored = _protect(password)
+        now = self.clock()
+        expires = None if lifetime is None else now + lifetime
         with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")  # Two registrations must not both take the last place.
+            if limit is not None:
+                (held,) = db.execute("SELECT count(*) FROM accounts").fetchone()
+                if held >= limit:
+                    raise AccountsFull("Account capacity reached")
             try:
                 db.execute(
-                    "INSERT INTO accounts (id, username, password, created) VALUES (?, ?, ?, ?)",
-                    (secrets.token_hex(16), username, stored, self.clock()),
+                    "INSERT INTO accounts (id, username, password, created, expires)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (secrets.token_hex(16), username, stored, now, expires),
                 )
             except sqlite3.IntegrityError:
-                raise ValueError("Account already exists") from None
+                raise AccountExists("Account already exists") from None
 
     def _change(self, username: str, statement: str, *values: object) -> None:
         """Apply a statement ending in `WHERE username = ?` and end the account's logins."""
@@ -145,6 +176,23 @@ class Accounts:
     def delete(self, username: str) -> None:
         """Remove the account with its logins, workspace and calendar token."""
         self._change(username, "DELETE FROM accounts WHERE username = ?")
+
+    def close(self, account: str, password: str) -> bool:
+        """Delete the account with this ID if the password matches, and report whether it did."""
+        with self._db() as db:
+            row = db.execute("SELECT password FROM accounts WHERE id = ?", (account,)).fetchone()
+        if row is None or not _matches(password, row[0]):
+            return False
+        with self._db() as db:
+            # The operator can reset the password while it is checked.
+            query = "DELETE FROM accounts WHERE id = ? AND password = ?"
+            return db.execute(query, (account, row[0])).rowcount == 1
+
+    def username(self, account: str) -> str | None:
+        """Return the username of an account ID, or None if the account was deleted."""
+        with self._db() as db:
+            row = db.execute("SELECT username FROM accounts WHERE id = ?", (account,)).fetchone()
+        return row[0] if row else None
 
     def list(self) -> list[dict[str, object]]:
         """Return username, UTC creation time, disabled state and data key IDs by username.
@@ -206,16 +254,8 @@ class Accounts:
             row = db.execute(query, (login, self.clock())).fetchone()
         return row[0] if row else None
 
-    def ended(self, logins: set[str]) -> set[str]:
-        """Return the token hashes among `logins` whose login has ended."""
-        if not logins or not self.path.exists():
-            return set(logins)
-        with self._db() as db:
-            rows = db.execute("SELECT token_hash FROM logins WHERE expires > ?", (self.clock(),))
-            return logins - {row[0] for row in rows}
-
     def purge(self) -> None:
-        """Delete ended logins and expired workspaces without waiting for the next access."""
+        """Delete ended logins, unused registrations and expired workspaces right away."""
         if self.path.exists():
             with self._db() as db:
                 purge(db, self.clock())
@@ -228,9 +268,9 @@ class Accounts:
 
 
 class LoginThrottle:
-    """Limit password checks per key within a fixed window, in memory.
+    """Limit attempts per key within a fixed window, in memory.
 
-    A key is a username or a client address. Unknown usernames count as well, so a
+    A key is a username, an account ID or a client address. Unknown usernames count as well, so a
     pause does not reveal an account. When more than `capacity` keys are tracked,
     the oldest window is dropped.
     """

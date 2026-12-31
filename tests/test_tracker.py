@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 import pytest
+from boards import expand
 from fastapi.testclient import TestClient
+from smartnotice.app import spaces
 from smartnotice.app.api import create_app
 from smartnotice.app.decisions import LightGBMAdapter
 
@@ -13,7 +15,7 @@ TEXT = "Đăng ký học phần | K24 | Hạn 18/12/2026 | Cổng đào tạo"
 
 
 def _session(client, demo=False):
-    response = client.post("/v1/sessions", json={"demo": demo})
+    response = client.post("/v1/demo", json={"empty": not demo})
     assert response.status_code == 201
     return {"Authorization": "Bearer " + response.json()["token"]}
 
@@ -27,8 +29,7 @@ def client():
 
 def _post(client, text=TEXT, stream="course"):
     response = client.post("/v1/notices", json={"stream": stream, "kind": "web", "text": text})
-    assert response.status_code == 200, response.text
-    return response.json()
+    return expand(client, response)
 
 
 def test_web_revision_history_and_idempotency(client):
@@ -60,9 +61,9 @@ def test_only_changed_actions_get_new_versions(client):
     source = TEXT + "\nNộp bài | K24 | Hạn 29/12/2026"
     first = _post(client, source)
     other = first["events"][1]
-    edited = client.patch(
-        "/v1/events/" + other["id"], json={"version": 1, "due": "2026-12-30"}
-    ).json()["events"][1]
+    edited = expand(
+        client, client.patch("/v1/events/" + other["id"], json={"version": 1, "due": "2026-12-30"})
+    )["events"][1]
     latest = _post(client, source.replace("18/", "22/"))
     assert latest["events"][1] == edited
     assert len(latest["changes"]) == 4
@@ -77,14 +78,12 @@ def test_bad_inputs_do_not_mutate_the_timeline_or_echo_text(client):
         )
         assert response.status_code == code
         assert text not in response.text
-    assert client.get("/v1/timeline").json() == before
+    assert expand(client, client.get("/v1/timeline")) == before
 
 
 def test_expired_session_cannot_be_revived(client, monkeypatch):
-    from smartnotice.app import api
-
-    now = api.monotonic()
-    monkeypatch.setattr(api, "monotonic", lambda: now + api.IDLE_SECONDS + 1)
+    now = spaces.monotonic()
+    monkeypatch.setattr(spaces, "monotonic", lambda: now + spaces.IDLE_SECONDS + 1)
     assert client.get("/v1/timeline").status_code == 401
 
 
@@ -92,10 +91,13 @@ def test_lightgbm_abstention_can_survive_an_answer():
     with TestClient(create_app(predict=LightGBMAdapter(lambda row: [0.2, 0.2, 0.6]))) as api:
         api.headers.update(_session(api))
         event = _post(api)["events"][0]
-        after = api.post(
-            f"/v1/events/{event['id']}/answer",
-            json={"version": 1, "field": "cohort", "value": 2024},
-        ).json()["events"][0]
+        after = expand(
+            api,
+            api.post(
+                f"/v1/events/{event['id']}/answer",
+                json={"version": 1, "field": "cohort", "value": 2024},
+            ),
+        )["events"][0]
         assert after["decision"]["label"] == "UNCLEAR"
         assert after["question"]["field"] == "applies"
     with pytest.raises(ValueError):
@@ -111,7 +113,7 @@ def test_follow_up_rescores_session_and_preserves_uncertainty(client):
     url = f"/v1/events/{event['id']}/answer"
     assert client.post(url, json={"version": 1, "field": "cohort", "value": 24}).status_code == 422
     answer = {"version": 1, "field": "cohort", "value": 2024}
-    result = client.post(url, json=answer).json()
+    result = expand(client, client.post(url, json=answer))
     assert [e["decision"]["label"] for e in result["events"]] == [
         "NOT_APPLIES",
         "APPLIES",
@@ -123,7 +125,7 @@ def test_follow_up_rescores_session_and_preserves_uncertainty(client):
         "applies",
     ]
     assert client.post(url, json=answer).status_code == 409
-    assert client.put("/v1/profile", json={}).json()["events"][1]["question"]
+    assert expand(client, client.put("/v1/profile", json={}))["events"][1]["question"]
 
 
 def test_injected_lightgbm_is_called_again_without_silver_features():
@@ -137,10 +139,13 @@ def test_injected_lightgbm_is_called_again_without_silver_features():
         api.headers.update(_session(api))
         event = _post(api)["events"][0]
         assert event["decision"]["confidence"] == 0.98
-        after = api.post(
-            f"/v1/events/{event['id']}/answer",
-            json={"version": 1, "field": "cohort", "value": 2024},
-        ).json()["events"][0]
+        after = expand(
+            api,
+            api.post(
+                f"/v1/events/{event['id']}/answer",
+                json={"version": 1, "field": "cohort", "value": 2024},
+            ),
+        )["events"][0]
         assert after["decision"]["label"] == "APPLIES"
         assert [row["cohort"] for row in calls] == [None, 2024]
         assert calls[1]["audience_texts"] == ["K24"]
@@ -151,7 +156,7 @@ def test_manual_edits_and_cancellation_are_auditable(client):
     event = _post(client)["events"][0]
     url = "/v1/events/" + event["id"]
     edit = {"version": 1, "due": "2026-12-20", "status": "done"}
-    updated = client.patch(url, json=edit).json()
+    updated = expand(client, client.patch(url, json=edit))
     assert updated["events"][0]["status"] == "done"
     assert updated["changes"][-1]["kind"] == "edited"
     assert client.patch(url, json=edit).status_code == 409
@@ -169,8 +174,9 @@ def test_email_requires_consent_and_uses_header_year(client):
     payload = {"kind": "email", "stream": "mail", "eml": base64.b64encode(raw.encode()).decode()}
     assert client.post("/v1/notices", json=payload).status_code == 422
     response = client.post("/v1/notices", json=payload | {"consent_ref": "synthetic"})
-    assert "example.invalid" not in response.text
-    (event,) = response.json()["events"]
+    board = expand(client, response)
+    assert "example.invalid" not in json.dumps(board)
+    (event,) = board["events"]
     assert event["due"] == "2026-12-18" and event["inferred"]
     for span in event["spans"]:
         assert event["text"][span["start"] : span["end"]] == span["text"]
@@ -179,23 +185,23 @@ def test_email_requires_consent_and_uses_header_year(client):
 def test_sessions_are_private_and_deletable(client):
     _post(client)
     other = _session(client)
-    assert not client.get("/v1/timeline", headers=other).json()["events"]
-    assert client.delete("/v1/session").status_code == 204
+    assert not expand(client, client.get("/v1/timeline", headers=other), headers=other)["events"]
+    assert client.delete("/v1/demo").status_code == 204
     assert client.get("/v1/timeline").status_code == 401
     assert client.get("/v1/timeline", headers=other).status_code == 200
 
 
 def test_demo_web_and_mail_feeds_finish_without_duplicates(client):
     client.headers.update(_session(client, True))
-    initial = client.get("/v1/timeline").json()
+    initial = expand(client, client.get("/v1/timeline"))
     assert {e["source"] for e in initial["events"]} == {"web", "email"}
     for source in ("web", "email"):
         url = f"/v1/watchers/{source}/poll"
-        result = client.post(url).json()
+        result = expand(client, client.post(url))
         assert result["changes"][-1]["kind"] == "revised"
         while source in result["pending_feeds"]:
-            result = client.post(url).json()
-        assert client.post(url).json() == result
+            result = expand(client, client.post(url))
+        assert expand(client, client.post(url)) == result
     # The last mail arrives in a new thread and waits as a suggested merge.
     assert len(result["events"]) == len(initial["events"]) + 1
 
@@ -261,7 +267,7 @@ def test_space_opt_in(client, monkeypatch):
     assert not calls
     for _ in range(2):
         response = client.post("/v1/notices", json=data)
-        task = response.json()["events"][0]
+        task = expand(client, response)["events"][0]
         assert task["due"] == "2026-12-25" and task["inferred"]
         assert task["extractor"] == "bamibert-space"
     assert calls == ["POST", "GET"]
@@ -339,7 +345,7 @@ def remote_import(client, monkeypatch):
             ),
         )
         assert result.status_code == 200, result.text
-        return result.json()
+        return expand(client, result)
 
     return submit
 
@@ -448,7 +454,9 @@ def test_remote_conflict_preserves_correction_until_confirmed(client, remote_imp
     task = board["events"][0]
     assert task["due"] == "2026-12-18" and task["extraction_review"]
     assert not board["changes"][-1]["alerts"]
-    confirmed = client.patch(url, json=dict(version=task["version"], due="2026-12-18")).json()
+    confirmed = expand(
+        client, client.patch(url, json=dict(version=task["version"], due="2026-12-18"))
+    )
     assert not confirmed["events"][0]["extraction_review"]
 
 
@@ -502,9 +510,9 @@ def test_review_postponed_new_date_needs_check(client, remote_import):
 def test_review_ack_status_explicitly(client, remote_import):
     task = remote_import("Nộp hồ sơ, quá hạn sẽ bị hủy.", [("Nộp hồ sơ", [])])["events"][0]
     path = "/v1/events/" + task["id"] + "/seen"
-    assert client.post(path, json={"version": 1}).json()["events"][0]["status_review"]
+    assert expand(client, client.post(path, json={"version": 1}))["events"][0]["status_review"]
     result = client.post(path, json={"version": 1, "confirm_status_review": True})
-    assert result.status_code == 200 and not result.json()["events"][0]["status_review"]
+    assert result.status_code == 200 and not expand(client, result)["events"][0]["status_review"]
 
 
 @pytest.mark.parametrize("cancelled", [True, False])
@@ -531,7 +539,7 @@ def test_review_merge_remote_source(client, remote_import, cancelled):
         json=dict(into=target["id"], version=current["version"]),
     )
     assert result.status_code == 200, result.text
-    task = result.json()["events"][0]
+    task = expand(client, result)["events"][0]
     if cancelled:
         assert task["source_status"] == "cancelled" and "cancelled" in task["attention"]
     else:
@@ -591,7 +599,7 @@ def test_pending_reviews_survive_neutral_update_and_clear_independently(client, 
         "/v1/events/" + task["id"] + "/seen",
         json=dict(version=task["version"], confirm_status_review=True),
     )
-    assert not result.json()["events"][0]["status_review"]
+    assert not expand(client, result)["events"][0]["status_review"]
 
 
 def test_conflicting_dates_after_pause_keep_status_check(client, remote_import):
@@ -606,7 +614,7 @@ def test_conflicting_dates_after_pause_keep_status_check(client, remote_import):
     response = client.patch(
         "/v1/events/" + task["id"], json=dict(version=task["version"], event_date="2026-12-27")
     )
-    confirmed = response.json()["events"][0]
+    confirmed = expand(client, response)["events"][0]
     assert confirmed["status_review"] and not confirmed["extraction_review"]
 
 
@@ -692,7 +700,7 @@ def test_merge_disputed_deadline_into_undated(client, remote_import):
         json=dict(into=target["id"], version=source["version"]),
     )
     assert result.status_code == 200, result.text
-    (task,) = result.json()["events"]
+    (task,) = expand(client, result)["events"]
     assert task["due"] == "2026-12-20" and task["review_dates"] == ["due"]
 
 
@@ -750,9 +758,12 @@ def test_merge_cancellation_cue(client, remote_import):
     target = _post(client, "Nộp hồ sơ | Hạn 25/12/2026", "other")["events"][0]
     board = remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])
     source = next(t for t in board["events"] if t["stream"] == "course")
-    board = client.post(
-        "/v1/events/" + source["id"] + "/merge", json=dict(version=1, into=target["id"])
-    ).json()
+    board = expand(
+        client,
+        client.post(
+            "/v1/events/" + source["id"] + "/merge", json=dict(version=1, into=target["id"])
+        ),
+    )
     assert board["events"][0]["due"] == "2026-12-25"
     assert "removed" not in board["changes"][-1]["alerts"]
 
@@ -772,7 +783,7 @@ def test_switch_after_independent_import(client, remote_import, older):
                 ),
             )
             assert result.status_code == 200
-        assert result.json()["changes"][-1]["kind"] == "ignored"
+        assert expand(client, result)["changes"][-1]["kind"] == "ignored"
     else:
         _post(client, text)
         _post(client, "Đăng ký hội thảo | Hạn 25/12/2026")
@@ -808,11 +819,11 @@ def test_confirmed_review_unchanged_line(client, remote_import, conflict):
     task = remote_import(text, rows)["events"][0]
     url = "/v1/events/" + task["id"]
     if conflict:
-        confirmed = client.patch(url, json=dict(version=1, due="2026-12-25")).json()
+        confirmed = expand(client, client.patch(url, json=dict(version=1, due="2026-12-25")))
     else:
-        confirmed = client.post(
-            url + "/seen", json=dict(version=1, confirm_status_review=True)
-        ).json()
+        confirmed = expand(
+            client, client.post(url + "/seen", json=dict(version=1, confirm_status_review=True))
+        )
     assert remote_import(text + "\nLiên hệ phòng đào tạo.", rows) == confirmed
 
 
@@ -822,12 +833,15 @@ def test_status_confirmation_calendar_sequence(client, remote_import):
     url = "/v1/events/" + task["id"]
     before = client.get(url + "/calendar").text
     assert "SEQUENCE:2" in before and "STATUS:TENTATIVE" in before
-    board = client.post(url + "/seen", json=dict(version=2, confirm_status_review=True)).json()
+    board = expand(
+        client, client.post(url + "/seen", json=dict(version=2, confirm_status_review=True))
+    )
     after = client.get(url + "/calendar").text
     assert "SEQUENCE:3" in after and "STATUS:TENTATIVE" in after
     assert board["changes"][-1]["version"] == 3
     assert (
-        client.post(url + "/seen", json=dict(version=3, confirm_status_review=True)).json() == board
+        expand(client, client.post(url + "/seen", json=dict(version=3, confirm_status_review=True)))
+        == board
     )
 
 
@@ -853,8 +867,8 @@ def test_merge_acknowledged_cancellation(client, remote_import):
         == 200
     )
     result = client.post(url + "/merge", json=dict(version=2, into=target["id"]))
-    assert result.json()["events"][0]["due"] == "2026-12-25"
-    assert "removed" not in result.json()["changes"][-1]["alerts"]
+    assert expand(client, result)["events"][0]["due"] == "2026-12-25"
+    assert "removed" not in expand(client, result)["changes"][-1]["alerts"]
 
 
 @pytest.mark.parametrize(
@@ -869,7 +883,7 @@ def test_verified_school_status(client, remote_import, status, ical):
         url + "/seen", json=dict(version=2, confirm_status_review=True, verified_status=status)
     )
     assert result.status_code == 200, result.text
-    change = result.json()["changes"][-1]
+    change = expand(client, result)["changes"][-1]
     assert change["before"]["status_review"] and not change["after"]["status_review"]
     assert change["after"]["source_status"] == status
     assert "STATUS:" + ical in client.get(url + "/calendar").text
@@ -904,10 +918,15 @@ def test_verified_resumption_after_cancellation(client, remote_import):
     )["events"][0]
     assert task["source_status"] == "cancelled" and task["status_review"]
     url = "/v1/events/" + task["id"]
-    board = client.post(
-        url + "/seen",
-        json=dict(version=task["version"], confirm_status_review=True, verified_status="scheduled"),
-    ).json()
+    board = expand(
+        client,
+        client.post(
+            url + "/seen",
+            json=dict(
+                version=task["version"], confirm_status_review=True, verified_status="scheduled"
+            ),
+        ),
+    )
     assert board["events"][0]["source_status"] == "scheduled"
     assert "STATUS:CONFIRMED" in client.get(url + "/calendar").text
 
@@ -918,7 +937,7 @@ def _dated_page(client, text, day=10, stream="course"):
         json=dict(kind="web", stream=stream, text=text, reference_date=f"2026-12-{day:02}"),
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    return expand(client, response)
 
 
 @pytest.mark.parametrize("switch_first", [False, True])
@@ -933,7 +952,7 @@ def test_verified_status_survives_local_import(client, remote_import, switch_fir
         path + "/seen",
         json=dict(version=task["version"], confirm_status_review=True, verified_status="cancelled"),
     )
-    assert result.json()["events"][0]["source_status"] == "cancelled"
+    assert expand(client, result)["events"][0]["source_status"] == "cancelled"
     updated = _post(client, text.replace("Hội thảo", "Hội nghị") if switch_first else text)
     task = next(t for t in updated["events"] if t["id"] == task["id"])
     assert task["source_status"] == "cancelled" and "resumed" not in task["attention"]
@@ -999,10 +1018,17 @@ def test_seen_rejects_discarded_verdict(client, remote_import):
 def test_explicit_null_resolves_disputed_date(client, remote_import):
     task = _conflicting_notice(remote_import)["events"][0]
     path = "/v1/events/" + task["id"]
-    unchanged = client.patch(path, json=dict(version=1, status="open")).json()["events"][0]
+    unchanged = expand(client, client.patch(path, json=dict(version=1, status="open")))["events"][0]
     assert unchanged["review_dates"] == ["due"]
     result = client.patch(path, json=dict(version=2, due=None))
     assert result.status_code == 200
-    task = result.json()["events"][0]
+    task = expand(client, result)["events"][0]
     assert task["due"] is None and not task["review_dates"] and not task["extraction_review"]
     assert client.patch(path, json=dict(version=3, due=None)).status_code == 422
+
+
+def test_review_flags_in_task_list(client, remote_import):
+    _conflicting_notice(remote_import)
+    remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])
+    row = client.get("/v1/timeline").json()["events"][0]
+    assert row["status_review"] and row["extraction_review"]

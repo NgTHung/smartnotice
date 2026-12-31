@@ -652,7 +652,7 @@ class _SourceFeed:
 
 
 class WebFeed:
-    """Share the latest public notices of several sources between all sessions.
+    """Share the latest public notices of several sources between all visitors.
 
     Each source has one thread, its own request spacing and its own failure delay.
     Notices live in memory only, and a restart reads them again. A failure or an

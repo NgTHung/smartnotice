@@ -106,7 +106,7 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 Set `SMARTNOTICE_HF_TOKEN` on the backend to a read token scoped to the private
 `phattruong344/SmartNotice` Space. Restart the server or recreate the Compose service.
 Keep the token out of browser code and version control. Anyone with import access can
-consume the server account's GPU quota. Keep the dashboard local or behind an authenticated proxy. Its UI has no login form.
+consume the server account's GPU quota. The dashboard supports accounts and demos. Limit access to the service if the Space quota is intended only for a private group.
 
 In **Add notice**, select **Use BamiBERT** for synthetic text or reviewed web content
 approved for this provider. The equivalent `POST /v1/notices` request is
@@ -124,6 +124,7 @@ approved for this provider. The equivalent `POST /v1/notices` request is
 Only prepared text (up to 12,000 characters) and the optional publication date go to
 the Space. The flag defaults to false. Email, background polling and demo feeds do
 not call the Space. The board exposes availability as `bamibert_available` without returning credentials.
+The task list includes both review flags. Fetch full evidence and history from `GET /v1/events/{event_id}`.
 Local and remote imports have independent concurrency limits. A process accepts up to
 12 remote attempts per rolling hour, with at most 4 per client across sessions.
 Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.

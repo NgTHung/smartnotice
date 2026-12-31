@@ -8,9 +8,13 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import api as service
+from smartnotice.app import spaces
+from smartnotice.app.accounts import Accounts
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit
 from smartnotice.app.extraction import extract_demo
+from smartnotice.app.vault import Vault
+from smartnotice.app.workspaces import AccountWorkspaces
 from smartnotice.schemas import Annotation
 
 TEXT = "Đăng ký học phần | K24 | Hạn 18/12/2026 | Cổng đào tạo"
@@ -34,7 +38,7 @@ class HeldExtractor:
 
 
 def _open(client):
-    token = client.post("/v1/sessions", json={}).json()["token"]
+    token = client.post("/v1/demo", json={"empty": True}).json()["token"]
     return {"Authorization": "Bearer " + token}
 
 
@@ -79,12 +83,12 @@ def test_import_uses_the_profile_present_at_commit(held):
     assert client.put("/v1/profile", json={"cohort": 2024}, headers=headers).status_code == 200
     extract.release[TEXT].set()
     (event,) = pending.result(WAIT).json()["events"]
-    assert event["decision"]["label"] == "APPLIES" and event["question"] is None
+    assert event["decision"]["label"] == "APPLIES"
 
 
 def test_closed_session_rejects_a_finished_extraction(held):
     client, headers, extract, pending = held
-    assert client.delete("/v1/session", headers=headers).status_code == 204
+    assert client.delete("/v1/demo", headers=headers).status_code == 204
     extract.release[TEXT].set()
     response = pending.result(WAIT)
     assert response.status_code == 401
@@ -99,11 +103,10 @@ def test_session_runs_one_import_at_a_time(held):
         assert (response.status_code, response.json()["code"]) == (503, "busy")
         assert int(response.headers["retry-after"]) > 0
     assert extract.calls == 1
-    assert _import(client, _open(client), newer).status_code == 200
     extract.release[TEXT].set()
     first = pending.result(WAIT).json()
-    assert _import(client, headers).json() == first
-    assert extract.calls == 2
+    assert _import(client, headers).json() == first | {"changed": []}
+    assert extract.calls == 1
     (event,) = _import(client, headers, newer).json()["events"]
     assert (event["due"], event["version"]) == ("2026-12-22", 2)
 
@@ -135,8 +138,8 @@ def test_import_is_claimed_before_the_notice_is_prepared(pool, monkeypatch):
 
 def test_session_survives_an_extraction_longer_than_the_idle_limit(held, monkeypatch):
     client, headers, extract, pending = held
-    now = service.monotonic()
-    monkeypatch.setattr(service, "monotonic", lambda: now + service.IDLE_SECONDS + 1)
+    now = spaces.monotonic()
+    monkeypatch.setattr(spaces, "monotonic", lambda: now + spaces.IDLE_SECONDS + 1)
     _open(client)
     extract.release[TEXT].set()
     assert pending.result(WAIT).status_code == 200
@@ -155,11 +158,32 @@ def test_full_extractor_rejects_work_without_blocking_demo_sessions(pool):
             response = _import(client, other)
             assert (response.status_code, response.json()["code"]) == (503, "busy")
             assert int(response.headers["retry-after"]) > 0
-            assert client.post("/v1/sessions", json={"demo": True}).status_code == 201
+            assert client.post("/v1/demo", json={}).status_code == 201
         finally:
             extract.release[TEXT].set()
         assert pending.result(WAIT).status_code == 200
         assert _import(client, other).status_code == 200
+
+
+def test_demos_leave_an_extraction_slot_to_accounts(pool, tmp_path):
+    path = tmp_path / "smartnotice.sqlite3"
+    storage = AccountWorkspaces(path, Vault({"0" * 8: bytes(32)}))
+    extract = HeldExtractor(TEXT)
+    with TestClient(
+        create_app(extract=extract, accounts=Accounts(path), workspaces=storage)
+    ) as client:
+        credentials = {"username": "student-01", "password": "an invented phrase"}
+        token = client.post("/v1/auth/register", json=credentials).json()["token"]
+        owner = {"Authorization": "Bearer " + token}
+        client.put("/v1/workspace", json={"terms_version": 1}, headers=owner)
+        pending = pool.submit(_import, client, _open(client))
+        try:
+            assert extract.started[TEXT].wait(WAIT)
+            assert _import(client, _open(client), "Nộp đơn | K24").json()["code"] == "busy"
+            assert _import(client, owner, "Nộp đơn | K24").status_code == 200
+        finally:
+            extract.release[TEXT].set()
+        assert pending.result(WAIT).status_code == 200
 
 
 def _empty(notice):
@@ -242,7 +266,7 @@ def test_request_errors_carry_stable_codes():
         headers = _open(client)
         mail = {"kind": "email", "stream": "mail", "consent_ref": "synthetic"}
         cases = [
-            (client.get("/v1/timeline"), 401, "session_required"),
+            (client.get("/v1/timeline"), 401, "login_required"),
             (client.get("/missing"), 404, "not_found"),
             (client.delete("/health"), 405, "method_not_allowed"),
             (_import(client, headers, "Văn bản tự do"), 422, "invalid_input"),
@@ -283,16 +307,17 @@ def test_request_errors_carry_stable_codes():
             assert response.json()["detail"]
 
 
-def test_full_session_and_service_report_distinct_codes():
+def test_full_session_and_service_report_distinct_codes(monkeypatch):
+    monkeypatch.setattr("smartnotice.app.timeline.MAX_TASKS", 3)
     with TestClient(create_app(clients=ClientLimit(sessions=100))) as client:
         headers = _open(client)
-        for index in range(60):
+        for index in range(3):
             assert _import(client, headers, "Việc | K24", f"s{index}").status_code == 200
         response = _import(client, headers, "Việc | K24", "last")
         assert (response.status_code, response.json()["code"]) == (409, "session_full")
         for _ in range(63):
             _open(client)
-        response = client.post("/v1/sessions", json={})
+        response = client.post("/v1/demo", json={})
         assert (response.status_code, response.json()["code"]) == (503, "busy")
 
 
@@ -340,5 +365,5 @@ def test_remote_client_limit_keeps_room_for_others(monkeypatch):
 
         assert send().status_code == 200
         assert send().status_code == 429
-        monkeypatch.setattr(service, "client_key", lambda host: "different")
+        monkeypatch.setattr(service, "address", lambda request: "different")
         assert send().status_code == 200
