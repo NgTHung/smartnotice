@@ -1,9 +1,11 @@
 """Check the extra masking for mail addressed to one person, on invented mail."""
 
+import time
+
 import pytest
 from smartnotice.app.contracts import MailInput
 from smartnotice.app.extraction import prepare_input
-from smartnotice.preprocessing.privacy import PrivacyRules
+from smartnotice.preprocessing.privacy import PASSWORD_VALUE, PrivacyRules
 from smartnotice.preprocessing.text import normalize_and_redact
 
 OWNER = [("ttbich2499@clc.fitus.edu.vn", "Bích Trần Thị")]
@@ -95,12 +97,24 @@ def test_account_details_are_masked(text, expected):
         "Hạn nhập mã xác nhận là 17h00 ngày 20/12/2026.",
         "Hạn nhập mã xác nhận là 17:00, ngày 20/12/2026.",
         "Mật khẩu là ngày sinh của bạn.",
+        "Điểm pass là 5.0/10.",
+        "Điểm pass là 5,5/10.",
         "Your password is required.",
         "Đặt mật khẩu mới: https://example.invalid/reset/1",
     ],
 )
 def test_password_instructions_and_dates_stay_readable(text):
     assert clean(text) == text
+
+
+@pytest.mark.parametrize("label", ["OTP là ", "OTP: "])
+@pytest.mark.parametrize("filler", ["*", " ", " *_", "OTP:"])
+def test_a_long_run_after_a_password_label_is_matched_in_linear_time(label, filler):
+    text = label + filler * (24000 // len(filler)) + "x"
+    start = time.perf_counter()
+    assert not PASSWORD_VALUE.search(text)
+    # Linear matching needs a few milliseconds. Quadratic matching needed three seconds or more.
+    assert time.perf_counter() - start < 1
 
 
 def test_the_extra_rules_are_off_for_corpus_preparation():

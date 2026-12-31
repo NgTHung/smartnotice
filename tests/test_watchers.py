@@ -47,6 +47,15 @@ def test_a_malformed_address_header_does_not_stop_the_mail_pass(tmp_path):
     assert skipped == {"unreadable": 1}
 
 
+def test_a_malformed_message_id_isolates_the_message(tmp_path):
+    for index in range(2):
+        (tmp_path / f"{index}.eml").write_bytes(
+            f"Message-ID: <a@[1.2.3\r\n\r\nTask {index} | K24".encode()
+        )
+    first, second = mail_snapshots(tmp_path, "synthetic")
+    assert first.stream != second.stream
+
+
 def refuse(status, code):
     request = httpx.Request("POST", "http://web.invalid/v1/notices")
     response = httpx.Response(status, json={"code": code}, request=request)

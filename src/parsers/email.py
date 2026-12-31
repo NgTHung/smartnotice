@@ -51,7 +51,8 @@ def parse_email_details(raw: bytes) -> ParsedEmail:
 
     Missing From headers are accepted. No text MIME body and an address header that
     cannot be parsed raise ValueError; quote-only messages have an empty contribution
-    for the caller to reject. Other broken headers can raise LookupError.
+    for the caller to reject. A Message-ID that cannot be parsed gives a warning and no
+    thread key. Other broken headers can raise LookupError.
     """
     message = BytesParser(policy=policy.default).parsebytes(raw)
     warnings: list[str] = []
@@ -89,5 +90,14 @@ def parse_email_details(raw: bytes) -> ParsedEmail:
     refs = re.findall(
         r"<[^<>]+>", str(message.get("References") or message.get("In-Reply-To") or "")
     )
-    thread_key = refs[0] if refs else str(message.get("Message-ID") or "") or None
+    if refs:
+        thread_key = refs[0]
+    else:
+        try:
+            thread_key = str(message.get("Message-ID") or "") or None
+        except (AttributeError, NameError):
+            # The same standard library failure as above. This header holds no names for
+            # redaction, so the message stays usable without a thread.
+            thread_key = None
+            warnings.append("malformed_message_id")
     return ParsedEmail(text, reference_date, thread_key, identities, list(dict.fromkeys(warnings)))

@@ -317,6 +317,19 @@ def test_a_malformed_address_header_does_not_stop_later_mail(tmp_path, header):
     assert outcomes == {"unreadable": 1, "sent": 1}
 
 
+@pytest.mark.parametrize("value", ["<a@[1.2.3", "<a@[ "])
+def test_a_malformed_message_id_only_loses_the_thread(tmp_path, value):
+    broken = f"Message-ID: {value}\r\n\r\nTask".encode()
+    path = folder(tmp_path, broken, mail(2))
+    uploads = []
+    with FolderSource(path, START) as source:
+        outcomes = deliver(source, state(tmp_path), KEY, uploads.append, lambda: None)
+    assert outcomes == {"sent": 2}
+    assert uploads[0].text == "Task"
+    assert "malformed_message_id" in uploads[0].parser_warnings
+    assert uploads[0].stream != uploads[1].stream
+
+
 def test_delivery_stops_when_the_service_fails_and_repeats_that_message(tmp_path):
     path = folder(tmp_path, mail(1), mail(2))
     current, streams = state(tmp_path), []
