@@ -6,16 +6,28 @@ from contextlib import contextmanager
 from .contracts import ErrorCode
 
 
+def origin(exc: BaseException) -> str:
+    """Name the type and location of an error, whose message can quote private text."""
+    frame = exc.__traceback__
+    while frame.tb_next:
+        frame = frame.tb_next
+    return f"{type(exc).__name__} at {frame.tb_frame.f_code.co_filename}:{frame.tb_lineno}"
+
+
 class TrackerError(Exception):
-    """Carry a client-safe message with its HTTP status and stable code."""
+    """Carry a client-safe message with its HTTP status and stable code.
+
+    `location` names where a model process failed, because its traceback stays there.
+    """
 
     status = 500
     code: ErrorCode = "internal"
     retry_after: int | None = None
+    location: str | None = None
 
 
 class SessionRequired(TrackerError):
-    """Reject a missing, closed or expired session."""
+    """Reject a closed or expired demo."""
 
     status, code = 401, "session_required"
 
@@ -26,19 +38,25 @@ class LoginRequired(TrackerError):
     status, code = 401, "login_required"
 
 
+class RegistrationClosed(TrackerError):
+    """Refuse a new account where only the operator creates them."""
+
+    status, code = 403, "registration_closed"
+
+
 class InvalidCredentials(TrackerError):
-    """Reject a login without saying which part of it was wrong."""
+    """Reject a login or confirmation without saying which part of it was wrong."""
 
     status, code = 401, "invalid_credentials"
 
 
 class TooManyAttempts(TrackerError):
-    """Pause logins for one username or client address after too many attempts."""
+    """Pause logins, registrations or confirmations after too many attempts."""
 
     status, code = 429, "too_many_attempts"
 
     def __init__(self, retry_after: int):
-        super().__init__("Too many login attempts. Retry later.")
+        super().__init__("Too many attempts. Retry later.")
         self.retry_after = retry_after
 
 
@@ -49,7 +67,7 @@ class NotFound(TrackerError):
 
 
 class UnknownEvent(NotFound):
-    """Identify an event absent from the current session."""
+    """Identify an event absent from the current workspace."""
 
 
 class Conflict(TrackerError):
@@ -58,10 +76,31 @@ class Conflict(TrackerError):
     status, code = 409, "conflict"
 
 
+class WorkspaceRequired(Conflict):
+    """Report an account without a stored workspace."""
+
+    code = "workspace_required"
+
+    def __init__(self) -> None:
+        super().__init__("Accept the storage notice first")
+
+
 class SessionFull(Conflict):
-    """Reject an update that would exceed a session limit."""
+    """Reject a notice that would exceed a workspace limit."""
 
     code = "session_full"
+
+    def __init__(self) -> None:
+        super().__init__("This timeline is full. Remove tasks you no longer need.")
+
+
+class HistoryRemoved(TrackerError):
+    """Tell a client that changes after its last sequence are missing."""
+
+    status, code = 410, "history_removed"
+
+    def __init__(self) -> None:
+        super().__init__("Earlier changes were removed. Load the timeline again.")
 
 
 class InvalidInput(TrackerError):
@@ -107,6 +146,15 @@ class ModelUnavailable(TrackerError):
     status, code = 503, "model_unavailable"
 
 
+class ExtractionTimeout(TrackerError):
+    """Report a notice whose extraction was stopped at the time limit."""
+
+    status, code = 503, "extraction_timeout"
+
+    def __init__(self) -> None:
+        super().__init__("Reading this notice took too long. Submit it again.")
+
+
 class Busy(TrackerError):
     """Ask the client to retry after a bounded resource is released."""
 
@@ -125,7 +173,7 @@ class RateLimited(TrackerError):
 
 
 class StorageUnavailable(TrackerError):
-    """Report that saving is disabled, full or failing."""
+    """Report that accounts are disabled, full or failing to load or save."""
 
     status, code = 503, "storage_unavailable"
 

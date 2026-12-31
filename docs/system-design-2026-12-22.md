@@ -81,7 +81,7 @@ An account has one workspace: the profile, the timeline and the calendar link. T
 
 The dashboard keeps the login token in `sessionStorage`, so closing the tab ends its use there. Requests carry it in the `Authorization` header. Browsers do not attach that header on their own, which prevents cross-site requests from using the login. The database holds only hashes of login and agent tokens.
 
-Operators create accounts and reset passwords with the CLI. Before a reset, the CLI lists paired agents by label and last upload time. Someone with the old password could have paired an unknown agent. The reset ends all logins, revokes every agent token and invalidates unused pairing codes in the same transaction. The student pairs trusted devices again. The CLI and settings page also allow individual revocation, and disabling an account blocks its agents.
+Visitors register in the dashboard, and operators can add accounts and reset passwords with the CLI. The project owner chose open registration on 2026-12-30; before that, only operators created accounts. `SMARTNOTICE_REGISTRATION=0` closes registration, and limits per client address and for the whole service bound new accounts. Before a reset, the CLI lists paired agents by label and last upload time. Someone with the old password could have paired an unknown agent. The reset ends all logins, revokes every agent token and invalidates unused pairing codes in the same transaction. The student pairs trusted devices again. The CLI and settings page also allow individual revocation, and disabling an account blocks its agents.
 
 ### Limit the public demo
 
@@ -91,7 +91,7 @@ A demo token opens a temporary workspace in memory. Expiry discards its data and
 |---|---|---|
 | Open demo workspaces | 32 by default, set by `SMARTNOTICE_CLIENT_SESSIONS` | 64 |
 | New demo workspaces | 600 per rolling hour by default, set by `SMARTNOTICE_CLIENT_STARTS` | Subject to the open workspace limit |
-| Demo submissions including manual retries | 120 per rolling hour by default, set by `SMARTNOTICE_DEMO_SUBMISSIONS` | At most one running extraction |
+| Extracted demo notices including manual retries | 120 per rolling hour by default, set by `SMARTNOTICE_DEMO_SUBMISSIONS` | At most one running extraction |
 | Unfinished demo notices, including delayed retries | 8 by default, set by `SMARTNOTICE_DEMO_PENDING` | 16 |
 
 Count IPv6 addresses by /64 and trust forwarded addresses only from the configured proxy. Check limits before accepting work. Return HTTP 429 with `Retry-After` on refusal. Opening a new workspace does not reset the hourly counts. People behind one router share an address. The submission default allows a class of 30 four notices each per hour. Step 2 adds the two `SMARTNOTICE_DEMO_` settings, so the operator can raise the limits before a demonstration. Their defaults are starting values. Check them with the selected model on the deployment host.
@@ -144,7 +144,7 @@ This protects a stolen database or backup. It does not protect against the opera
 | School notice text | 90 days after it leaves the listing |
 | Workspace | The user deletes it, or 180 days pass without a login |
 
-A task keeps the full prepared text of its current notice as evidence, so that text lives as long as the task. An agent upload does not count as a login, because an abandoned computer could otherwise extend storage forever. Users can delete their workspace or account at any time.
+A task keeps the full prepared text of its current notice as evidence, so that text lives as long as the task. An agent upload does not count as a login, because an abandoned computer could otherwise extend storage forever. Users can delete their workspace or account at any time. The implementation of 2026-12-30 counts the 90 days of a dated task from its last date or its last change, whichever is later. Otherwise a notice that states an old date would disappear on the day it is added.
 
 In the 30 days before workspace deletion, the agent's regular connection check and `status` show the deletion date and ask the student to log in. The subscribed calendar shows a single reminder with the same date, even when there are no tasks. Logging in moves the deadline and clears the warning. Calendar refreshes and agent checks never extend retention. Deleting the workspace also revokes the calendar link and agent tokens.
 
@@ -261,10 +261,13 @@ Removing sessions breaks existing clients. The dashboard and the watcher are the
 
 | Route | Behavior |
 |---|---|
+| `GET /v1/auth` | Report whether accounts and registration are available |
+| `POST /v1/auth/register` | Create an account and return a login |
 | `POST /v1/auth/login`, `POST /v1/auth/logout` | Return or end a login; the login token authorizes the other routes |
 | `GET /v1/me`, `DELETE /v1/me` | Return the account; delete it after the password is entered again |
 | `PUT /v1/workspace`, `DELETE /v1/workspace` | Accept the storage notice; delete all stored content and keep the account |
-| `POST /v1/demo` | Return a temporary token under the [demo limits](#limit-the-public-demo) |
+| `POST /v1/workspace/import` | Move a workspace saved under an old key |
+| `POST /v1/demo`, `DELETE /v1/demo` | Return a temporary token under the [demo limits](#limit-the-public-demo); end a demo |
 | `POST /v1/notices` | Accept text, an `.eml` file or the URL of a page from an enabled source; from step 3, return 202 with the notice ID and state |
 | `GET /v1/notices`, `POST /v1/notices/{id}/retry`, `DELETE /v1/notices/{id}` | List private notices, retry a failure or remove a record |
 | `GET /v1/sources`, `PUT` and `DELETE /v1/subscriptions/{source_id}` | List sources, which stays public, and change subscriptions |
@@ -281,7 +284,7 @@ The dashboard has these views:
 
 | View | Purpose |
 |---|---|
-| Login | Sign in or open the demo |
+| Login | Register, sign in or open the demo |
 | Timeline | Review tasks, evidence, changes and merge suggestions |
 | Notices | See the state of each submission, retry it or add a notice |
 | School sources | Subscribe and check whether a source is reachable |
@@ -347,7 +350,7 @@ On 2026-12-23 the team agreed to follow the solutions proposed in this design. T
 | Which host can run the service for [#11](https://github.com/NgTHung/smartnotice/issues/11)? | Self-host it on the project owner's server if the instructor accepts this. Otherwise choose a public cloud host. Either host needs an always-on service behind an HTTPS proxy, persistent disk for SQLite, a separate protected key file and enough memory for two model processes. Verify persistence across redeploys and measure peak memory with both processes active before the public deployment. | Before step 1, ask the instructor and check HTTPS, the disk and key storage. Measure memory in step 2. |
 | May the course submission go without automatic school tasks and the mail agent? | Yes. Pasted text, `.eml` upload, supported URLs and the local watcher CLI cover the course target. | None |
 | Does the public deployment need a login? | Require it for stored data and keep the demo open. | None |
-| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. | None |
+| How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. Delete a registration after 12 hours if it never accepts the storage notice. | None |
 | May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | None |
 | Will each school allow Google app passwords or delegated `Mail.Read`? | Check each school's policy. Offer the `.eml` folder in the meantime. | The mail watcher's owner settles this before steps 6 and 7 |
 
