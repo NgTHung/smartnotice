@@ -1032,3 +1032,77 @@ def test_review_flags_in_task_list(client, remote_import):
     remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])
     row = client.get("/v1/timeline").json()["events"][0]
     assert row["status_review"] and row["extraction_review"]
+
+
+@pytest.mark.parametrize(
+    ("first_day", "later_day"), [(None, None), (10, 10), (None, 10), (10, None)]
+)
+def test_switch_old_page_respects_import_order(client, remote_import, first_day, later_day):
+    page = "Đăng ký hội thảo | Hạn 28/12/2026 | đồng thời nộp học phí trước 20/12/2026"
+    later = "Nộp học phí | Hạn 27/12/2026"
+    for text, day in [(page, first_day), (later, later_day)]:
+        if day is None:
+            _post(client, text)
+        else:
+            _dated_page(client, text, day)
+    rows = [
+        ("Đăng ký hội thảo", [("28/12/2026", "2026-12-28")]),
+        ("nộp học phí", [("20/12/2026", "2026-12-20")]),
+    ]
+    board = remote_import(page, rows, reference_date="2026-12-10" if first_day else None)
+    fee = next(t for t in board["events"] if t["action"] == "Nộp học phí")
+    assert fee["due"] == "2026-12-27" and fee["version"] == 1
+    assert "earlier" not in fee["attention"]
+
+
+@pytest.mark.parametrize("include_date", [True, False])
+def test_verified_cancel_new_page_other_extractor(client, remote_import, include_date):
+    text = "Nộp hồ sơ | Hạn 25/12/2026\nHội thảo | Hủy"
+    dates = [("25/12/2026", "2026-12-25")] if include_date else []
+    task = remote_import(text, [("Nộp hồ sơ", dates)])["events"][0]
+    path = "/v1/events/" + task["id"]
+    response = client.post(
+        path + "/seen",
+        json=dict(version=1, confirm_status_review=True, verified_status="cancelled"),
+    )
+    assert response.status_code == 200
+    board = _post(client, text.replace("Hội thảo", "Hội nghị"))
+    current = next(t for t in board["events"] if t["id"] == task["id"])
+    assert current["status_verified"] and current["source_status"] == "cancelled"
+    assert "resumed" not in current["attention"]
+    assert "STATUS:CANCELLED" in client.get(path + "/calendar").text
+
+
+def test_switch_does_not_restore_removed_action(client, remote_import):
+    page = "Nộp hồ sơ | Hạn 20/12/2026"
+    _post(client, page)
+    task = _post(client, page.replace("20/", "27/"))["events"][0]
+    assert (
+        client.delete("/v1/events/" + task["id"], params={"version": task["version"]}).status_code
+        == 200
+    )
+    assert not remote_import(page, [("Nộp hồ sơ", [("20/12/2026", "2026-12-20")])])["events"]
+    assert _post(client, page.replace("20/", "29/"))["events"][0]["due"] == "2026-12-29"
+
+
+def test_switch_order_survives_multiple_switches(client, remote_import):
+    page = "Đăng ký hội thảo | Hạn 28/12/2026 | đồng thời nộp học phí trước 20/12/2026"
+    _post(client, page)
+    _post(client, "Nộp học phí | Hạn 27/12/2026")
+    rows = [("Đăng ký hội thảo", [])]
+    remote_import(page, rows)
+    _post(client, page)
+    board = remote_import(page, rows + [("nộp học phí", [("20/12/2026", "2026-12-20")])])
+    fee = next(t for t in board["events"] if t["action"] == "Nộp học phí")
+    assert fee["due"] == "2026-12-27"
+
+
+def test_switch_newer_undated_page_can_move_deadline(client, remote_import):
+    _post(client, "Nộp học phí | Hạn 20/12/2026")
+    page = "Đăng ký hội thảo | Hạn 28/12/2026 | đồng thời nộp học phí trước 27/12/2026"
+    _post(client, page)
+    board = remote_import(
+        page, [("Đăng ký hội thảo", []), ("nộp học phí", [("27/12/2026", "2026-12-27")])]
+    )
+    fee = next(t for t in board["events"] if t["action"] == "Nộp học phí")
+    assert fee["due"] == "2026-12-27"

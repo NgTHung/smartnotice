@@ -127,6 +127,7 @@ not call the Space. The board exposes availability as `bamibert_available` witho
 The task list includes both review flags. Fetch full evidence and history from `GET /v1/events/{event_id}`.
 Local and remote imports have independent concurrency limits. A process accepts up to
 12 remote attempts per rolling hour, with at most 4 per client across sessions.
+Demos collectively can use at most 8 of the 12 attempts. Signed-in accounts can use any remaining capacity.
 Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.
 Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
 The counter resets on restart. Use a shared proxy limit for multiple workers.
@@ -152,7 +153,10 @@ Snapshots saved before this index existed use the change history to identify tas
 that the page supplied. They lack historical offsets for nested matches.
 Switching extractors still runs when every known task on the page has moved on.
 A newly detected action can revise an existing task from another page subject
-to the reference-date check. Merging an older notice leaves the current page's
+to the reference-date check. When either publication date is missing or the dates
+match, the page first imported later takes precedence. Switching extractors does
+not change this order. After deletion the page retains only the removed action's
+offsets to prevent a switch from restoring it. Merging an older notice leaves the current page's
 action offsets intact.
 Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
@@ -184,7 +188,9 @@ current `version`, `confirm_status_review: true` and `verified_status` to
 Sending a verdict without explicit confirmation returns 422. Sending one when
 there is no pending status review returns 409. A task with `status_verified`
 keeps the user's verdict when switching extractors or repeating the same evidence.
-A change elsewhere on the page alone does not reverse a verified cancellation.
+Across extractors, the tracker compares the task's evidence text because the two
+extractors may return different spans. A change elsewhere on the page alone does
+not reverse a verified cancellation.
 The calendar exports a verified cancellation as `CANCELLED` and a postponement as
 `TENTATIVE`. An older client that acknowledges a cancellation or postponement cue
 without specifying the result leaves a previously scheduled event unconfirmed.

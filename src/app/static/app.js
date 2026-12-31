@@ -126,6 +126,7 @@ async function importNotice(submit, action) {
   try {
     const next = await action();
     if (started !== bearer()) return;
+    notify(next.changed.length ? 'Notice added' : 'Nothing changed. This notice was added before.');
     if (modal.open && submit.isConnected) {
       filter = 'All';
       selected = next.changed.at(-1) ?? selected;
@@ -133,7 +134,6 @@ async function importNotice(submit, action) {
       modal.close();
       render();
     } else {
-      notify('Import complete');
       if (busy) refreshAfterImport = true;
       else await refreshTimeline();
     }

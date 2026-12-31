@@ -533,7 +533,11 @@ class Timeline:
             k: v for k, v in self.wording_aliases.items() if v not in ids | merged
         }
         self.page_actions = {
-            page: [row for row in rows if row[0] not in ids | merged]
+            # Retain only the removed range to suppress replay by another extractor.
+            page: [
+                ("", start, end) if owner in ids | merged else (owner, start, end)
+                for owner, start, end in rows
+            ]
             for page, rows in self.page_actions.items()
         }
         self.aliases = {i: into for i, into in self.aliases.items() if into not in ids}
@@ -623,7 +627,15 @@ class Timeline:
             and same_evidence
         ):
             return None
-        if old.status_verified and (switching or same_evidence):
+        # Extractors can disagree about spans and unlinked cues on the same line.
+        repeated_text = (
+            old.extractor != new.extractor
+            and old.notice_stream == new.notice_stream
+            and old.source == new.source
+            and bool(old.event_text)
+            and old.event_text == new.event_text
+        )
+        if old.status_verified and (switching or same_evidence or repeated_text):
             new = new.model_copy(
                 update={
                     "source_status": old.source_status,
@@ -812,6 +824,8 @@ class Timeline:
         current = {}
         page = f"{stream}:{notice.doc_id}:{notice.reference_date}"
         positions = set(self.page_actions.get(page, []))
+        # Switching never refreshes a page's place in first-import order.
+        order = {key: i for i, key in enumerate(self.page_actions)} if switching else {}
         supplied = {self.aliases.get(owner, owner) for owner, _, _ in positions}
         if switching:
             current = self._current_actions(stream, notice)
@@ -850,8 +864,21 @@ class Timeline:
             event_id = matches.get(key, key)
             # A multi-action document may still be current for only some tasks.
             old = self.events.get(event_id)
-            if switching and event_id in supplied and event_id not in current:
-                continue
+            if switching and event_id not in current:
+                if event_id in supplied:
+                    continue
+                if old and (
+                    not old.reference_date
+                    or not notice.reference_date
+                    or old.reference_date == notice.reference_date
+                ):
+                    owner = old.notice_stream or old.stream
+                    doc_id = old.doc_id
+                    if event_id in confirmed:
+                        owner, doc_id, _ = confirmed[event_id]
+                    previous = f"{owner}:{doc_id}:{old.reference_date}"
+                    if order.get(page, -1) < order.get(previous, -1):
+                        continue
             if len(group) > 1 and not remote:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
             actions = [spans[e.action_span_id] for e in group]
@@ -923,7 +950,6 @@ class Timeline:
             else:
                 confirmed[event_id] = (stream, notice.doc_id, actions)
         self._commit(updates)
-        self.page_actions.pop(page, None)
         self.page_actions[page] = sorted(positions)
         while len(self.page_actions) > MAX_SEEN:
             del self.page_actions[next(iter(self.page_actions))]

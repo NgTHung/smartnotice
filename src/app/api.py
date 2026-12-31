@@ -74,6 +74,7 @@ from .web_feed import WebFeed
 from .workspaces import AccountWorkspaces
 
 REMOTE_IMPORTS_PER_HOUR = 12
+REMOTE_DEMO_IMPORTS_PER_HOUR = 8
 REMOTE_IMPORTS_PER_CLIENT = 4
 MAX_ACCOUNTS = 1000
 CLEANUP_SECONDS = 30
@@ -149,7 +150,7 @@ def create_app(
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
     remote_slots = BoundedSemaphore(max_extractions)
     remote_demo = BoundedSemaphore(1)
-    remote_calls: deque[tuple[float, str]] = deque()
+    remote_calls: deque[tuple[float, str, bool]] = deque()
     guard = Lock()
     slots = BoundedSemaphore(max_extractions)
     demo_slot = BoundedSemaphore(1)  # Demos must leave a slot to signed-in users.
@@ -189,13 +190,20 @@ def create_app(
                                 "BamiBERT hourly limit reached.",
                                 ceil(remote_calls[0][0] + 3600 - now),
                             )
-                        attempts = [at for at, owner in remote_calls if owner == client]
+                        if not space.account:
+                            demos = [at for at, _, demo in remote_calls if demo]
+                            if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
+                                raise RateLimited(
+                                    "BamiBERT demo limit reached.",
+                                    ceil(demos[0] + 3600 - now),
+                                )
+                        attempts = [at for at, owner, _ in remote_calls if owner == client]
                         if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
                             raise RateLimited(
                                 "BamiBERT hourly limit for this client reached.",
                                 ceil(attempts[0] + 3600 - now),
                             )
-                        remote_calls.append((now, client))
+                        remote_calls.append((now, client, not space.account))
                     return run_extractor(extract_bamibert, notice)
                 return run_extractor(extract, notice)
 

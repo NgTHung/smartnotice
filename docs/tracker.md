@@ -59,7 +59,7 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
 | `GET /v1/changes?after=2` | Return transitions with a sequence above 2. Start from `last_change` of the timeline and use the last received sequence as the next cursor. If a later transition was [removed](#keep-the-timeline-bounded), the answer is 410 `history_removed`. |
 | `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
-| `POST /v1/events/{event_id}/seen` | Send the displayed version to clear its change alerts. The version stays the same. |
+| `POST /v1/events/{event_id}/seen` | Send the displayed version to clear ordinary alerts without changing the version. To resolve a pending status review, also send `confirm_status_review: true` and `verified_status` (scheduled, postponed or cancelled). This records an edit and increments the version. |
 | `POST /v1/events/{event_id}/merge` | Send `{"version":1,"into":"<event_id>"}` to apply a suggested follow-up to the event it updates. |
 | `POST /v1/events/{event_id}/separate` | Send the displayed version to dismiss a merge suggestion. |
 | `GET /v1/events/{event_id}/calendar` | Download the event's dates as an `.ics` file. An undated event returns 422. |
