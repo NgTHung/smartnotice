@@ -11,6 +11,7 @@ import httpx
 from pydantic import ValidationError
 from smartnotice.agent import cli as agent_cli
 from smartnotice.app.accounts import Accounts
+from smartnotice.app.vault import create_key_file
 from smartnotice.collectors.local import collect_emails, save_source
 from smartnotice.collectors.web import WebCollector
 from smartnotice.demo import run_demo
@@ -60,7 +61,14 @@ def _password(from_stdin: bool) -> str:
 
 
 def _account(args: argparse.Namespace) -> None:
-    accounts = Accounts.from_env()
+    if args.action == "create-key":
+        create_key_file(args.path)
+        print(f"Created {args.path}. Keep a backup apart from the database.")
+        return
+    keyless = args.action in {"list", "disable", "delete"}
+    accounts = Accounts.without_key() if keyless else Accounts.from_env()
+    if accounts is None:
+        raise ValueError("Accounts need a data key. Set SMARTNOTICE_DATA_KEY_FILE.")
     if args.action == "list":
         print(json.dumps(accounts.list(), indent=2))
         return
@@ -156,13 +164,17 @@ def main(argv: list[str] | None = None) -> None:
     profile_parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     account = commands.add_parser("account", help="Manage tracker accounts on this machine")
     actions = account.add_subparsers(dest="action", required=True)
-    actions.add_parser("list", help="Print usernames, creation times and disabled states")
+    actions.add_parser(
+        "list", help="Print usernames, creation times, disabled states and data key IDs"
+    )
+    create_key = actions.add_parser("create-key", help="Write a new data key file")
+    create_key.add_argument("path", type=Path)
     for name, text in {
         "add": "Create an account",
         "reset-password": "Set a new password and end the account's logins",
         "disable": "Refuse logins and end current ones",
         "enable": "Allow logins again",
-        "delete": "Remove the account and its logins",
+        "delete": "Remove the account, its logins and its workspace",
     }.items():
         action = actions.add_parser(name, help=text)
         action.add_argument("username")
