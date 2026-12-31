@@ -290,10 +290,10 @@ An app password opens the whole mailbox, and only the agent limits access to the
 
 | Message result | Meaning |
 |---|---|
-| `unreadable` | The message has no usable text. |
+| `unreadable` | The message has no usable text, or a header is malformed. |
 | `too_long` | The prepared text exceeds 16,000 code points. |
 | `too_large` | The message exceeds 25 MiB. |
-| `gone` | The message left the label before the agent read it. |
+| `gone` | Gmail did not return the message, usually because it left the label. The agent tries again while the label lists it. |
 | `file_unavailable` | Another program holds the file. |
 
 The address, the app password and the key for stream IDs are kept in the credential store of the operating system. The agent stops when that store is missing. The state file holds the folder or label, the start date and hashes of finished messages. It is `smartnotice/agent.json` under `%LOCALAPPDATA%` on Windows, or under `XDG_STATE_HOME` or `~/.local/state` elsewhere. Use `agent --state <path>` to choose another file. `disconnect` deletes the credential and the state but keeps the stream key, so threads keep their IDs after you connect again.

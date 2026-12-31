@@ -13,6 +13,9 @@ class FakeImap:
         self.labels, self.user, self.password = labels, user, password
         self.uidvalidity = 7
         self.arrived = {}  # Dates by UID; other messages match every search.
+        self.vanished = set()  # UIDs that are listed but no longer returned.
+        self.unsolicited = {}  # Extra lines sent before an answer, by "SIZE" or "BODY".
+        self.uid_after_body = False
         self.commands = []
         outer = self
 
@@ -63,14 +66,19 @@ class FakeImap:
                 say(b"* SEARCH " + b" ".join(b"%d" % uid for uid in sorted(found, reverse=True)))
             elif name == "UID FETCH":
                 uid = int(re.match(r"UID FETCH (\d+)", text)[1])
-                raw = mail.get(uid)
+                raw = None if uid in self.vanished else mail.get(uid)
+                for extra in self.unsolicited.get("SIZE" if "SIZE" in text else "BODY", ()):
+                    say(extra)
                 if raw is not None and "RFC822.SIZE" in text:
                     size = len(raw) if isinstance(raw, bytes) else raw
                     say(b"* 1 FETCH (UID %d RFC822.SIZE %d)" % (uid, size))
                 elif raw is not None:
-                    say(b"* 1 FETCH (UID %d BODY[] {%d}" % (uid, len(raw)))
+                    before, after = b"UID %d " % uid, b""
+                    if self.uid_after_body:
+                        before, after = b"", b" UID %d" % uid
+                    say(b"* 1 FETCH (%sBODY[] {%d}" % (before, len(raw)))
                     writer.write(raw)
-                    say(b")")
+                    say(after + b")")
             elif name == "LOGOUT":
                 say(b"* BYE")
             say(tag + b" " + status)

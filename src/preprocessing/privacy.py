@@ -25,7 +25,7 @@ from smartnotice.preprocessing.names import (
 from smartnotice.preprocessing.urls import inspect_url
 
 # Raise this number when a rule changes. Mail agents send it with each upload.
-FILTER_VERSION = 1
+FILTER_VERSION = 2
 
 DEFAULT_STUDENT_DOMAINS = {"student.hcmus.edu.vn", "sv.hcmus.edu.vn", "clc.fitus.edu.vn"}
 
@@ -58,15 +58,22 @@ STUDENT_ID = re.compile(r"(?<!\d)[12]\d{7}(?![^\W_])")
 
 
 # Only listed words may separate the label from the colon. `Đổi mật khẩu trước ngày:`
-# introduces a date, not a password.
+# introduces a date, not a password. Without a colon, `là` or `is` must introduce the
+# value, and a date or time stays readable, as in `Hạn đổi mật khẩu là 20/12/2026`.
 PASSWORD_LABEL = (
-    r"(?i:\b(?:mật\s+khẩu|password|passcode|pass|OTP|mã\s+PIN)"
-    r"(?:\s+(?:đăng\s+nhập|ban\s+đầu|mặc\s+định|tạm\s+thời|truy\s+cập|mới|wifi|email|là)){0,3}"
-    r"[ \t*_]*[:：][ \t*_]*)"
+    r"(?i:\b(?:mật\s+khẩu|password|passcode|pass|OTP|mã\s+PIN|mã\s+xác\s+(?:nhận|thực|minh)"
+    r"|verification\s+code)"
+    r"(?:\s+(?:đăng\s+nhập|ban\s+đầu|mặc\s+định|tạm\s+thời|truy\s+cập|mới|wifi|email|OTP"
+    r"|của\s+(?:bạn|em)|là|is)){0,4}"
+    r"(?:[ \t*_]*[:：][ \t*_]*"
+    r"|\s+(?:là|is)[ \t*_]+(?![ \t*_]*(?:\d+/\d|\d{4}-\d\d-\d\d|\d{1,2}[.-]\d{1,2}[.-]\d{2,4}"
+    r"|\d{1,2}(?:h|g|giờ|:)\d{0,2}(?!\w)))))"
 )
 # Prose after the label starts with an ordinary word. A secret has a digit or symbol inside.
 PASSWORD_VALUE = re.compile(
-    "(?P<label>" + PASSWORD_LABEL + r")(?!\[[A-Z_]+\]|https?:)(?=\S*[\d!@#$%^&])\S{4,}"
+    "(?P<label>"
+    + PASSWORD_LABEL
+    + r")(?!\[[A-Z_]+\]|https?:)(?=\S*[\d!@#$%^&])\S{4,}?(?=[.,;]?(?:\s|$))"
 )
 MOBILE = re.compile(r"(?<![\w/])(?:\+?84[ .()-]*|0)[35789](?:[ .()-]*\d){8}(?!\d)")
 

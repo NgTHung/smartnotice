@@ -15,7 +15,14 @@ from smartnotice.parsers.html import parse_html
 from .contracts import MailInput, NoticeInput, WebInput
 
 MAX_MAIL_BYTES = 525000
-CONTENT_REJECTIONS = {"invalid_input", "no_events", "too_large", "conflict", "model_invalid_output"}
+CONTENT_REJECTIONS = {
+    "invalid_input",
+    "no_events",
+    "too_large",
+    "conflict",
+    "model_invalid_output",
+    "extraction_timeout",
+}
 
 
 class MailTooLarge(ValueError):

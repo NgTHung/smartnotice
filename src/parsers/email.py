@@ -16,6 +16,10 @@ class EmptyEmailBodyError(ValueError):
     """Report a source with no usable text MIME body, without exposing content."""
 
 
+class MalformedHeaderError(ValueError):
+    """Report an address header that cannot be parsed, without exposing content."""
+
+
 @dataclass
 class ParsedEmail:
     """Keep decoded content and private header identities local to preparation.
@@ -45,8 +49,9 @@ def parse_email(raw: bytes) -> tuple[str, date | None, str | None]:
 def parse_email_details(raw: bytes) -> ParsedEmail:
     """Decode one contribution plus private metadata and safe MIME warning codes.
 
-    Missing From headers are accepted. No text MIME body raises ValueError;
-    quote-only messages have an empty contribution for the caller to reject.
+    Missing From headers are accepted. No text MIME body and an address header that
+    cannot be parsed raise ValueError; quote-only messages have an empty contribution
+    for the caller to reject. Other broken headers can raise LookupError.
     """
     message = BytesParser(policy=policy.default).parsebytes(raw)
     warnings: list[str] = []
@@ -55,7 +60,13 @@ def parse_email_details(raw: bytes) -> ParsedEmail:
         raise EmptyEmailBodyError("Email has no text body")
     identities = []
     for key in ("From", "To", "Cc", "Bcc", "Reply-To"):
-        for header in message.get_all(key, []):
+        try:
+            headers = message.get_all(key, [])
+        except (AttributeError, NameError):
+            # The standard library fails this way on headers such as `Cc: a@[1.2.3`.
+            # Without the header its names stay unknown to redaction, so reject the mail.
+            raise MalformedHeaderError("Email has a malformed address header") from None
+        for header in headers:
             for address in getattr(header, "addresses", ()):
                 if address.username and address.domain:
                     identities.append((address.addr_spec, address.display_name))

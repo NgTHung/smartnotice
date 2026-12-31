@@ -194,22 +194,32 @@ class GmailSource:
         """Count the messages in the label when it was opened."""
         return self._total
 
-    def _fetch(self, uid: int, what: str) -> bytes | None:
-        """Return the body, or the response line when `what` has no literal."""
-        for part in self._command("FETCH", str(uid), what):
-            if isinstance(part, tuple):
-                return part[1]
-            if part and part != b")":
-                return part
-        return None
+    def _fetch(self, uid: int, what: str) -> Iterator[tuple[bytes, bytes | None]]:
+        """Yield the line and the literal, if any, of each answer about `uid`.
+
+        A server may add FETCH lines that nobody asked for, for example when the
+        flags of a message change (RFC 3501, section 7). Callers must check that an
+        answer holds the item they requested.
+        """
+        parts = iter(self._command("FETCH", str(uid), what))
+        for part in parts:
+            line, literal = part if isinstance(part, tuple) else (part or b"", None)
+            if literal is not None:
+                # imaplib returns the rest of the line separately, and it can hold the UID.
+                line += next(parts, b"")
+            if re.search(rb"\bUID %d\b" % uid, line):
+                yield line, literal
 
     def _read(self, uid: int) -> bytes:
-        size = re.search(rb"RFC822\.SIZE (\d+)", self._fetch(uid, "(RFC822.SIZE)") or b"")
-        if size is None:
-            raise MailRejected("gone")
+        for line, _ in self._fetch(uid, "(RFC822.SIZE)"):
+            if size := re.search(rb"\bRFC822\.SIZE (\d+)", line):
+                break
+        else:
+            # A message that really left the label is not listed in the next pass.
+            raise MailRejected("gone", final=False)
         if int(size[1]) > MAX_RAW_BYTES:
             raise MailRejected("too_large")
-        raw = self._fetch(uid, "(BODY.PEEK[])")
-        if raw is None:
-            raise MailRejected("gone")
-        return raw
+        for line, literal in self._fetch(uid, "(BODY.PEEK[])"):
+            if literal is not None and b"BODY[]" in line:
+                return literal
+        raise MailRejected("gone", final=False)

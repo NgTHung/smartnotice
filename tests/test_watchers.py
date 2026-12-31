@@ -38,13 +38,23 @@ def test_mail_counts_unusable_messages_and_reads_the_rest(tmp_path):
         list(mail_snapshots(tmp_path, "synthetic"))
 
 
+def test_a_malformed_address_header_does_not_stop_the_mail_pass(tmp_path):
+    write_mail(tmp_path, "Task | K24", "Other | K24")
+    path = tmp_path / "0.eml"
+    path.write_bytes(b"Cc: a@[1.2.3\r\n" + path.read_bytes())
+    skipped = Counter()
+    assert len(list(mail_snapshots(tmp_path, "synthetic", skipped=skipped))) == 1
+    assert skipped == {"unreadable": 1}
+
+
 def refuse(status, code):
     request = httpx.Request("POST", "http://web.invalid/v1/notices")
     response = httpx.Response(status, json={"code": code}, request=request)
     raise httpx.HTTPStatusError("refused", request=request, response=response)
 
 
-def test_a_rejected_message_does_not_block_later_mail_or_repeat(tmp_path):
+@pytest.mark.parametrize(("status", "code"), [(422, "no_events"), (503, "extraction_timeout")])
+def test_a_rejected_message_does_not_block_later_mail_or_repeat(tmp_path, status, code):
     write_mail(tmp_path, "No task here", "Task | K24")
     items = list(mail_snapshots(tmp_path, "synthetic"))
     tried, rejected = [], set()
@@ -52,9 +62,9 @@ def test_a_rejected_message_does_not_block_later_mail_or_repeat(tmp_path):
     def send(item):
         tried.append(item)
         if item == items[0]:
-            refuse(422, "no_events")
+            refuse(status, code)
 
-    assert forward_mail(items, send, rejected) == {"no_events": 1, "sent": 1}
+    assert forward_mail(items, send, rejected) == {code: 1, "sent": 1}
     assert forward_mail(items, send, rejected) == {"sent": 1}
     assert tried == [items[0], items[1], items[1]]
 

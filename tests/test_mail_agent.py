@@ -185,13 +185,39 @@ def test_gmail_does_not_download_oversized_mail():
     assert not [c for c in server.commands if "BODY" in c]
 
 
-def test_gmail_reports_a_message_that_disappeared():
-    with FakeImap({"SmartNotice": [(5, mail())]}) as server, gmail(server) as source:
-        item = next(iter(source.items()))
-        source._fetch = lambda *_: None
-        with pytest.raises(MailRejected) as caught:
-            item.read()
-    assert caught.value.code == "gone"
+UNSOLICITED = [
+    b"* 2 FETCH (FLAGS (\\Seen))",
+    b"* 2 FETCH (UID 9 FLAGS (\\Seen))",
+    b"* 1 FETCH (UID 5 FLAGS (\\Seen))",
+    b"* 2 FETCH (UID 55 RFC822.SIZE 99999999)",
+    b"* 2 FETCH (UID 9 BODY[] {5}\r\nother)",
+]
+
+
+@pytest.mark.parametrize("step", ["SIZE", "BODY"])
+@pytest.mark.parametrize("line", UNSOLICITED)
+def test_gmail_ignores_unsolicited_answers(step, line):
+    with FakeImap({"SmartNotice": [(5, mail(5))]}) as server, gmail(server) as source:
+        server.unsolicited[step] = [line]
+        assert next(iter(source.items())).read() == mail(5)
+
+
+def test_gmail_accepts_the_uid_after_the_body():
+    with FakeImap({"SmartNotice": [(5, mail(5))]}) as server, gmail(server) as source:
+        server.uid_after_body = True
+        assert next(iter(source.items())).read() == mail(5)
+
+
+@pytest.mark.parametrize("extra", [[], UNSOLICITED])
+def test_a_message_without_an_answer_is_tried_again(tmp_path, extra):
+    current, sent = state(tmp_path), []
+    with FakeImap({"SmartNotice": [(5, mail(5))]}) as server, gmail(server) as source:
+        server.vanished.add(5)
+        server.unsolicited["SIZE"] = extra
+        assert deliver(source, current, KEY, sent.append, lambda: None) == {"gone": 1}
+        assert not sent and not current.finished
+        server.vanished.clear()
+        assert deliver(source, current, KEY, sent.append, lambda: None) == {"sent": 1}
 
 
 def test_gmail_login_errors_hide_the_server_text_and_password():
@@ -281,6 +307,14 @@ def test_delivery_continues_past_rejected_mail_and_does_not_repeat_it(tmp_path):
     assert saves == [1, 2, 3, 4]
     assert run() == {}
     assert len(texts) == 3
+
+
+@pytest.mark.parametrize("header", ["Cc: a@[1.2.3", "To: a@[ ", "Cc: :;x"])
+def test_a_malformed_address_header_does_not_stop_later_mail(tmp_path, header):
+    path = folder(tmp_path, mail(1, extra=header + "\r\n"), mail(2))
+    with FolderSource(path, START) as source:
+        outcomes = deliver(source, state(tmp_path), KEY, lambda _: None, lambda: None)
+    assert outcomes == {"unreadable": 1, "sent": 1}
 
 
 def test_delivery_stops_when_the_service_fails_and_repeats_that_message(tmp_path):
@@ -442,9 +476,33 @@ def test_changing_the_start_keeps_finished_messages(agent, tmp_path):
         agent("since", "01/10/2026")
 
 
+@pytest.mark.parametrize(
+    ("address", "password", "message"),
+    [
+        (USER, "abcdefghijklmnố", "16"),
+        (USER, "my own password", "16"),
+        ("bích@example.invalid", PASSWORD, "email address"),
+    ],
+)
+def test_gmail_credentials_are_checked_before_the_login(
+    agent, monkeypatch, capsys, address, password, message
+):
+    def connect():
+        raise AssertionError("The agent opened a connection")
+
+    monkeypatch.setattr("builtins.input", lambda _: address)
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: password)
+    monkeypatch.setattr("smartnotice.agent.sources.connect_gmail", connect)
+    with pytest.raises(SystemExit):
+        agent("connect", "gmail")
+    shown = capsys.readouterr().err
+    assert message in shown and password not in shown and "ố" not in shown
+    assert not agent.path.exists() and not agent.backend.values
+
+
 def test_a_failed_gmail_login_saves_nothing(agent, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda _: USER)
-    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: "wrong")
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: "z" * 16)
     with FakeImap({"SmartNotice": []}) as server:
         monkeypatch.setattr(
             "smartnotice.agent.sources.connect_gmail",

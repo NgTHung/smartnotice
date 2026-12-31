@@ -57,10 +57,15 @@ def _connect(args: argparse.Namespace) -> None:
     else:
         target = args.label
         address = input("Gmail address: ").strip()
-        if not re.fullmatch(r"[^\s@\"\\]+@[^\s@\"\\]+", address):
+        if not address.isascii() or not re.fullmatch(r"[^\s@\"\\]+@[^\s@\"\\]+", address):
             raise AgentError("Enter a complete email address")
         # Google shows the app password in four groups, but the spaces are not part of it.
         password = "".join(getpass.getpass("App password: ").split())
+        # imaplib quotes a character that it cannot encode in its error message.
+        if not re.fullmatch(r"[A-Za-z0-9]{16}", password):
+            raise AgentError(
+                "An app password has 16 letters without accents. Check the keyboard language"
+            )
         with GmailSource(address, password, target, since):
             pass
         store.save_mailbox(address, password)
