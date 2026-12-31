@@ -239,6 +239,7 @@ class Spaces:
         """Delete the ended tasks of every account. An unreadable workspace is skipped.
 
         Read one workspace at a time and do not cache it, because the others are idle.
+        Raise the storage error if the accounts cannot be listed.
         """
         for account in self.storage.accounts() if self.storage else ():
             try:
@@ -292,14 +293,19 @@ class Spaces:
             space.calendar = None
 
     def adopt(self, space: Workspace, state: str, calendar: str) -> Board:
-        """Move a snapshot and its calendar token into an unused account workspace.
+        """Move a snapshot and its calendar token into an account workspace without tasks.
 
-        Raise Conflict if the workspace has a history.
+        The profile of the account wins, and the snapshot fills its empty fields. Raise
+        Conflict if the workspace has a history or a calendar link, because the old link
+        would silently replace the new one.
         """
         with space.use() as tracker:
             if tracker.changes:
                 raise Conflict("Only a timeline without tasks can take over a saved one")
+            if space.calendar:
+                raise Conflict("Remove the calendar link first. The saved timeline has its own.")
             restored = self._restore(state)
+            restored.succeed(tracker)
             state = restored.snapshot().model_dump_json()
             if not self.storage.replace(space.account, state, calendar):
                 self._lost(space)
@@ -308,10 +314,27 @@ class Spaces:
 
     @contextmanager
     def one_submission(self, space: Workspace) -> Iterator[None]:
-        """Count one submitted notice of a demo; an account has no such limit.
+        """Hold a place for one submission of a demo; an account has no such limit.
 
-        Raise RateLimited or Busy above a limit. A submission that ends with Busy does
-        not count toward the hourly limit, because no work was done for it.
+        Raise RateLimited or Busy when too many are in progress.
+        """
+        if space.client is None:
+            yield
+            return
+        with self._guard:
+            self.limit.begin(space.client)
+        try:
+            yield
+        finally:
+            with self._guard:
+                self.limit.finish(space.client)
+
+    @contextmanager
+    def one_extraction(self, space: Workspace) -> Iterator[None]:
+        """Count one extracted notice of a demo toward its hourly limit, or raise RateLimited.
+
+        A repeated notice is not extracted, so a watcher can send its folder again. An
+        extraction that ends with Busy does not count, because no work was done for it.
         """
         if space.client is None:
             yield
@@ -324,9 +347,6 @@ class Spaces:
             with self._guard:
                 self.limit.refund_submission(space.client)
             raise
-        finally:
-            with self._guard:
-                self.limit.finish(space.client)
 
     @contextmanager
     def _claim(self, space: Workspace, name: str, refusal: str) -> Iterator[None]:

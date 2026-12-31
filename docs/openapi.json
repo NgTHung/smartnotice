@@ -2591,7 +2591,7 @@
     },
     "/v1/auth/register": {
       "post": {
-        "description": "Create an account and return its first login token.\n\nA username has 3 to 32 characters from a-z, 0-9, '.', '_' and '-'. A password\nhas 12 to 128 characters. Nothing else is stored until the user accepts the\nstorage notice with `PUT /v1/workspace`.",
+        "description": "Create an account and return its first login token.\n\nA username has 3 to 32 characters from a-z, 0-9, '.', '_' and '-'. A password\nhas 12 to 128 characters. Nothing else is stored until the user accepts the\nstorage notice with `PUT /v1/workspace`. Without that, the account is deleted\nwhen its first login ends.",
         "operationId": "register_v1_auth_register_post",
         "requestBody": {
           "content": {
@@ -6389,7 +6389,7 @@
     },
     "/v1/workspace/import": {
       "post": {
-        "description": "Move a workspace that an earlier version saved under a key to this account.\n\nThe account must have accepted the storage notice and have no tasks. The calendar\npath stays the same, and the old copy is deleted.",
+        "description": "Move a workspace that an earlier version saved under a key to this account.\n\nThe account must have accepted the storage notice and have neither tasks nor a\ncalendar link. Profile fields that the account already has stay. The calendar path\nstays the same, and the old copy is deleted.",
         "operationId": "import_workspace_v1_workspace_import_post",
         "requestBody": {
           "content": {

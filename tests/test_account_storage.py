@@ -486,6 +486,19 @@ def test_a_database_of_an_older_version_is_refused_by_name(settings, path, key_f
     assert path.read_bytes() == before
 
 
+def test_a_version_1_database_is_upgraded_with_its_accounts(path, accounts, workspaces, owners):
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE accounts DROP COLUMN expires")
+        db.execute("PRAGMA user_version = 1")
+    db.close()
+    accounts.purge()
+    assert [account["username"] for account in accounts.list()] == [ANN, BINH]
+    assert workspaces.load(owners[0]) == STATE
+    accounts.add("student-03", PASSWORD, lifetime=60)
+    with connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+
+
 def test_a_database_of_a_later_version_is_refused(settings, path, accounts):
     accounts.add(ANN, PASSWORD)
     with sqlite3.connect(path) as db:

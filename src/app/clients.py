@@ -42,8 +42,8 @@ def _is_private(key: str) -> bool:
 class ClientLimit:
     """Bound the open demos, the hourly demo starts and the submissions of each client.
 
-    `submissions` counts the notices that all demos of a client send in an hour, and
-    `pending` those in progress at the same time.
+    `submissions` bounds the notices extracted for all demos of a client in an hour, and
+    `pending` the submissions in progress at the same time.
 
     People behind one router share an address, so the limits must leave room for a
     class on one network. Instances are not thread-safe.
@@ -91,17 +91,15 @@ class ClientLimit:
         self.check(client, opened)
         self._count(self.recent, client, self.starts, "Too many new demos from this network")
 
-    def submit(self, client: str) -> None:
-        """Count one demo submission until `finish`.
+    def begin(self, client: str) -> None:
+        """Count one demo submission in progress until `finish`.
 
-        Raise RateLimited above a limit of the client and Busy above MAX_PENDING.
+        Raise RateLimited above the limit of the client and Busy above MAX_PENDING.
         """
         if self.unfinished[client] >= self.pending:
             self._refuse(client, "Too many demo notices in progress from this network", 5)
         if self.unfinished.total() >= MAX_PENDING:
             raise Busy("Too many demo notices are in progress. Retry shortly.")
-        detail = "Too many demo notices from this network"
-        self._count(self.submitted, client, self.submissions, detail)
         self.unfinished[client] += 1
 
     def finish(self, client: str) -> None:
@@ -110,8 +108,13 @@ class ClientLimit:
         if not self.unfinished[client]:
             del self.unfinished[client]
 
+    def submit(self, client: str) -> None:
+        """Count one extracted demo notice, or raise RateLimited without counting it."""
+        detail = "Too many demo notices from this network"
+        self._count(self.submitted, client, self.submissions, detail)
+
     def refund_submission(self, client: str) -> None:
-        """Take back the latest submission, which the service was too busy to process."""
+        """Take back the latest extraction, which the service was too busy to process."""
         if recent := self.submitted.get(client):
             recent.pop()
 
@@ -133,7 +136,7 @@ class ClientLimit:
             recent.pop()
 
     def purge(self) -> None:
-        """Forget clients without a start or submission in the last hour."""
+        """Forget clients without a start or extraction in the last hour."""
         now = self.clock()
         for times in (self.recent, self.submitted):
             for client, recent in list(times.items()):

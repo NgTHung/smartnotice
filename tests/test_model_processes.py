@@ -162,3 +162,29 @@ def test_a_model_that_cannot_load_is_retried_and_never_offered(monkeypatch, capl
     finally:
         models.stop()
     assert "no weights" not in caplog.text
+
+
+def test_a_process_the_system_refuses_to_start_is_retried(monkeypatch, caplog):
+    models = ModelProcesses(count=1)
+    create, connections = models._context.Process, []
+
+    def refuse_once(**options):
+        process = create(**options)
+        connections.append(options["args"][1])
+        if len(connections) == 1:
+
+            def start():
+                raise BlockingIOError("private-detail")
+
+            process.start = start
+        return process
+
+    monkeypatch.setattr(models._context, "Process", refuse_once)
+    models.start()
+    try:
+        ready(models, 1)
+        assert models.extract(notice()).events
+    finally:
+        models.stop()
+    assert len(connections) == 2 and all(connection.closed for connection in connections)
+    assert "did not start" in caplog.text and "private-detail" not in caplog.text

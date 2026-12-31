@@ -146,7 +146,8 @@ def account_router(
 
         A username has 3 to 32 characters from a-z, 0-9, '.', '_' and '-'. A password
         has 12 to 128 characters. Nothing else is stored until the user accepts the
-        storage notice with `PUT /v1/workspace`.
+        storage notice with `PUT /v1/workspace`. Without that, the account is deleted
+        when its first login ends.
         """
         if accounts is None:
             raise StorageUnavailable("Accounts are disabled")
@@ -159,7 +160,7 @@ def account_router(
         count(registrations, address(request))
 
         def create() -> str | None:
-            accounts.add(data.username, data.password, limit=max_accounts)
+            accounts.add(data.username, data.password, limit=max_accounts, lifetime=LOGIN_SECONDS)
             return accounts.login(data.username, data.password)
 
         async with password_check():
@@ -234,8 +235,9 @@ def account_router(
     def import_workspace(data: WorkspaceKey, owner: Owner) -> Board:
         """Move a workspace that an earlier version saved under a key to this account.
 
-        The account must have accepted the storage notice and have no tasks. The calendar
-        path stays the same, and the old copy is deleted.
+        The account must have accepted the storage notice and have neither tasks nor a
+        calendar link. Profile fields that the account already has stay. The calendar path
+        stays the same, and the old copy is deleted.
         """
         space = spaces.owned(owner[1])
         count(old_keys, owner[1])

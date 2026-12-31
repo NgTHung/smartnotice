@@ -178,16 +178,21 @@ class ModelProcesses:
     def _keep_starting(self) -> None:
         """Start one process and offer it when its model is loaded, retrying a failure."""
         delay = 1
-        while model := self._open():
+        while True:
+            model = None
             try:
+                model = self._open()
+                if model is None:
+                    return
                 if model.receive(self.start_timeout) == READY:
                     self._idle.put(model)
                     return
             except (TimeoutError, EOFError, OSError):
                 pass
-            model.kill()
-            with self._guard:
-                self._models.discard(model)
+            if model:
+                model.kill()
+                with self._guard:
+                    self._models.discard(model)
             if self._stopped.is_set():
                 return
             logger.error("model_unavailable: a model process did not start, retry in %d s", delay)
@@ -195,7 +200,10 @@ class ModelProcesses:
             delay = min(delay * 2, MAX_RESTART_DELAY)
 
     def _open(self) -> _Model | None:
-        """Start a process, or return None after stop."""
+        """Start a process, or return None after stop.
+
+        Raise OSError if the system refuses it, for example without free memory.
+        """
         with self._guard:
             if self._stopped.is_set():
                 return None
@@ -203,8 +211,13 @@ class ModelProcesses:
             process = self._context.Process(
                 target=_serve, args=(self.load, theirs), name="smartnotice-model", daemon=True
             )
-            process.start()
-            theirs.close()  # Otherwise the end of the process would go unnoticed.
+            try:
+                process.start()
+            except OSError:
+                ours.close()
+                raise
+            finally:
+                theirs.close()  # Otherwise the end of the process would go unnoticed.
             model = _Model(process, ours)
             self._models.add(model)
             return model

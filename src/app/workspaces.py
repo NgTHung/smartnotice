@@ -49,6 +49,8 @@ class AccountWorkspaces:
     def create(self, account: str, state: str, terms_version: int) -> None:
         """Store a first snapshot after the user accepted this version of the storage terms.
 
+        The account then no longer expires.
+
         Raise ValueError for an unknown account or one that already has a workspace.
         """
         sealed = self.vault.seal(state, _state(account))
@@ -59,6 +61,7 @@ class AccountWorkspaces:
                     " VALUES (?, ?, ?, ?)",
                     (account, sealed, terms_version, self.clock()),
                 )
+                db.execute("UPDATE accounts SET expires = NULL WHERE id = ?", (account,))
             except IntegrityError:
                 raise ValueError("Unknown account or existing workspace") from None
 

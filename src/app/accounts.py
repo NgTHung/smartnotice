@@ -117,8 +117,15 @@ class Accounts:
         with connect(self.path) as db:
             yield db
 
-    def add(self, username: str, password: str, *, limit: int | None = None) -> None:
-        """Create an account.
+    def add(
+        self,
+        username: str,
+        password: str,
+        *,
+        limit: int | None = None,
+        lifetime: float | None = None,
+    ) -> None:
+        """Create an account, which ends after `lifetime` seconds if it gets no workspace.
 
         Raise ValueError for an invalid username or password, AccountExists for a taken
         username, and AccountsFull if the database already holds `limit` accounts.
@@ -126,6 +133,8 @@ class Accounts:
         check_new_account(username, password)
         username = normalize_username(username)
         stored = _protect(password)
+        now = self.clock()
+        expires = None if lifetime is None else now + lifetime
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")  # Two registrations must not both take the last place.
             if limit is not None:
@@ -134,8 +143,9 @@ class Accounts:
                     raise AccountsFull("Account capacity reached")
             try:
                 db.execute(
-                    "INSERT INTO accounts (id, username, password, created) VALUES (?, ?, ?, ?)",
-                    (secrets.token_hex(16), username, stored, self.clock()),
+                    "INSERT INTO accounts (id, username, password, created, expires)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (secrets.token_hex(16), username, stored, now, expires),
                 )
             except sqlite3.IntegrityError:
                 raise AccountExists("Account already exists") from None
@@ -245,7 +255,7 @@ class Accounts:
         return row[0] if row else None
 
     def purge(self) -> None:
-        """Delete ended logins and expired workspaces without waiting for the next access."""
+        """Delete ended logins, unused registrations and expired workspaces right away."""
         if self.path.exists():
             with self._db() as db:
                 purge(db, self.clock())

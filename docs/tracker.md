@@ -124,7 +124,7 @@ On a Linux host, the container user 10001 must be able to read the key file: `su
 
 Any other value stops the service at startup. Compose passes both variables to the container.
 
-Each client address can send 40 registrations in an hour, including those for a taken username. Input that breaks a username or password rule does not count. The answer for a taken username reveals that the account exists. Accounts have no expiry, so an attacker with many addresses can use up the account limit. Delete unused accounts with the CLI, or close registration when everyone has an account.
+Each client address can send 40 registrations in an hour, including those for a taken username. Input that breaks a username or password rule does not count. The answer for a taken username reveals that the account exists. A registered account that does not accept the storage notice is deleted 12 hours after its registration, when its first login ends. One address can therefore hold at most 480 unused registrations. An accepted account has no expiry, so a client that accepts the notice for each account can still use up the limit. Delete such accounts with the CLI, or close registration when everyone has an account.
 
 `SMARTNOTICE_REQUIRE_LOGIN` was removed. Stored data always needs a login, and the demo is always open. The service refuses to start while the variable is `1`.
 
@@ -155,7 +155,7 @@ Accounts live in a SQLite file at `SMARTNOTICE_DATABASE`, by default `data/track
 | Workspace of an account | Encrypted with AES-256-GCM |
 | Calendar token of an account | Encrypted, with a SHA-256 hash for lookup |
 
-Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry; `delete` removes the row. An account workspace ends 180 days after the last login. A running service deletes ended workspaces every 30 seconds, but older database backups still hold them.
+Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry, except [registrations that never accept the storage notice](#control-registration); `delete` removes the row. An account workspace ends 180 days after the last login. A running service deletes ended workspaces and registrations every 30 seconds, but older database backups still hold them.
 
 Every change is saved before the service answers. If saving fails, the timeline keeps its previous content and the request returns `storage_unavailable`. The process keeps a timeline in memory while it is in use and for up to about five minutes after that.
 
@@ -172,7 +172,7 @@ The service and the account commands also stop when `SMARTNOTICE_DATABASE` and `
 
 Disabling an account ends its logins and stops its calendar link. Its workspace stays until retention ends, and `enable` makes the same link work again.
 
-Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set or an `accounts.sqlite3` file is beside the database. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
+Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set or an `accounts.sqlite3` file is beside the database. A database with schema version 1 gets the new column for unused registrations when it is first opened, and earlier releases then refuse it. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
 
 ## Follow changes to an event
 
@@ -279,7 +279,7 @@ Calendar apps on another machine, including Google Calendar, need a public HTTPS
 
 Earlier versions saved a timeline under a workspace key in an unencrypted file at `SMARTNOTICE_STORE`, by default `data/tracker/workspaces.sqlite3`. The service writes no new rows to it. Existing calendar URLs keep working until a row ends, 90 days after its last change.
 
-A user with an empty account timeline can enter the key under `Move a saved timeline` in the `Account` menu. The dashboard fills in a key that the browser remembers. The move keeps the profile, tasks, history and calendar URL and deletes the old row. After ten unknown keys within 15 minutes, the account has to wait. Without a data key file, the service has no accounts, so old timelines cannot be opened, only their calendars.
+A user with an empty account timeline can enter the key under `Move a saved timeline` in the `Account` menu. The dashboard fills in a key that the browser remembers. The move keeps the tasks, history and calendar URL and deletes the old row. Profile fields already set in the account stay, and the old profile fills the empty ones. An account that has a calendar link gets a `conflict`, because each account has one link. Remove the new link first; the old URL then works for the account. If the account had tasks before, clients that follow its changes get `history_removed` and load the timeline again. After ten unknown keys within 15 minutes, the account has to wait. Without a data key file, the service has no accounts, so old timelines cannot be opened, only their calendars.
 
 ## Handle errors
 
@@ -293,7 +293,7 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 403 | `registration_closed` | Ask the operator for an account. |
 | 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A calendar or an old workspace key may have expired or been deleted. |
 | 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
-| 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Choose another username if it is taken. Split notices with ambiguous actions or deadlines. |
+| 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Choose another username if it is taken. Remove the calendar link before moving an old timeline. Split notices with ambiguous actions or deadlines. |
 | 409 | `workspace_required` | Show the storage notice and send `PUT /v1/workspace` after the user accepts it. |
 | 409 | `session_full` | Tell the user that the timeline is full. Remove tasks before adding the notice. |
 | 410 | `history_removed` | Load the timeline again and continue from its `last_change`. |
@@ -407,7 +407,7 @@ Anyone who can reach the service can open a demo and, with a data key file, regi
 | `SMARTNOTICE_API_REFERENCE` | `0` | `1` serves the Swagger and ReDoc pages. Keep `0` in a public deployment. |
 | `SMARTNOTICE_CLIENT_SESSIONS` | `32` | Open demos allowed per client address, from 1 to 64 |
 | `SMARTNOTICE_CLIENT_STARTS` | `600` | Demos that one client address can start in an hour, from 1 to 10000 |
-| `SMARTNOTICE_DEMO_SUBMISSIONS` | `120` | Notices that all demos of one client address can submit in an hour, from 1 to 10000 |
+| `SMARTNOTICE_DEMO_SUBMISSIONS` | `120` | Notices extracted for all demos of one client address in an hour, from 1 to 10000 |
 | `SMARTNOTICE_DEMO_PENDING` | `8` | Demo notices of one client address in progress at the same time, from 1 to 16 |
 | `SMARTNOTICE_EXTRACTION_TIMEOUT` | `120` | Seconds before the service stops an extraction, from 1 to 600 |
 | `SMARTNOTICE_APPLICABILITY_MODEL` | empty | Directory of the [applicability model](#load-the-applicability-model). Empty uses the demo rules. |
@@ -415,7 +415,7 @@ Anyone who can reach the service can open a demo and, with a data key file, regi
 
 Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.
 
-Each opened or restarted demo counts as a start, so 600 starts an hour allow 30 people behind one router 20 each. A refused start returns `rate_limited`. Starts that fail do not count. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all demos. A demo submission counts when it fails, except when the service answers `busy`. All demos together have at most 16 notices in progress and one in extraction, which leaves a model process to signed-in users. Accounts have no hourly submission limit. The demo limits do not stop an attacker with many addresses.
+Each opened or restarted demo counts as a start, so 600 starts an hour allow 30 people behind one router 20 each. A refused start returns `rate_limited`. Starts that fail do not count. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all demos. A demo notice counts when it reaches the extractor, even if the extraction then fails, except when the service answers `busy`. A repeated notice is not extracted and does not count, so a watcher can send its folder again at every poll. All demos together have at most 16 notices in progress and one in extraction, which leaves a model process to signed-in users. Accounts have no hourly submission limit. The demo limits do not stop an attacker with many addresses.
 
 Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. Idle connections count too, so one client could block every request, including the health check. The proxy must limit the connections per address and close idle ones. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
 

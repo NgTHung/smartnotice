@@ -566,7 +566,8 @@ function showLogin(route, message = '') {
     message && el('p', '', message),
     creating && el('p', 'muted', 'Choose a name that does not identify you: 3 to 32 letters without accents, digits, ' +
       '“.”, “_” or “-”. The password needs at least 12 characters. If you forget it, only the operator of this ' +
-      'service can reset it.'),
+      'service can reset it. The account is deleted after 12 hours if you do not accept the storage notice, ' +
+      'which comes next.'),
     form(data => run(async () => {
       await enter(route, data.get('username'), data.get('password'));
       return openAccount();
@@ -579,10 +580,24 @@ function showLogin(route, message = '') {
 
 // Return the timeline of the logged-in account, or ask for consent to store one.
 async function openAccount() {
-  const {username, workspace} = await request('me');
-  account = username;
-  if (workspace) return request('timeline');
-  showStorageNotice();
+  try {
+    const {username, workspace} = await request('me');
+    account = username;
+    if (workspace) return await request('timeline');
+    showStorageNotice();
+  } catch (error) {
+    if (error.code !== 'storage_unavailable') throw error;
+    showUnreadable(error.message);
+  }
+}
+
+// The login works, but the service cannot load the timeline. Without this page, the user could not leave.
+function showUnreadable(message) {
+  welcome('Your timeline did not open', el('p', '', message),
+    el('p', 'muted', 'Try again first. If this continues, ask the operator of this service, who may be able to ' +
+      'restore your data. Deleting it cannot be undone, but lets you start with an empty timeline.'),
+    el('div', 'actions', button('Try again', () => run(openAccount), 'primary'), button('Log out', leave),
+      button('Delete stored data', confirmDataDeletion, 'danger')));
 }
 
 // Raise TERMS_VERSION in workspaces.py when this text changes its meaning.
