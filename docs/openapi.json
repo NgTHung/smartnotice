@@ -834,6 +834,22 @@
             "title": "Confirm Status Review",
             "type": "boolean"
           },
+          "verified_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "postponed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified Status"
+          },
           "version": {
             "minimum": 1.0,
             "title": "Version",
@@ -1423,6 +1439,11 @@
               }
             ],
             "title": "Notice Stream"
+          },
+          "postponement_cue": {
+            "default": false,
+            "title": "Postponement Cue",
+            "type": "boolean"
           },
           "prediction": {
             "anyOf": [

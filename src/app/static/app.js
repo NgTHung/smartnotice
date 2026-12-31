@@ -42,6 +42,25 @@ function notify(message) {
 }
 
 let importing = false;
+const pendingReads = new Map();
+
+function markSeen(task) {
+  pendingReads.set(task.id, {version: task.version, session: sessions});
+  flushReads();
+}
+
+function flushReads() {
+  if (busy) return;
+  for (const [id, read] of pendingReads) {
+    pendingReads.delete(id);
+    if (read.session !== sessions) continue;
+    const task = board.events.find(t => t.id === id);
+    if (!task?.attention.length || task.version !== read.version) continue;
+    run(() => request('events/' + id + '/seen', 'POST', {version: read.version}), null, () => true);
+    return;
+  }
+}
+
 let refreshAfterImport = false;
 
 async function run(action, message, keepDialog = () => false) {
@@ -68,6 +87,7 @@ async function run(action, message, keepDialog = () => false) {
     return false;
   } finally {
     busy = false;
+    flushReads();
     if (refreshAfterImport) {
       refreshAfterImport = false;
       refreshTimeline();
@@ -209,9 +229,10 @@ function entry(change) {
     item.append(el('div', '', 'Date · ' + dateLabel(anchor(after))));
   } else {
     const fields = {due: 'Deadline', start: 'Starts', event_date: 'Takes place',
-      source_status: 'School status', audience: 'Audience', channel: 'Channel',
+      status_review: 'Status review', source_status: 'School status', audience: 'Audience', channel: 'Channel',
       conditions: 'Conditions', documents: 'Documents', status: 'Status', decision: 'Eligibility'};
     const show = (record, key) => {
+      if (key === 'status_review') return record.status_review ? 'Needs check' : 'Checked';
       if (key === 'decision') return labels[record.decision.label];
       if (key === 'source_status') return schoolStatus[record.source_status];
       if (key in dateNames) return record[key] ? dateLabel(record[key]) : '—';
@@ -307,8 +328,12 @@ function details(task) {
   if (task.status_review) {
     pane.append(el('div', 'notice',
       el('p', '', 'Check the original notice for cancellation or postponement. BamiBERT cannot confirm school status.'),
-      button('I checked the school notice', () => run(() =>
-        request('events/' + task.id + '/seen', 'POST', {version: task.version, confirm_status_review: true})))));
+      el('p', '', 'What did the school confirm?'),
+      el('div', 'row', ...['scheduled', 'postponed', 'cancelled'].map(status =>
+        button(schoolStatus[status], () => run(() =>
+          request('events/' + task.id + '/seen', 'POST', {
+            version: task.version, confirm_status_review: true, verified_status: status
+          })))))));
   }
   if (task.extraction_review) {
     const fields = task.review_dates.map(key => dateNames[key]).join(', ') || 'dates';
@@ -405,7 +430,7 @@ function render() {
       $('#detail').focus({preventScroll:true});
       if (matchMedia('(max-width:850px)').matches) $('#detail').scrollIntoView();
       // Opening a changed task counts as seeing its alerts.
-      if (task.attention.length) run(() => request('events/' + task.id + '/seen', 'POST', {version: task.version}));
+      if (task.attention.length) markSeen(task);
     },'card');
     card.setAttribute('aria-current', selected === task.id);
     card.append(el('div','card-head',el('small','',sources[task.source] + ' · v' + task.version), badge(task)));

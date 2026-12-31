@@ -824,8 +824,89 @@ def test_status_confirmation_calendar_sequence(client, remote_import):
     assert "SEQUENCE:2" in before and "STATUS:TENTATIVE" in before
     board = client.post(url + "/seen", json=dict(version=2, confirm_status_review=True)).json()
     after = client.get(url + "/calendar").text
-    assert "SEQUENCE:3" in after and "STATUS:CONFIRMED" in after
+    assert "SEQUENCE:3" in after and "STATUS:TENTATIVE" in after
     assert board["changes"][-1]["version"] == 3
     assert (
         client.post(url + "/seen", json=dict(version=3, confirm_status_review=True)).json() == board
     )
+
+
+def test_partial_switch_rejects_superseded_nested_action(client, remote_import):
+    page = "Đăng ký hội thảo | Hạn 20/12/2026\nNộp bài | Hạn 29/12/2026"
+    _post(client, page)
+    _post(client, "Đăng ký hội thảo | Hạn 27/12/2026")
+    board = remote_import(page, [("Đăng ký", [("20/12/2026", "2026-12-20")]), ("Nộp bài", [])])
+    assert len(board["events"]) == 2
+    assert {t["action"]: t["due"] for t in board["events"]} == {
+        "Đăng ký hội thảo": "2026-12-27",
+        "Nộp bài": None,
+    }
+
+
+def test_merge_acknowledged_cancellation(client, remote_import):
+    target = _post(client, "Nộp hồ sơ | Hạn 25/12/2026", "other")["events"][0]
+    board = remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])
+    source = next(t for t in board["events"] if t["stream"] == "course")
+    url = "/v1/events/" + source["id"]
+    assert (
+        client.post(url + "/seen", json=dict(version=1, confirm_status_review=True)).status_code
+        == 200
+    )
+    result = client.post(url + "/merge", json=dict(version=2, into=target["id"]))
+    assert result.json()["events"][0]["due"] == "2026-12-25"
+    assert "removed" not in result.json()["changes"][-1]["alerts"]
+
+
+@pytest.mark.parametrize(
+    ("status", "ical"),
+    [("cancelled", "CANCELLED"), ("scheduled", "CONFIRMED"), ("postponed", "TENTATIVE")],
+)
+def test_verified_school_status(client, remote_import, status, ical):
+    _post(client, "Nộp hồ sơ | Hạn 25/12/2026")
+    task = remote_import("Nộp hồ sơ đã bị hủy.", [("Nộp hồ sơ", [])])["events"][0]
+    url = "/v1/events/" + task["id"]
+    result = client.post(
+        url + "/seen", json=dict(version=2, confirm_status_review=True, verified_status=status)
+    )
+    assert result.status_code == 200, result.text
+    change = result.json()["changes"][-1]
+    assert change["before"]["status_review"] and not change["after"]["status_review"]
+    assert change["after"]["source_status"] == status
+    assert "STATUS:" + ical in client.get(url + "/calendar").text
+
+
+def test_unlinked_status_sentence(client, remote_import):
+    action = "Đăng ký hội thảo"
+    _post(client, action + " | Hạn 25/12/2026")
+    rows = [(action, [("25/12/2026", "2026-12-25")])]
+    text = action + " trước 25/12/2026."
+    remote_import(text, rows)
+    task = remote_import(text + "\nHội thảo đã bị hủy.", rows)["events"][0]
+    assert task["status_review"] and task["cancellation_cue"]
+    assert "STATUS:TENTATIVE" in client.get("/v1/events/" + task["id"] + "/calendar").text
+
+
+def test_switch_back_skips_superseded_longer_action(client, remote_import):
+    page = "Đăng ký hội thảo | Hạn 20/12/2026\nNộp bài | Hạn 29/12/2026"
+    remote_import(page, [("Đăng ký", [("20/12/2026", "2026-12-20")]), ("Nộp bài", [])])
+    remote_import("Đăng ký trước 27/12/2026.", [("Đăng ký", [("27/12/2026", "2026-12-27")])])
+    board = _post(client, page)
+    assert {t["action"]: t["due"] for t in board["events"]} == {
+        "Đăng ký": "2026-12-27",
+        "Nộp bài": "2026-12-29",
+    }
+
+
+def test_verified_resumption_after_cancellation(client, remote_import):
+    _post(client, "Nộp hồ sơ | Hủy")
+    task = remote_import(
+        "Nộp hồ sơ trước 27/12/2026.", [("Nộp hồ sơ", [("27/12/2026", "2026-12-27")])]
+    )["events"][0]
+    assert task["source_status"] == "cancelled" and task["status_review"]
+    url = "/v1/events/" + task["id"]
+    board = client.post(
+        url + "/seen",
+        json=dict(version=task["version"], confirm_status_review=True, verified_status="scheduled"),
+    ).json()
+    assert board["events"][0]["source_status"] == "scheduled"
+    assert "STATUS:CONFIRMED" in client.get(url + "/calendar").text

@@ -329,6 +329,7 @@ class Timeline:
     pending: list[Source] = field(default_factory=list)
     aliases: dict[str, str] = field(default_factory=dict)
     wording_aliases: dict[str, str] = field(default_factory=dict)
+    page_actions: dict[str, list[tuple[str, int, int]]] = field(default_factory=dict)
     latest: dict[str, str] = field(default_factory=dict)
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = field(default_factory=dict)
 
@@ -351,6 +352,7 @@ class Timeline:
             seen=sorted(self.seen, key=str),
             aliases=self.aliases,
             wording_aliases=self.wording_aliases,
+            page_actions=self.page_actions,
             latest=self.latest,
             confirmed_actions=self.confirmed_actions,
             pending=self.pending,
@@ -372,6 +374,7 @@ class Timeline:
             pending=list(snapshot.pending),
             aliases=aliases,
             wording_aliases=wording | snapshot.wording_aliases,
+            page_actions=dict(snapshot.page_actions),
             latest=dict(snapshot.latest),
             confirmed_actions=dict(snapshot.confirmed_actions),
         )
@@ -460,6 +463,7 @@ class Timeline:
             and not new.edited
             and _source_values(old) == _source_values(new)
             and old.cancellation_cue == new.cancellation_cue
+            and old.postponement_cue == new.postponement_cue
         ):
             return None
         if old.status_review and new.source_status in {"scheduled", "unknown"}:
@@ -525,9 +529,7 @@ class Timeline:
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.
         edited = set(new.edited)
-        preserve_dates = new.source_status == "cancelled" or (
-            remote and new.status_review and new.cancellation_cue
-        )
+        preserve_dates = new.source_status == "cancelled" or (remote and new.cancellation_cue)
         if preserve_dates and not any(s.date for s in after.values()):
             after = before
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
@@ -633,9 +635,32 @@ class Timeline:
         matches = {}
         confirmed = dict(self.confirmed_actions)
         current = {}
+        page = f"{stream}:{notice.doc_id}:{notice.reference_date}"
+        positions = set(self.page_actions.get(page, []))
         if switching:
             current = self._current_actions(stream, notice)
+            # Compare offsets only on this exact page. A nested phrase can name
+            # an action that has since moved to a different revision.
+            stale = [
+                (start, end)
+                for owner, start, end in positions
+                if self.aliases.get(owner, owner) not in current
+            ]
+            for key, group in list(groups.items()):
+                if key in current:
+                    continue
+                actions = [spans[e.action_span_id] for e in group]
+                if any(
+                    (start <= a.start and a.end <= end) or (a.start <= start and end <= a.end)
+                    for a in actions
+                    for start, end in stale
+                ):
+                    del groups[key]
             matches = _switch_matches(groups, spans, list(current.values()), set(self.events))
+        linked_sentences = {
+            sid for event in annotation.events for sid in event.evidence_sentence_ids
+        }
+        unlinked = set(sentences) - linked_sentences if remote else set()
         for key, group in groups.items():
             event_id = matches.get(key, key)
             # A multi-action document may still be current for only some tasks.
@@ -645,11 +670,12 @@ class Timeline:
             if len(group) > 1 and not remote:
                 raise Conflict("Ambiguous action. Split the notices into separate streams.")
             actions = [spans[e.action_span_id] for e in group]
+            positions.update((event_id, a.start, a.end) for a in actions)
             action = actions[0]
             arguments = [arg for e in group for arg in e.arguments]
             sentence_ids = {sid for e in group for sid in e.evidence_sentence_ids}
             event_text = "\n".join(sentences[s] for s in sentences if s in sentence_ids)
-            context = _status_context(notice, sentence_ids, annotation.spans)
+            context = _status_context(notice, sentence_ids | unlinked, annotation.spans)
             review_dates = []
             status_review = False
             if remote:
@@ -682,6 +708,7 @@ class Timeline:
                 review_dates=review_dates,
                 status_review=status_review,
                 cancellation_cue=remote and bool(CANCELLED.search(context)),
+                postponement_cue=remote and bool(POSTPONED.search(context)),
                 audience=[s.text for s in linked if s.label == "AUDIENCE"],
                 channel=[s.text for s in linked if s.label == "CHANNEL"],
                 conditions=[s.text for s in linked if s.label == "CONDITION"],
@@ -711,6 +738,7 @@ class Timeline:
             else:
                 confirmed[event_id] = (stream, notice.doc_id, actions)
         self._commit(updates)
+        self.page_actions[page] = sorted(positions)
         self.confirmed_actions = confirmed
         self.wording_aliases = wording | matches
         self.seen.discard(_key(stream, notice, not remote))
@@ -760,8 +788,21 @@ class Timeline:
         """Version a status confirmation because it can change calendar status."""
         task = self._current(event_id, ack.version)
         if task.status_review and ack.confirm_status_review:
+            status = ack.verified_status or task.source_status
+            if (
+                not ack.verified_status
+                and status == "scheduled"
+                and (task.cancellation_cue or task.postponement_cue)
+            ):
+                status = "unknown"
             confirmed = task.model_copy(
-                update={"attention": [], "status_review": False, "version": task.version + 1}
+                update={
+                    "attention": [],
+                    "status_review": False,
+                    "version": task.version + 1,
+                    "source_status": status,
+                    "status_text": task.status_text if status == task.source_status else None,
+                }
             )
             self._commit([_Update(confirmed, "edited")])
         else:

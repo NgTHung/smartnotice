@@ -144,6 +144,11 @@ A page that repeats a task unchanged updates the action offsets used for matchin
 without adding a task version. Saved workspaces keep these offsets in
 `confirmed_actions`, keyed by task ID with the stream, document ID and action spans.
 Older workspaces without this field use the versioned task evidence.
+The workspace also stores `page_actions` with task IDs and half-open action offsets
+per stream, document and reference date. When switching on an older page, a shorter
+or longer span inside or around a superseded action cannot create a duplicate.
+Snapshots saved before this index existed load with an empty index. They lack
+historical offsets for pages that have since been replaced.
 Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
 Repeated actions share one task. For each role, matching dates count once. Conflicting
@@ -157,12 +162,19 @@ BamiBERT does not determine school status. The tracker keeps the last known stat
 or uses `unknown` for new tasks. Calendar exports mark unknown or postponed tasks
 and tasks awaiting status or date review as `TENTATIVE`. Cancelled tasks remain
 `CANCELLED`. Cancellation and postponement cues outside annotated spans set `status_review` without changing status or reassigning time roles.
-The `cancellation_cue` field records a cancellation cue outside annotated spans.
+The fields `cancellation_cue` and `postponement_cue` record cues outside annotated
+spans. The remote extractor checks each event's evidence and sentences linked to
+no event. A warning in an unlinked sentence prompts review for every event on the
+page because the responsible event is uncertain.
 A cancellation cue without a date keeps prior dates, including during a merge.
 When switching extractors, a missing date for a corrected field preserves the
 school's earlier date for comparison with later notices. A new date after postponement
-or cancellation also needs a status check, even when the dates conflict. To dismiss that warning, POST the current
-`version` and `confirm_status_review: true` to `/v1/events/{event_id}/seen`.
+or cancellation also needs a status check, even when the dates conflict. To record the school's verified status, POST the
+current `version`, `confirm_status_review: true` and `verified_status` to
+`/v1/events/{event_id}/seen`. Choose `scheduled`, `postponed` or `cancelled`.
+The calendar exports a verified cancellation as `CANCELLED` and a postponement as
+`TENTATIVE`. An older client that acknowledges a cancellation or postponement cue
+without specifying the result leaves a previously scheduled event unconfirmed.
 Clearing an active status warning adds an `edited` change and increments the task
 version used as the calendar sequence. Change summaries include `status_review`.
 Repeating the same evidence after a change elsewhere on the page keeps the

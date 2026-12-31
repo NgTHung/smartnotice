@@ -201,6 +201,7 @@ class Seen(Ack):
     """Clear the status warning only on explicit acknowledgement."""
 
     confirm_status_review: bool = False
+    verified_status: Literal["scheduled", "postponed", "cancelled"] | None = None
 
 
 class Merge(Record):
@@ -305,6 +306,7 @@ class Evidence(Fields):
     review_dates: list[DateField] = []
     status_review: bool = False
     cancellation_cue: bool = False
+    postponement_cue: bool = False
     edited: list[DateField] = []
     basis: list[Basis] = []
     status_text: str | None = None
@@ -387,6 +389,7 @@ class Snapshot(Record):
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
     wording_aliases: dict[str, str] = {}
+    page_actions: dict[str, list[tuple[str, int, int]]] = {}
     latest: dict[str, str] = {}
     # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
