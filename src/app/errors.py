@@ -139,6 +139,10 @@ class ModelInvalidOutput(TrackerError):
 
     status, code = 502, "model_invalid_output"
 
+    def __init__(self, detail: str, retry_after: int | None = None):
+        super().__init__(detail)
+        self.retry_after = retry_after
+
 
 class ModelUnavailable(TrackerError):
     """Report a model that failed to answer."""

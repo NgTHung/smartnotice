@@ -403,7 +403,7 @@ The service calls an OpenAI-compatible chat completions endpoint. The model must
 | `SMARTNOTICE_CHECKLIST_URL` | `https://api.featherless.ai/v1` | HTTPS base address without credentials or query |
 | `SMARTNOTICE_CHECKLIST_DAILY` | `200` | Provider calls of the whole service in one UTC day, from 1 to 100000 |
 
-An account can request 20 new checklists an hour, and two calls run at once. A call may wait 45 seconds for data. A defective answer is requested once more, and that call counts toward the day. Students with the same notice share one result, which counts for none of them. The 500 latest results and the counts stay in memory until a restart. The log holds the HTTP status, the error type or the failed check, but no text.
+An account can request 20 new checklists an hour, and two calls run at once. A call may wait 45 seconds for data. An answer that is still arriving 45 seconds after the start of the call ends as `model_unavailable`, and one over 1 MiB counts as defective. A defective answer is requested once more, and that call counts toward the day. If the second answer is defective too, the same notice gets `model_invalid_output` for 10 minutes without a further call, for every account. Students with the same notice share one result, which counts for none of them. The 500 latest results and the counts stay in memory until a restart. The log holds the HTTP status, the error type or the failed check, but no text.
 
 Read the provider's terms before you connect it. The [Featherless plans page](https://featherless.ai/docs/plans), read on 2026-12-30, describes the Chat plan as personal use and Pay-As-You-Go as the plan for application backends.
 

@@ -2,11 +2,13 @@
 
 import json
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Semaphore
 
 import httpx
 import pytest
+from smartnotice.app import checklist_writer
 from smartnotice.app.checklist import ChecklistRequest, RequestNotice
 from smartnotice.app.checklist_writer import ChecklistWriter
 from smartnotice.app.errors import Busy, ModelInvalidOutput, ModelUnavailable, RateLimited
@@ -46,6 +48,8 @@ class Provider:
         answer = self.answers.pop(0) if self.answers else GOOD
         if isinstance(answer, Exception):
             raise answer
+        if isinstance(answer, int):
+            return httpx.Response(answer)
         if isinstance(answer, httpx.Response):
             return answer
         choice = {"finish_reason": "stop", "message": {"content": answer}}
@@ -79,13 +83,46 @@ def test_a_defective_answer_is_retried_once():
     assert provider.writer().write("ann", request()).items[0].quote == ITEM["quote"]
     assert len(provider.calls) == 2
 
+
+def test_a_rejected_notice_is_not_paid_for_again_for_some_minutes():
+    clock = Clock()
     provider = Provider(BAD, "Xin lỗi")
-    writer = provider.writer()
-    with pytest.raises(ModelInvalidOutput):
-        writer.write("ann", request())
+    writer = provider.writer(clock=clock, hourly=1)
+    for name, passed, wait in (("ann", 0, 600), ("ann", 0, 600), ("binh", 200, 400)):
+        clock.now += passed
+        with pytest.raises(ModelInvalidOutput) as caught:
+            writer.write(name, request())
+        assert caught.value.retry_after == wait
     assert len(provider.calls) == 2
+    writer.write("binh", request(1))  # Another notice is not affected.
+    clock.now += 400
+    writer.write("chi", request())
+    assert len(provider.calls) == 4
+
+
+def test_a_provider_failure_is_not_remembered():
+    provider = Provider(500)
+    writer = provider.writer()
+    with pytest.raises(ModelUnavailable):
+        writer.write("ann", request())
     writer.write("ann", request())
-    assert len(provider.calls) == 3
+    assert len(provider.calls) == 2
+
+
+def test_a_slow_answer_gives_its_slot_back(monkeypatch):
+    monkeypatch.setattr(checklist_writer, "TIMEOUT_SECONDS", 0.1)
+
+    def trickle():
+        for _ in range(500):
+            time.sleep(0.01)
+            yield b" "
+
+    provider = Provider(*(httpx.Response(200, content=trickle()) for _ in range(2)))
+    writer = provider.writer()
+    for number in range(2):
+        with pytest.raises(ModelUnavailable):
+            writer.write("ann", request(number))
+    writer.write("ann", request(2))
 
 
 @pytest.mark.parametrize("failure", [400, 401, 429, 500, 302, httpx.ReadTimeout("late")])

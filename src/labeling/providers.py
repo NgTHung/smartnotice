@@ -1,7 +1,9 @@
 """Call Gemini or Featherless for one prepared notice at a time."""
 
+import json
 import os
 import re
+import time
 from pathlib import Path
 
 import httpx
@@ -15,6 +17,7 @@ from smartnotice.labeling.llm import (
 from smartnotice.schemas import Notice, Provider
 
 FEATHERLESS_URL = "https://api.featherless.ai/v1"
+MAX_RESPONSE_BYTES = 1024 * 1024
 ENV_NAMES = ("GEMINI_MODEL", "GEMINI_KEY", "FEATHERLESS_MODEL", "FEATHERLESS_KEY")
 
 
@@ -61,13 +64,21 @@ def chat_completion(
     model: str,
     messages: list[dict[str, str]],
     max_tokens: int,
+    seconds: float | None = None,
 ) -> str:
     """Return the text of one OpenAI-compatible chat completion.
 
     HTTP and connection failures raise their httpx error. An answer that is empty,
-    malformed or cut off raises ValueError, whose message holds no response text.
+    malformed, cut off or over MAX_RESPONSE_BYTES raises ValueError, whose message holds no
+    response text.
+
+    The timeouts of `client` apply to each wait for data, so a server that keeps sending
+    never triggers them. With `seconds`, a body part that arrives later than that after the
+    start ends the call with httpx.ReadTimeout. Headers that trickle in are not bounded.
     """
-    response = client.post(
+    started, body = time.monotonic(), bytearray()
+    with client.stream(
+        "POST",
         f"{base_url}/chat/completions",
         headers={"Authorization": f"Bearer {key}"},
         json={
@@ -76,10 +87,16 @@ def chat_completion(
             "temperature": TEMPERATURE,
             "max_tokens": max_tokens,
         },
-    )
-    response.raise_for_status()
+    ) as response:
+        response.raise_for_status()
+        for chunk in response.iter_bytes():
+            if seconds is not None and time.monotonic() - started > seconds:
+                raise httpx.ReadTimeout("The answer took too long", request=response.request)
+            body += chunk
+            if len(body) > MAX_RESPONSE_BYTES:
+                raise ValueError("The provider's answer is too long")
     try:
-        choice = response.json()["choices"][0]
+        choice = json.loads(body)["choices"][0]
         finished = choice.get("finish_reason") == "stop"
         content = choice["message"]["content"]
     except (AttributeError, KeyError, IndexError, TypeError, ValueError):

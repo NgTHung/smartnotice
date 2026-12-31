@@ -30,7 +30,8 @@ MAX_CALLS = 2  # Provider calls at once. Each occupies a worker thread.
 MAX_CACHED = 500
 MAX_TOKENS = 4096
 MAX_PAUSE = 3600
-TIMEOUT_SECONDS = 45
+TIMEOUT_SECONDS = 45  # For each wait for data, and for an answer that keeps arriving.
+REJECTED_SECONDS = 600  # A notice whose answers were defective is not requested again so soon.
 HOUR, DAY = 3600, 24 * 3600
 logger = logging.getLogger(__name__)
 
@@ -43,12 +44,17 @@ def _pause(response: httpx.Response) -> int | None:
     return None
 
 
+def _invalid(wait: float) -> ModelInvalidOutput:
+    return ModelInvalidOutput("The model returned an invalid result", math.ceil(wait))
+
+
 class ChecklistWriter:
     """Turn requests into checked drafts and share each result between accounts.
 
     `daily` bounds the provider calls of the whole service in one UTC day, and `hourly`
-    the new checklists of one account. A result in memory counts toward neither. The
-    limits and results are lost at a restart. Instances are thread-safe and own `client`,
+    the new checklists of one account. A result in memory counts toward neither, and nor
+    does a notice whose answers were rejected in the last REJECTED_SECONDS. The limits and
+    results are lost at a restart. Instances are thread-safe and own `client`,
     which must follow no redirects, because a redirect would forward the notice.
     """
 
@@ -73,6 +79,7 @@ class ChecklistWriter:
         self._slots = BoundedSemaphore(MAX_CALLS)
         self._lock = Lock()  # Protects the fields below.
         self._drafts: OrderedDict[str, ChecklistDraft] = OrderedDict()
+        self._rejected: dict[str, float] = {}  # When each rejected request may be sent again.
         self._recent: dict[str, deque[float]] = {}
         self._day, self._calls = 0, 0
 
@@ -113,7 +120,8 @@ class ChecklistWriter:
         An answer that fails the checks is requested once more, unless the day has no
         call left. Raise Busy when two calls are running, RateLimited above a limit,
         ModelUnavailable when the provider fails and ModelInvalidOutput for a second
-        defective answer.
+        defective answer. The same request then raises ModelInvalidOutput without a call
+        for REJECTED_SECONDS, whichever account sends it.
         """
         messages = build_messages(request)
         name = sha256(repr((self.model, PROMPT_VERSION, messages)).encode()).hexdigest()
@@ -121,22 +129,32 @@ class ChecklistWriter:
             if draft := self._drafts.get(name):
                 self._drafts.move_to_end(name)
                 return draft
+            now = self.clock()
+            self._rejected = {n: end for n, end in self._rejected.items() if end > now}
+            if name in self._rejected:
+                raise _invalid(self._rejected[name] - now)
         with self._slot():
             self._admit(account)
             try:
                 draft = self._ask(messages, request)
             except ValueError:
                 if not self._count_call():
-                    raise ModelInvalidOutput("The model returned an invalid result") from None
+                    raise self._reject(name) from None
                 try:
                     draft = self._ask(messages, request)
                 except ValueError as exc:
-                    raise ModelInvalidOutput("The model returned an invalid result") from exc
+                    raise self._reject(name) from exc
         with self._lock:
             self._drafts[name] = draft
             while len(self._drafts) > MAX_CACHED:
                 self._drafts.popitem(last=False)
         return draft
+
+    def _reject(self, name: str) -> ModelInvalidOutput:
+        """Remember that a request got defective answers, and return the error to raise."""
+        with self._lock:
+            self._rejected[name] = self.clock() + REJECTED_SECONDS
+        return _invalid(REJECTED_SECONDS)
 
     @contextmanager
     def _slot(self) -> Iterator[None]:
@@ -157,6 +175,7 @@ class ChecklistWriter:
                 model=self.model,
                 messages=messages,
                 max_tokens=MAX_TOKENS,
+                seconds=TIMEOUT_SECONDS,
             )
         except httpx.HTTPError as exc:
             pause = None

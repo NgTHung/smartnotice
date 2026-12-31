@@ -1,5 +1,6 @@
 import copy
 import json
+import time
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -8,6 +9,7 @@ from smartnotice.cli import main
 from smartnotice.io import read_jsonl, write_jsonl
 from smartnotice.labeling.llm import parse_proposal, require_provider_approval, text_sha256
 from smartnotice.labeling.providers import (
+    MAX_RESPONSE_BYTES,
     chat_completion,
     configured_model,
     generate_draft,
@@ -183,7 +185,7 @@ def test_provider_errors_do_not_log_keys_or_response_bodies(notices, monkeypatch
     assert "do-not-log-key" not in str(error.value)
 
 
-def chat(respond):
+def chat(respond, **options):
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         return chat_completion(
             client,
@@ -192,6 +194,7 @@ def chat(respond):
             model="m",
             messages=[{"role": "user", "content": "x"}],
             max_tokens=9,
+            **options,
         )
 
 
@@ -233,6 +236,33 @@ def test_chat_completion_rejects_an_unusable_answer_without_quoting_it(body):
 def test_chat_completion_passes_http_errors_through():
     with pytest.raises(httpx.HTTPStatusError):
         chat(lambda request: httpx.Response(429))
+
+
+def test_chat_completion_ends_an_answer_that_keeps_trickling_in():
+    sent = []
+
+    def trickle():
+        while len(sent) < 500:
+            sent.append(1)
+            time.sleep(0.01)
+            yield b" "
+
+    with pytest.raises(httpx.ReadTimeout):
+        chat(lambda request: httpx.Response(200, content=trickle()), seconds=0.1)
+    assert len(sent) < 100
+
+
+def test_chat_completion_stops_reading_an_oversized_answer():
+    sent = []
+
+    def flood():
+        while len(sent) < 100:
+            sent.append(1)
+            yield b" " * 2**16
+
+    with pytest.raises(ValueError, match="too long"):
+        chat(lambda request: httpx.Response(200, content=flood()))
+    assert len(sent) == MAX_RESPONSE_BYTES // 2**16 + 1
 
 
 def test_env_loading_uses_user_names_and_preserves_process_values(tmp_path, monkeypatch):
