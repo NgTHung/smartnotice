@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from sqlite3 import Connection, IntegrityError
 
-from .database import connect, purge
+from .database import RETENTION_SECONDS, WORKSPACE_ACTIVITY, connect, purge
 from .vault import Vault
 
 TERMS_VERSION = 1  # Raise it when the storage notice in the dashboard changes its meaning.
@@ -32,7 +32,8 @@ class AccountWorkspaces:
     login and reaches that account's row only. The file holds the `Snapshot` document and the
     calendar token encrypted, a hash of the token, and the version and time of the
     accepted storage terms. A workspace ends with its account, on `delete`, or 180 days
-    after the last login. Damaged data and a lost key raise DecryptionError.
+    after terms acceptance or the last login, whichever is later. Damaged data and a
+    lost key raise DecryptionError.
     """
 
     def __init__(self, path: Path, vault: Vault, *, clock: Callable[[], float] = time.time):
@@ -64,6 +65,26 @@ class AccountWorkspaces:
                 db.execute("UPDATE accounts SET expires = NULL WHERE id = ?", (account,))
             except IntegrityError:
                 raise ValueError("Unknown account or existing workspace") from None
+
+    def terms(self, account: str) -> int | None:
+        """Return the workspace's accepted terms version, or None without a workspace."""
+        with self._db() as db:
+            query = "SELECT terms_version FROM workspaces WHERE account_id = ?"
+            row = db.execute(query, (account,)).fetchone()
+        return row[0] if row else None
+
+    def accept_terms(self, account: str, version: int) -> None:
+        """Record the terms version and current acceptance time for an existing workspace."""
+        with self._db() as db:
+            query = "UPDATE workspaces SET terms_version = ?, accepted = ? WHERE account_id = ?"
+            db.execute(query, (version, self.clock(), account))
+
+    def ends(self, account: str) -> float | None:
+        """Return workspace expiry in epoch seconds, or None without a workspace."""
+        with self._db() as db:
+            query = f"SELECT {WORKSPACE_ACTIVITY} + ? FROM workspaces WHERE account_id = ?"
+            row = db.execute(query, (RETENTION_SECONDS, account)).fetchone()
+        return row[0] if row else None
 
     def load(self, account: str) -> str | None:
         """Return the account's snapshot, or None without a workspace."""
@@ -130,6 +151,6 @@ class AccountWorkspaces:
             return [account for (account,) in db.execute("SELECT account_id FROM workspaces")]
 
     def delete(self, account: str) -> None:
-        """Remove the account's workspace and calendar token; the account remains."""
+        """Remove the workspace with its calendar token, agents and codes."""
         with self._db() as db:
             db.execute("DELETE FROM workspaces WHERE account_id = ?", (account,))

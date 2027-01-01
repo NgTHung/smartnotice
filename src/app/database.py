@@ -15,8 +15,11 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_PATH = Path("data/tracker/smartnotice.sqlite3")
 RETENTION_SECONDS = 180 * 24 * 3600
+WORKSPACE_ACTIVITY = (
+    "max(accepted, coalesce((SELECT last_login FROM accounts WHERE id = account_id), 0))"
+)
 APPLICATION_ID = 0x536D4E6F  # Stored in the file, so other programs' databases are refused.
-SCHEMA_VERSION = 2  # Stored as user_version. Raise it with every change to SCHEMA.
+SCHEMA_VERSION = 3  # Stored as user_version. Raise it with every change to SCHEMA.
 # An unused registration ends at `expires`. Creating its workspace clears the value.
 ADD_EXPIRES = "ALTER TABLE accounts ADD COLUMN expires REAL"  # From version 1 to 2.
 # Private tables reference the random account ID, so deleting an account deletes their
@@ -45,6 +48,19 @@ SCHEMA = (
         calendar_hash TEXT UNIQUE,
         calendar BLOB,
         state BLOB NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES workspaces (account_id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        paired REAL NOT NULL,
+        last_upload REAL
+    )""",
+    """CREATE TABLE IF NOT EXISTS pairing_codes (
+        account_id TEXT PRIMARY KEY REFERENCES workspaces (account_id) ON DELETE CASCADE,
+        code_hash TEXT NOT NULL UNIQUE,
+        expires REAL NOT NULL
     )""",
 )
 
@@ -98,7 +114,7 @@ def _format(db: sqlite3.Connection) -> tuple[int, int]:
 
 
 def _create(db: sqlite3.Connection) -> None:
-    """Add the tables to an empty file or upgrade a version 1 file.
+    """Add the tables to an empty file or upgrade a version 1 or 2 file.
 
     Raise WrongDatabase for any other file.
     """
@@ -108,13 +124,12 @@ def _create(db: sqlite3.Connection) -> None:
         found = _format(db)
         if found == (APPLICATION_ID, SCHEMA_VERSION):
             return
-        if found == (APPLICATION_ID, 1):
-            db.execute(ADD_EXPIRES)
-            db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            return
         if found[0] == APPLICATION_ID:
-            raise WrongDatabase(found[1])
-        if any(found) or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+            if found[1] not in (1, 2):
+                raise WrongDatabase(found[1])
+            if found[1] == 1:
+                db.execute(ADD_EXPIRES)
+        elif any(found) or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
             raise WrongDatabase
         for statement in SCHEMA:
             db.execute(statement)
@@ -123,17 +138,16 @@ def _create(db: sqlite3.Connection) -> None:
 
 
 def purge(db: sqlite3.Connection, now: float) -> None:
-    """Delete ended logins and unused registrations, and workspaces past retention.
+    """Delete expired logins, unused registrations, pairing codes and workspaces.
 
-    A workspace ends `RETENTION_SECONDS` after the last login of its account.
+    A workspace ends `RETENTION_SECONDS` after the later of terms acceptance and the last login.
     """
     db.execute("DELETE FROM logins WHERE expires <= ?", (now,))
     db.execute("DELETE FROM accounts WHERE expires <= ?", (now,))
     db.execute(
-        "DELETE FROM workspaces WHERE max(accepted, coalesce("
-        "(SELECT last_login FROM accounts WHERE id = account_id), 0)) <= ?",
-        (now - RETENTION_SECONDS,),
+        f"DELETE FROM workspaces WHERE {WORKSPACE_ACTIVITY} <= ?", (now - RETENTION_SECONDS,)
     )
+    db.execute("DELETE FROM pairing_codes WHERE expires <= ?", (now,))
 
 
 def path_from_env() -> Path:
