@@ -6,6 +6,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
+MAX_TEXT = 16000
 Source = Literal["web", "email"]
 ErrorCode = Literal[
     "session_required",
@@ -132,6 +133,37 @@ class PairedComputer(Record):
     last_upload: datetime | None
 
 
+class MailUpload(Record):
+    """Hold everything that an upload contains.
+
+    `reference_date` comes from the mail header. `stream` is a keyed hash of the
+    thread root, so only this computer can link it to a message ID. Automatic
+    redaction does not find every identifier.
+    """
+
+    text: str = Field(min_length=1, max_length=MAX_TEXT, repr=False)
+    redaction_count: int = Field(ge=0)
+    reference_date: date | None
+    stream: Stream
+    parser_warnings: list[
+        Annotated[str, StringConstraints(pattern=r"^[A-Za-z_]{1,64}(:[A-Za-z]{1,64})?$")]
+    ] = Field(max_length=20)
+    filter_version: int
+
+
+class MailReceipt(Record):
+    """Return the number of tasks changed by an agent upload."""
+
+    changed: int
+
+
+class AgentStatus(Record):
+    """Name the computer and show the UTC deletion date in the workspace's last 30 days."""
+
+    name: str
+    deletes_on: date | None
+
+
 class WorkspaceKey(Record):
     """Name a workspace that an earlier version saved under a key."""
 
@@ -163,7 +195,7 @@ class WebInput(Record):
     use_bamibert: bool = Field(default=False, strict=True)
     preserve_extractor: bool = Field(default=False, strict=True)
     stream: Stream
-    text: str = Field(min_length=1, max_length=16000)
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
     reference_date: date | None = None
 
 

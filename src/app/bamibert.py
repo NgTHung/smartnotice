@@ -233,13 +233,13 @@ async def _worker_request(endpoint: httpx.URL, token: str, notice: Notice) -> di
 
 
 def extract_worker(notice: Notice) -> Annotation:
-    """Extract from prepared web text of at most 16,000 characters.
+    """Extract from prepared text of at most 16,000 characters.
 
-    Raise InvalidInput for unsupported notices and WorkerUnavailable for transport,
+    Raise InvalidInput for longer text and WorkerUnavailable for transport,
     HTTP or response envelope failures. Invalid event evidence raises a validation error.
     """
-    if notice.source_type != "web" or len(notice.text) > MAX_TEXT:
-        raise InvalidInput(f"Expected web text up to {MAX_TEXT} characters")
+    if len(notice.text) > MAX_TEXT:
+        raise InvalidInput(f"Expected text up to {MAX_TEXT} characters")
     url, token = _worker_settings()
     if not url or not token:
         raise WorkerUnavailable(_WORKER_UNAVAILABLE)
@@ -260,12 +260,12 @@ def extract_worker(notice: Notice) -> Annotation:
 
 
 def extract_bamibert(notice: Notice) -> Annotation:
-    """Submit prepared web text and reference date. Reject email and invalid offsets.
+    """Submit prepared text and reference date. Reject invalid offsets.
 
-    Raise InvalidInput for unsupported inputs and SpaceError on upstream failures.
+    Raise InvalidInput above SPACE_TEXT characters and SpaceError on upstream failures.
     """
-    if notice.source_type != "web" or len(notice.text) > SPACE_TEXT:
-        raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
+    if len(notice.text) > SPACE_TEXT:
+        raise InvalidInput(f"Expected text up to {SPACE_TEXT} characters")
     token = os.getenv("SMARTNOTICE_HF_TOKEN", "").strip()
     if not token:
         raise ModelUnavailable("BamiBERT is not configured on this server.")

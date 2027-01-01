@@ -1,19 +1,34 @@
-"""Check the pairing and management API with invented accounts and computers."""
+"""Check the pairing and upload API with invented accounts and mail."""
 
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from hashlib import sha256
 
 import pytest
 from fastapi.testclient import TestClient
+from smartnotice.app import api
 from smartnotice.app.account_routes import ADDRESS_ATTEMPTS
 from smartnotice.app.accounts import Accounts
 from smartnotice.app.agents import MAX_AGENTS, Agents
-from smartnotice.app.api import create_app
+from smartnotice.app.extraction import extract_demo
 from smartnotice.app.store import Store
 from smartnotice.app.vault import Vault
 from smartnotice.app.workspaces import TERMS_VERSION, AccountWorkspaces
-from test_account_api import ANN, BINH, Clock, accept, bearer, join, login, refused, register
+from smartnotice.schemas import Annotation
+from test_account_api import (
+    ANN,
+    BINH,
+    TEXT,
+    Clock,
+    accept,
+    bearer,
+    board,
+    join,
+    login,
+    refused,
+    register,
+)
 
 
 @pytest.fixture
@@ -28,7 +43,7 @@ def build(tmp_path):
             "workspaces": AccountWorkspaces(path, Vault({"0" * 8: bytes(32)}), clock=clock),
             "store": Store(tmp_path / "old.sqlite3", clock=clock),
         }
-        app = create_app(**(made | options))
+        app = api.create_app(**(made | options))
         app.state.files, app.state.clock = made, clock
         return app
 
@@ -112,7 +127,7 @@ def test_an_older_storage_notice_blocks_pairing_only(client):
 def test_a_demo_and_a_service_without_accounts_cannot_pair(client):
     demo = bearer(client.post("/v1/demo", json={}))
     refused(client.post("/v1/agents/pairing-codes", headers=demo), 401, "login_required")
-    with TestClient(create_app()) as plain:
+    with TestClient(api.create_app()) as plain:
         refused(
             plain.post("/v1/agents", json={"code": "2222-2222", "name": "PC"}),
             503,
@@ -170,3 +185,155 @@ def test_an_agent_token_does_not_grant_account_access(client):
     refused(client.get("/v1/agents", headers=agent), 401, "login_required")
     refused(client.delete(path, headers=agent), 401, "login_required")
     refused(client.post("/v1/agents/pairing-codes", headers=agent), 401, "login_required")
+
+
+@pytest.fixture(autouse=True)
+def reads(monkeypatch):
+    notices = []
+
+    def read(notice):
+        notices.append(notice)
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "worker_configured", lambda: True)
+    monkeypatch.setattr(api, "extract_worker", read)
+    monkeypatch.setattr(api, "space_configured", lambda: False)
+    return notices
+
+
+def upload(**changes):
+    return {
+        "text": TEXT,
+        "redaction_count": 0,
+        "reference_date": "2026-12-01",
+        "stream": "a" * 32,
+        "parser_warnings": [],
+        "filter_version": 3,
+    } | changes
+
+
+def test_mail_becomes_a_task_once(client, reads):
+    owner = join(client)
+    agent = pair(client, owner)
+    assert client.post("/v1/agent/notices", json=upload(), headers=agent).json() == {"changed": 1}
+    assert client.post("/v1/agent/notices", json=upload(), headers=agent).json() == {"changed": 0}
+    # Two computers can read the same mail and derive different streams.
+    second = pair(client, owner, "Desktop")
+    other = upload(stream="b" * 32)
+    assert client.post("/v1/agent/notices", json=other, headers=second).json() == {"changed": 0}
+    (task,) = board(client, owner)["events"]
+    assert task["source"] == "email" and len(reads) == 1
+    assert all(c["last_upload"] for c in client.get("/v1/agents", headers=owner).json())
+
+
+def test_the_service_filters_the_text_again(client, reads):
+    text = TEXT + "\nLiên hệ | an.nguyen@gmail.com"
+    agent = pair(client, join(client))
+    response = client.post(
+        "/v1/agent/notices",
+        json=upload(text=text, redaction_count=2, parser_warnings=["malformed_message_id"]),
+        headers=agent,
+    )
+    assert response.status_code == 200
+    (notice,) = reads
+    assert "an.nguyen" not in notice.text and "[EMAIL]" in notice.text
+    assert notice.redaction_count == 3
+    assert notice.raw_sha256 == sha256(text.encode()).hexdigest()
+    assert notice.reference_date == date(2026, 12, 1)
+    assert notice.reference_date_origin == "email_header"
+    assert notice.parser_warnings == ["malformed_message_id"]
+
+
+def test_mail_never_reaches_the_demo_extractor(build, monkeypatch):
+    monkeypatch.setattr(api, "worker_configured", lambda: False)
+    with TestClient(build(extract=lambda notice: pytest.fail("demo extractor"))) as client:
+        answer = client.post("/v1/agent/notices", json=upload(), headers=pair(client, join(client)))
+    refused(answer, 503, "model_unavailable")
+
+
+def test_each_token_opens_its_own_routes_only(client):
+    owner = join(client)
+    agent = pair(client, owner)
+    for path in ("/v1/timeline", "/v1/me", "/v1/agents"):
+        refused(client.get(path, headers=agent), 401, "login_required")
+    refused(client.post("/v1/agent/notices", json=upload(), headers=owner), 401, "agent_revoked")
+    refused(client.post("/v1/agent/notices", json=upload()), 401, "agent_revoked")
+    refused(client.get("/v1/agent/status", headers=owner), 401, "agent_revoked")
+    refused(client.get("/v1/agent/status"), 401, "agent_revoked")
+
+
+def test_a_computer_revoked_during_extraction_adds_nothing(client, monkeypatch):
+    owner = join(client)
+    agent = pair(client, owner)
+
+    def revoke_first(notice):
+        (computer,) = client.get("/v1/agents", headers=owner).json()
+        client.delete("/v1/agents/" + computer["id"], headers=owner).raise_for_status()
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "extract_worker", revoke_first)
+    refused(client.post("/v1/agent/notices", json=upload(), headers=agent), 401, "agent_revoked")
+    assert board(client, owner)["events"] == []
+
+
+def test_the_status_warns_in_the_last_30_days(client):
+    agent, clock = pair(client, join(client)), client.app.state.clock
+
+    def status():
+        return client.get("/v1/agent/status", headers=agent)
+
+    assert status().json() == {"name": "Laptop", "deletes_on": None}
+    end = datetime.fromtimestamp(clock.now + 180 * 86400, UTC).date().isoformat()
+    clock.now += 150 * 86400
+    assert status().json() == {"name": "Laptop", "deletes_on": end}
+    assert client.post("/v1/agent/notices", json=upload(), headers=agent).json() == {"changed": 1}
+    clock.now += 31 * 86400
+    refused(status(), 401, "agent_revoked")
+    refused(client.post("/v1/agent/notices", json=upload(), headers=agent), 401, "agent_revoked")
+
+
+def test_the_storage_notice_and_filter_version_gate_uploads(client, reads):
+    owner = join(client)
+    agent = pair(client, owner)
+    workspaces = client.app.state.files["workspaces"]
+    workspaces.accept_terms(account_id(client, ANN), TERMS_VERSION - 1)
+    outdated = upload(filter_version=2)
+    refused(client.post("/v1/agent/notices", json=outdated), 401, "agent_revoked")
+    refused(client.post("/v1/agent/notices", json=outdated, headers=agent), 409, "terms_outdated")
+    accept(client, owner).raise_for_status()
+    refused(client.post("/v1/agent/notices", json=outdated, headers=agent), 409, "agent_outdated")
+    assert not reads
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"subject": "private@example.invalid"},
+        {"parser_warnings": ["an@example.invalid"]},
+        {"parser_warnings": ["a" * 65]},
+        {"parser_warnings": ["warning"] * 21},
+        {"text": " \n "},
+        {"text": "a" * 15993 + " a@b.vn"},
+    ],
+)
+def test_invalid_mail_is_refused_without_echoing_values(client, reads, changes):
+    agent = pair(client, join(client))
+    answer = client.post("/v1/agent/notices", json=upload(**changes), headers=agent)
+    refused(answer, 422, "invalid_input")
+    assert not reads
+    for value in ("private@example.invalid", "an@example.invalid"):
+        assert value not in answer.text
+    assert agent["Authorization"].split()[1] not in answer.text
+
+
+def test_mail_without_a_task_gets_no_events(client, monkeypatch):
+    def no_tasks(notice):
+        assert notice.reference_date is None and notice.reference_date_origin == "missing"
+        return Annotation(doc_id=notice.doc_id, annotator_id="bamibert-space", spans=[], events=[])
+
+    monkeypatch.setattr(api, "extract_worker", no_tasks)
+    agent = pair(client, join(client))
+    answer = client.post(
+        "/v1/agent/notices", json=upload(text="Cảm ơn.", reference_date=None), headers=agent
+    )
+    refused(answer, 422, "no_events")

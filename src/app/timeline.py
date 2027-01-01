@@ -894,18 +894,27 @@ class Timeline:
         remote: bool = False,
         current: bool = False,
         preserve_extractor: bool = False,
+        any_stream: bool = False,
     ) -> bool:
         """Return False for a replay. Raise if this session cannot take the notice.
 
         Any notice committed earlier in the stream is a replay. With current, the
         notice is known to state what the source says now, so only the latest one is,
         and a source that returns to an earlier version revises its tasks again.
+        With any_stream, matching source type, hash and reference date in another
+        stream also count as a replay.
         """
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
         if preserve_extractor and _key(stream, notice, not remote) in self.seen:
             return False
-        known = _key(stream, notice, remote) in self.seen
+        key = _key(stream, notice, remote)
+        if any_stream and any(
+            seen[0].removeprefix("bamibert:") != stream and seen[1:] == key[1:]
+            for seen in self.seen
+        ):
+            return False
+        known = key in self.seen
         return not known or (current and self.latest.get(stream) != notice.raw_sha256)
 
     def _remember(self, stream: str, notice: Notice, remote: bool) -> None:

@@ -1,16 +1,27 @@
-"""Serve pairing codes and account-owned computer management."""
+"""Serve pairing, computer management and redacted mail uploads."""
 
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, Response
+from smartnotice.schemas import Notice
 
-from .account_routes import ADDRESS_ATTEMPTS, address
+from .account_routes import ADDRESS_ATTEMPTS, Credentials, address
 from .accounts import LoginThrottle
-from .agents import CODE_SECONDS, Agents, AgentsFull
-from .contracts import AgentToken, PairedComputer, PairingCode, PairRequest
+from .agents import CODE_SECONDS, Agent, Agents, AgentsFull
+from .contracts import (
+    AgentStatus,
+    AgentToken,
+    MailReceipt,
+    MailUpload,
+    PairedComputer,
+    PairingCode,
+    PairRequest,
+)
 from .errors import (
+    AgentOutdated,
+    AgentRevoked,
     Conflict,
     InvalidCredentials,
     NotFound,
@@ -19,8 +30,11 @@ from .errors import (
     TooManyAttempts,
     WorkspaceRequired,
 )
-from .spaces import Spaces
+from .extraction import prepare_mail
+from .spaces import Spaces, Workspace
 from .workspaces import TERMS_VERSION
+
+MIN_FILTER_VERSION = 3
 
 
 def check_terms(spaces: Spaces, account: str) -> None:
@@ -35,9 +49,12 @@ def check_terms(spaces: Spaces, account: str) -> None:
 
 
 def agent_router(
-    agents: Agents | None, spaces: Spaces, logged_in: Callable[..., tuple[str, str]]
+    agents: Agents | None,
+    spaces: Spaces,
+    logged_in: Callable[..., tuple[str, str]],
+    import_mail: Callable[[Workspace, Notice, str, str, Callable[[], None]], int],
 ) -> APIRouter:
-    """Build the pairing, listing and revocation routes under /v1/agents."""
+    """Build the computer management and agent upload and status routes."""
     router = APIRouter(prefix="/v1", tags=["agents"])
     addresses = LoginThrottle(attempts=ADDRESS_ATTEMPTS)
     Owner = Annotated[tuple[str, str], Depends(logged_in)]
@@ -48,6 +65,14 @@ def agent_router(
         return agents
 
     Storage = Annotated[Agents, Depends(available)]
+
+    def paired(credentials: Credentials) -> Agent:
+        if credentials is not None and agents is not None:
+            if computer := agents.owner(credentials.credentials):
+                return computer
+        raise AgentRevoked("Pair this computer again")
+
+    Computer = Annotated[Agent, Depends(paired)]
 
     @router.post("/agents/pairing-codes", status_code=201)
     def issue_code(owner: Owner, storage: Storage) -> PairingCode:
@@ -96,5 +121,41 @@ def agent_router(
         if not storage.revoke(owner[1], id):
             raise NotFound("Paired computer not found")
         return Response(status_code=204)
+
+    @router.get("/agent/status")
+    def status(computer: Computer) -> AgentStatus:
+        """Return the computer name and the UTC expiry date if it is within 30 days."""
+        storage = spaces.storage
+        ends = storage.ends(computer.account) if storage is not None else None
+        if ends is None:
+            raise AgentRevoked("Pair this computer again")
+        deletes_on = (
+            datetime.fromtimestamp(ends, UTC).date()
+            if ends - storage.clock() <= 30 * 86400
+            else None
+        )
+        return AgentStatus(name=computer.name, deletes_on=deletes_on)
+
+    @router.post("/agent/notices")
+    def upload(
+        data: MailUpload,
+        request: Request,
+        computer: Computer,
+        credentials: Credentials,
+        storage: Storage,
+    ) -> MailReceipt:
+        """Prepare and import redacted mail, returning the number of tasks changed."""
+        check_terms(spaces, computer.account)
+        if data.filter_version < MIN_FILTER_VERSION:
+            raise AgentOutdated("Update the agent before uploading mail")
+        storage.uploaded(computer.id)
+        space = spaces.owned(computer.account)
+
+        def recheck() -> None:
+            paired(credentials)
+
+        with spaces.one_import(space):
+            changed = import_mail(space, prepare_mail(data), data.stream, address(request), recheck)
+        return MailReceipt(changed=changed)
 
     return router

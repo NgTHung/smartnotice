@@ -2,35 +2,15 @@
 
 import hashlib
 import hmac
-from datetime import date
 
-from pydantic import Field
-from smartnotice.app.contracts import Stream
-from smartnotice.app.extraction import MAX_TEXT
+from smartnotice.app.contracts import MAX_TEXT, MailUpload
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.preprocessing.pipeline import prepare_text
 from smartnotice.preprocessing.privacy import FILTER_VERSION, PrivacyRules
-from smartnotice.schemas import Record
 
 from .errors import MailRejected
 
 MAX_RAW_BYTES = 25 * 1024 * 1024
-
-
-class MailUpload(Record):
-    """Hold everything that an upload contains.
-
-    `reference_date` comes from the mail header. `stream` is a keyed hash of the
-    thread root, so only this computer can link it to a message ID. Automatic
-    redaction does not find every identifier.
-    """
-
-    text: str = Field(min_length=1, max_length=MAX_TEXT, repr=False)
-    redaction_count: int = Field(ge=0)
-    reference_date: date | None
-    stream: Stream
-    parser_warnings: list[str]
-    filter_version: int
 
 
 def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
@@ -58,6 +38,6 @@ def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
         redaction_count=count,
         reference_date=message.reference_date,
         stream=hmac.new(stream_key, root, hashlib.sha256).hexdigest()[:32],
-        parser_warnings=message.warnings,
+        parser_warnings=message.warnings[:20],
         filter_version=FILTER_VERSION,
     )

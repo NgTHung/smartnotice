@@ -4,6 +4,7 @@ import asyncio
 import logging
 import sqlite3
 from collections import deque
+from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -231,7 +232,7 @@ def create_app(
                 if not space_configured():
                     raise ModelUnavailable("BamiBERT is not configured on this server.")
                 if len(notice.text) > SPACE_TEXT:
-                    raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
+                    raise InvalidInput(f"Expected text up to {SPACE_TEXT} characters")
 
             demo = not space.account
             with guard:
@@ -250,8 +251,14 @@ def create_app(
         current: bool = False,
         remote_client: str | None = None,
         preserve_extractor: bool = False,
+        any_stream: bool = False,
+        recheck: Callable[[], None] | None = None,
     ) -> Board:
-        """Extract and commit a prepared notice. Callers hold the import claim."""
+        """Extract and commit a prepared notice. Callers hold the import claim.
+
+        With any_stream, skip duplicates from other streams as well. Run recheck
+        with the workspace locked just before committing extracted tasks.
+        """
         with space.use() as tracker:
             if not tracker.accepts(
                 stream,
@@ -259,14 +266,25 @@ def create_app(
                 current=current,
                 remote=remote_client is not None,
                 preserve_extractor=preserve_extractor,
+                any_stream=any_stream,
             ):
                 return space.view()
         annotation = run_limited(space, notice, remote_client)
         with space.use() as tracker:
+            if recheck is not None:
+                recheck()
             changed = tracker.commit(
                 stream, notice, annotation, remote=remote_client is not None, current=current
             )
             return spaces.publish(space, changed)
+
+    def import_mail(
+        space: Workspace, notice: Notice, stream: str, client: str, recheck: Callable[[], None]
+    ) -> int:
+        board = import_notice(
+            space, stream, notice, remote_client=client, any_stream=True, recheck=recheck
+        )
+        return len(board.changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
         """Return a task detail that tells whether a checklist can be requested."""
@@ -388,7 +406,7 @@ def create_app(
         )
     )
 
-    app.include_router(agent_router(agents, spaces, logged_in))
+    app.include_router(agent_router(agents, spaces, logged_in, import_mail))
 
     @app.get("/health", tags=["service"])
     async def health() -> dict[str, str]:

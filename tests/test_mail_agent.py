@@ -4,8 +4,10 @@ import imaplib
 import json
 import os
 import ssl
+from dataclasses import replace
 from datetime import date
 from email.header import Header
+from string import ascii_lowercase
 
 import keyring.backends.fail
 import keyring.backends.null
@@ -13,6 +15,7 @@ import pytest
 from imap_server import FakeImap
 from keyring.backend import KeyringBackend
 from smartnotice.agent import cli as agent_cli
+from smartnotice.agent import messages
 from smartnotice.agent.delivery import ServiceRefused, deliver
 from smartnotice.agent.errors import AgentError, MailRejected
 from smartnotice.agent.messages import MAX_RAW_BYTES, prepare_upload
@@ -69,6 +72,21 @@ def test_upload_holds_redacted_text_and_no_header_or_attachment():
         "parser_warnings",
         "filter_version",
     }
+
+
+def test_upload_preserves_the_mime_defect_code():
+    raw = mail(body="Nộp hồ sơ.").replace(b"\r\n\r\n", b"\r\n", 1)
+    upload = prepare_upload(raw, KEY)
+    assert upload.text == "Nộp hồ sơ."
+    assert upload.parser_warnings == ["mime_defect:MissingHeaderBodySeparatorDefect"]
+
+
+def test_upload_keeps_only_the_first_twenty_warning_codes(monkeypatch):
+    raw = mail()
+    warnings = [f"warning_{letter}" for letter in ascii_lowercase]
+    parsed = replace(messages.parse_email_details(raw), warnings=warnings)
+    monkeypatch.setattr(messages, "parse_email_details", lambda raw: parsed)
+    assert prepare_upload(raw, KEY).parser_warnings == warnings[:20]
 
 
 def test_a_name_known_only_from_the_header_is_masked():
