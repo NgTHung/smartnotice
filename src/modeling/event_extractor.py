@@ -28,6 +28,9 @@ if TYPE_CHECKING:
 CHECKPOINT = {
     "span.pt": "2aeb31e69a949f93ffdccc38a7b3a2be91e0310d9ec2e243b348fb26e083fcbc",
     "role.pt": "b3af2989bbcaf1c33aa249fae2253012c5b219814bb3f3cfaea6d2a0981e0da9",
+    "run.json": "460d4d58295ef5a2cf45442601686c06b5e11f4234e31fff1e8e356d8aae3ba2",
+    "bamibert/config.json": "353049455318fb3fcdc42f4e275211834809143eeb67b5728d4eff556be05d5f",
+    "bamibert/tokenizer.json": "183448efae14b63980e4000b292eee87a60459e2fd8190d5969691512cdb5fe6",
 }
 
 _TYPES = ("ACTION", "TIME", "AUDIENCE", "CONDITION", "CHANNEL", "DOCUMENT")
@@ -36,6 +39,8 @@ _ROLES = (*_TIME_ROLES, *_TYPES[2:])
 _WIDTH = 64
 _SCORE_FLOOR = 0.10
 _BATCH_SIZE = 8
+# The service rejects larger notices. Skip role scoring so it can reject them within its timeout.
+_MAX_ACTIONS_FOR_ROLE = 60
 
 type _Offset = tuple[int, int]
 type _Span = tuple[int, int, str]
@@ -44,6 +49,17 @@ type _Link = tuple[_Span, _Span, str]
 
 def _actions(spans: Set[_Span]) -> list[_Span]:
     return sorted(span for span in spans if span[2] == "ACTION")
+
+
+def _validate_span(span: _Span, text_length: int) -> None:
+    start, end, label = span
+    if (
+        type(start) is not int
+        or type(end) is not int
+        or not 0 <= start < end <= text_length
+        or label not in _TYPES
+    ):
+        raise ValueError("Invalid BamiBERT evidence")
 
 
 def _span_payload(text: str, span: _Span) -> dict:
@@ -60,9 +76,24 @@ def build_payload(
     with competing roles for the same action. TIME arguments include an ISO date
     when their text and the optional reference date resolve to a single date.
     Other arguments use their span label as the role and have no inferred date.
+    Raise ValueError for invalid offsets, span labels, link endpoints or roles.
     """
+    for span in spans:
+        _validate_span(span, len(text))
+
     roles_by_action = defaultdict(lambda: defaultdict(set))
     for action, argument, role in links:
+        _validate_span(action, len(text))
+        _validate_span(argument, len(text))
+        label = argument[2]
+        allowed_roles = _TIME_ROLES if label == "TIME" else (label,)
+        if (
+            action not in spans
+            or action[2] != "ACTION"
+            or label == "ACTION"
+            or role not in allowed_roles
+        ):
+            raise ValueError("Invalid BamiBERT evidence")
         roles_by_action[action][argument].add(role)
 
     events = []
@@ -72,11 +103,9 @@ def build_payload(
             if len(roles) != 1:
                 continue
             item = _span_payload(text, argument)
-            label = argument[2]
-            role = label
+            role = next(iter(roles))
             normalized, inferred = None, False
-            if label == "TIME":
-                role = next(iter(roles))
+            if argument[2] == "TIME":
                 normalized, inferred = normalize_time_evidence(item["text"], reference_date)
             item.update(
                 role=role,
@@ -263,13 +292,6 @@ def _scores(
                     yield example.action, (offsets[start][0], offsets[end][1], label), score
 
 
-def _find_file(directory: Path, filename: str) -> Path:
-    file = next(directory.rglob(filename), None)
-    if file is None:
-        raise FileNotFoundError(f"Missing {filename} in checkpoint directory")
-    return file
-
-
 class EventExtractor:
     """Run the trained span and role models over prepared notice text."""
 
@@ -295,7 +317,7 @@ class EventExtractor:
         """Load local BamiBERT files on the given PyTorch device.
 
         The checkpoint ID is the first 12 hex digits of the verified role weight
-        hash. Raise ValueError for changed weights or FileNotFoundError for missing files.
+        hash. Raise ValueError for changed files or FileNotFoundError for missing files.
         """
         for filename, expected in CHECKPOINT.items():
             with (directory / filename).open("rb") as file:
@@ -308,9 +330,9 @@ class EventExtractor:
         from transformers import AutoConfig, AutoModel
 
         config = AutoConfig.from_pretrained(
-            _find_file(directory, "config.json").parent, local_files_only=True
+            directory / "bamibert" / "config.json", local_files_only=True
         )
-        tokenizer = Tokenizer.from_file(str(_find_file(directory, "tokenizer.json")))
+        tokenizer = Tokenizer.from_file(str(directory / "bamibert" / "tokenizer.json"))
         tokenizer.no_truncation()
         tokenizer.no_padding()
         run = json.loads((directory / "run.json").read_text(encoding="utf-8"))
@@ -338,6 +360,7 @@ class EventExtractor:
         """Return events with half-open Python offsets into text as supplied.
 
         The optional reference date supplies the year for TIME spans that omit it.
+        Notices with more than 60 predicted ACTION spans receive no arguments.
         """
         import torch
 
@@ -351,10 +374,13 @@ class EventExtractor:
                 )
                 if score >= self._span_cuts[span[2]]
             }
+            actions = _actions(spans)
+            if len(actions) > _MAX_ACTIONS_FOR_ROLE:
+                return build_payload(text, reference_date, spans, set())
             links = {
                 (action, (start, end, "TIME" if role in _TIME_ROLES else role), role)
                 for action, (start, end, role), score in _scores(
-                    self._role_model, _examples(notice, _actions(spans)), _ROLES, self._device
+                    self._role_model, _examples(notice, actions), _ROLES, self._device
                 )
                 if action is not None and score >= self._role_cuts[role]
             }
