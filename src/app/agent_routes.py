@@ -118,9 +118,14 @@ def agent_router(
     @router.delete("/agents/{id}", status_code=204)
     def revoke(id: str, owner: Owner, storage: Storage) -> Response:
         """Revoke a computer paired to this account, or return 404."""
-        if not storage.revoke(owner[1], id):
-            raise NotFound("Paired computer not found")
-        return Response(status_code=204)
+        account = owner[1]
+        try:
+            with spaces.owned(account).use():
+                if storage.revoke(account, id):
+                    return Response(status_code=204)
+        except WorkspaceRequired:
+            pass
+        raise NotFound("Paired computer not found")
 
     @router.get("/agent/status")
     def status(computer: Computer) -> AgentStatus:

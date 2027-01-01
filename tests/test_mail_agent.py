@@ -4,8 +4,10 @@ import imaplib
 import json
 import os
 import ssl
+from base64 import b64encode
 from dataclasses import replace
 from datetime import date
+from email import errors as email_errors
 from email.header import Header
 from string import ascii_lowercase
 
@@ -22,6 +24,7 @@ from smartnotice.agent.messages import MAX_RAW_BYTES, prepare_upload
 from smartnotice.agent.secrets import SecretStore, system_backend
 from smartnotice.agent.sources import FolderSource, GmailSource, connect_gmail, encode_label
 from smartnotice.agent.state import AgentState
+from smartnotice.app.contracts import MailUpload
 from smartnotice.cli import main
 
 KEY = b"k" * 32
@@ -79,6 +82,26 @@ def test_upload_preserves_the_mime_defect_code():
     upload = prepare_upload(raw, KEY)
     assert upload.text == "Nộp hồ sơ."
     assert upload.parser_warnings == ["mime_defect:MissingHeaderBodySeparatorDefect"]
+
+
+def test_upload_accepts_every_standard_library_mime_defect_code():
+    upload = prepare_upload(mail(), KEY).model_dump()
+    for defect in vars(email_errors).values():
+        if isinstance(defect, type) and issubclass(defect, email_errors.MessageDefect):
+            warning = f"mime_defect:{defect.__name__}"
+            assert MailUpload.model_validate(
+                upload | {"parser_warnings": [warning]}
+            ).parser_warnings == [warning]
+
+
+def test_upload_preserves_a_broken_base64_padding_warning():
+    raw = (
+        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"Content-Transfer-Encoding: base64\r\n\r\n" + b64encode(b"Nop ho so.").rstrip(b"=")
+    )
+    upload = prepare_upload(raw, KEY)
+    assert upload.text == "Nop ho so."
+    assert upload.parser_warnings == ["mime_defect:InvalidBase64PaddingDefect"]
 
 
 def test_upload_keeps_only_the_first_twenty_warning_codes(monkeypatch):

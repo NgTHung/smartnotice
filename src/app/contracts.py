@@ -146,7 +146,7 @@ class MailUpload(Record):
     reference_date: date | None
     stream: Stream
     parser_warnings: list[
-        Annotated[str, StringConstraints(pattern=r"^[A-Za-z_]{1,64}(:[A-Za-z]{1,64})?$")]
+        Annotated[str, StringConstraints(pattern=r"^[a-z_]{1,64}(:[A-Z][A-Za-z0-9]{1,63})?$")]
     ] = Field(max_length=20)
     filter_version: int
 
@@ -611,9 +611,10 @@ class Snapshot(Record):
     """Persist one account workspace without raw source bytes or consent references.
 
     `seen` lists the known notices, oldest first. `latest` maps a stream to the raw hash
-    of its last committed notice. `last_change` counts all changes, and `removed_change`
-    is the newest one that is missing from `changes`. Workspaces saved before these
-    fields existed load without them.
+    of its last committed notice. `stream_links` maps an agent stream to the
+    stream that first supplied its mail, oldest link first. `last_change` counts all changes.
+    `removed_change` is the newest one that is missing from `changes`. Older
+    workspaces load without these fields.
     """
 
     profile: Student
@@ -624,6 +625,7 @@ class Snapshot(Record):
     wording_aliases: dict[str, str] = {}
     page_actions: dict[str, list[tuple[str, int, int]]] = {}
     latest: dict[str, str] = {}
+    stream_links: dict[str, str] = {}
     # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
     last_change: int = 0

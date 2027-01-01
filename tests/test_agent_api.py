@@ -1,9 +1,11 @@
 """Check the pairing and upload API with invented accounts and mail."""
 
 import sqlite3
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from datetime import UTC, date, datetime
 from hashlib import sha256
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,13 +14,16 @@ from smartnotice.app.account_routes import ADDRESS_ATTEMPTS
 from smartnotice.app.accounts import Accounts
 from smartnotice.app.agents import MAX_AGENTS, Agents
 from smartnotice.app.extraction import extract_demo
+from smartnotice.app.spaces import Workspace
 from smartnotice.app.store import Store
+from smartnotice.app.timeline import Timeline
 from smartnotice.app.vault import Vault
 from smartnotice.app.workspaces import TERMS_VERSION, AccountWorkspaces
 from smartnotice.schemas import Annotation
 from test_account_api import (
     ANN,
     BINH,
+    LATER,
     TEXT,
     Clock,
     accept,
@@ -226,6 +231,55 @@ def test_mail_becomes_a_task_once(client, reads):
     assert all(c["last_upload"] for c in client.get("/v1/agents", headers=owner).json())
 
 
+@pytest.mark.parametrize("reopen", [False, True])
+def test_another_computer_revises_the_same_task(build, reads, reopen):
+    def revise(client):
+        assert client.post(
+            "/v1/agent/notices", json=other | {"text": LATER}, headers=second
+        ).json() == {"changed": 1}
+        assert client.post("/v1/agent/notices", json=upload(text=LATER), headers=first).json() == {
+            "changed": 0
+        }
+        (task,) = board(client, owner)["events"]
+        assert task["id"] == original["id"] and task["due"] == "2026-12-22"
+        assert len(reads) == 2
+
+    with TestClient(build()) as client:
+        owner = join(client)
+        first, second = pair(client, owner), pair(client, owner, "Desktop")
+        other = upload(stream="b" * 32)
+        assert client.post("/v1/agent/notices", json=upload(), headers=first).json() == {
+            "changed": 1
+        }
+        assert client.post("/v1/agent/notices", json=other, headers=second).json() == {"changed": 0}
+        (original,) = board(client, owner)["events"]
+        if not reopen:
+            revise(client)
+    if reopen:
+        with TestClient(build()) as client:
+            revise(client)
+
+
+def test_a_stream_with_its_own_notice_keeps_its_task(client):
+    owner = join(client)
+    first, second = pair(client, owner), pair(client, owner, "Desktop")
+    other = upload(stream="b" * 32)
+    assert client.post("/v1/agent/notices", json=upload(), headers=first).json() == {"changed": 1}
+    assert client.post(
+        "/v1/agent/notices", json=other | {"text": LATER}, headers=second
+    ).json() == {"changed": 1}
+    assert client.post("/v1/agent/notices", json=other, headers=second).json() == {"changed": 0}
+    before = {task["due"]: task["id"] for task in board(client, owner)["events"]}
+    later = LATER.replace("22/", "28/")
+    assert client.post(
+        "/v1/agent/notices", json=other | {"text": later}, headers=second
+    ).json() == {"changed": 1}
+    assert {task["due"]: task["id"] for task in board(client, owner)["events"]} == {
+        "2026-12-18": before["2026-12-18"],
+        "2026-12-28": before["2026-12-22"],
+    }
+
+
 def test_the_service_filters_the_text_again(client, reads):
     text = TEXT + "\nLiên hệ | an.nguyen@gmail.com"
     agent = pair(client, join(client))
@@ -274,6 +328,71 @@ def test_a_computer_revoked_during_extraction_adds_nothing(client, monkeypatch):
     monkeypatch.setattr(api, "extract_worker", revoke_first)
     refused(client.post("/v1/agent/notices", json=upload(), headers=agent), 401, "agent_revoked")
     assert board(client, owner)["events"] == []
+
+
+def test_revocation_waits_until_a_running_commit_finishes(client, monkeypatch):
+    owner = join(client)
+    agent = pair(client, owner)
+    (computer,) = client.get("/v1/agents", headers=owner).json()
+    committing, committed, release, revoke_requested = Event(), Event(), Event(), Event()
+    outcomes = []
+    commit, use, revoke = Timeline.commit, Workspace.use, Agents.revoke
+
+    def hold_commit(tracker, *args, **kwargs):
+        committing.set()
+        assert release.wait(10)
+        changed = commit(tracker, *args, **kwargs)
+        committed.set()
+        return changed
+
+    @contextmanager
+    def observe_use(space):
+        if committing.is_set() and not release.is_set():
+            revoke_requested.set()
+        with use(space) as tracker:
+            yield tracker
+
+    def observe_revoke(agents, *args):
+        outcomes.append(committed.is_set())
+        revoke_requested.set()
+        return revoke(agents, *args)
+
+    monkeypatch.setattr(Timeline, "commit", hold_commit)
+    monkeypatch.setattr(Workspace, "use", observe_use)
+    monkeypatch.setattr(Agents, "revoke", observe_revoke)
+    with ThreadPoolExecutor(2) as pool:
+        sent = pool.submit(client.post, "/v1/agent/notices", json=upload(), headers=agent)
+        try:
+            assert committing.wait(10)
+            unpaired = pool.submit(client.delete, "/v1/agents/" + computer["id"], headers=owner)
+            assert revoke_requested.wait(10)
+        finally:
+            release.set()
+        assert unpaired.result(10).status_code == 204
+        assert sent.result(10).json() == {"changed": 1}
+    assert outcomes == [True]
+    refused(
+        client.post("/v1/agent/notices", json=upload(text=LATER), headers=agent),
+        401,
+        "agent_revoked",
+    )
+
+
+def test_a_workspace_deleted_during_mail_extraction_stays_empty(client, monkeypatch):
+    owner = join(client)
+    agent = pair(client, owner)
+
+    def delete_workspace(notice):
+        assert client.delete("/v1/workspace", headers=owner).status_code == 204
+        assert accept(client, owner).json()["events"] == []
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "extract_worker", delete_workspace)
+    refused(
+        client.post("/v1/agent/notices", json=upload(), headers=agent), 409, "workspace_required"
+    )
+    assert board(client, owner)["events"] == []
+    refused(client.get("/v1/agent/status", headers=agent), 401, "agent_revoked")
 
 
 def test_the_status_warns_in_the_last_30_days(client):

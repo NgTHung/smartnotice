@@ -1114,7 +1114,7 @@
           },
           "parser_warnings": {
             "items": {
-              "pattern": "^[A-Za-z_]{1,64}(:[A-Za-z]{1,64})?$",
+              "pattern": "^[a-z_]{1,64}(:[A-Z][A-Za-z0-9]{1,63})?$",
               "type": "string"
             },
             "maxItems": 20,

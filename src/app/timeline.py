@@ -368,7 +368,8 @@ class Timeline:
     `aliases` maps the identity of a merged event to the event that absorbed it,
     so later notices in either stream revise the same task. `latest` holds the raw
     hash of the last notice committed in each stream. `seen` keeps the keys of the
-    last MAX_SEEN notices in order.
+    last MAX_SEEN notices in order. Stream links let another computer send later
+    revisions of the same mail thread into the stream that first supplied it.
 
     `last_change` counts all changes, so a sequence is never used twice.
     `removed_change` is the newest sequence that the history no longer holds.
@@ -388,6 +389,7 @@ class Timeline:
     wording_aliases: dict[str, str] = field(default_factory=dict)
     page_actions: dict[str, list[tuple[str, int, int]]] = field(default_factory=dict)
     latest: dict[str, str] = field(default_factory=dict)
+    stream_links: dict[str, str] = field(default_factory=dict)
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = field(default_factory=dict)
     last_change: int = 0
     removed_change: int = 0
@@ -451,6 +453,7 @@ class Timeline:
             wording_aliases=self.wording_aliases,
             page_actions=self.page_actions,
             latest=self.latest,
+            stream_links=self.stream_links,
             confirmed_actions=self.confirmed_actions,
             last_change=self.last_change,
             removed_change=self.removed_change,
@@ -501,6 +504,7 @@ class Timeline:
             wording_aliases=wording | snapshot.wording_aliases,
             page_actions=pages,
             latest=dict(snapshot.latest),
+            stream_links=dict(snapshot.stream_links),
             confirmed_actions=dict(snapshot.confirmed_actions),
         )
 
@@ -894,28 +898,50 @@ class Timeline:
         remote: bool = False,
         current: bool = False,
         preserve_extractor: bool = False,
-        any_stream: bool = False,
     ) -> bool:
         """Return False for a replay. Raise if this session cannot take the notice.
 
         Any notice committed earlier in the stream is a replay. With current, the
         notice is known to state what the source says now, so only the latest one is,
         and a source that returns to an earlier version revises its tasks again.
-        With any_stream, matching source type, hash and reference date in another
-        stream also count as a replay.
         """
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
         if preserve_extractor and _key(stream, notice, not remote) in self.seen:
             return False
-        key = _key(stream, notice, remote)
-        if any_stream and any(
-            seen[0].removeprefix("bamibert:") != stream and seen[1:] == key[1:]
-            for seen in self.seen
-        ):
-            return False
-        known = key in self.seen
+        known = _key(stream, notice, remote) in self.seen
         return not known or (current and self.latest.get(stream) != notice.raw_sha256)
+
+    def mail_stream(self, stream: str, notice: Notice) -> tuple[str | None, bool]:
+        """Return the stream for agent mail, or None if the notice is a replay.
+
+        The second result says whether a replay linked a new stream. The caller
+        saves the link even when extraction is skipped.
+        """
+        target = self.stream_links.get(stream, stream)
+        if not self.accepts(target, notice, remote=True):
+            return None, False
+
+        identity = (notice.source_type, notice.raw_sha256, notice.reference_date)
+        for known in self.seen:
+            other = known[0].removeprefix("bamibert:")
+            if known[1:] != identity or other == target:
+                continue
+            if target != stream or self._owns_stream(stream):
+                return None, False
+            self.stream_links[stream] = other
+            if len(self.stream_links) > MAX_SEEN:
+                del self.stream_links[next(iter(self.stream_links))]
+            return None, True
+        return target, False
+
+    def _owns_stream(self, stream: str) -> bool:
+        return (
+            stream in self.latest
+            or stream in self.stream_links.values()
+            or any(page.startswith(stream + ":") for page in self.page_actions)
+            or any(stream in _streams(task) for task in self.events.values())
+        )
 
     def _remember(self, stream: str, notice: Notice, remote: bool) -> None:
         self.seen.pop(_key(stream, notice, not remote), None)

@@ -263,3 +263,12 @@ version used as the calendar sequence. Change summaries include `status_review`.
 Repeating the same evidence after a change elsewhere on the page keeps the
 confirmed status and dates. Opening the task alone only clears ordinary alerts.
 Eligibility decisions use the configured predictor.
+
+### Redacted mail from paired computers
+
+When two computers upload mail with the same received-text hash and reference
+date, the duplicate is skipped. If the second stream has no committed notice,
+the workspace links it to the stream that supplied the match. Later uploads use
+the matching stream for duplicate checks and task revisions. A stream with its
+own committed notices keeps its task history. The workspace saves up to 2,000 links in
+`stream_links` and drops the oldest first. Older snapshots load without links.

@@ -251,13 +251,11 @@ def create_app(
         current: bool = False,
         remote_client: str | None = None,
         preserve_extractor: bool = False,
-        any_stream: bool = False,
         recheck: Callable[[], None] | None = None,
     ) -> Board:
         """Extract and commit a prepared notice. Callers hold the import claim.
 
-        With any_stream, skip duplicates from other streams as well. Run recheck
-        with the workspace locked just before committing extracted tasks.
+        Run recheck with the workspace locked just before committing extracted tasks.
         """
         with space.use() as tracker:
             if not tracker.accepts(
@@ -266,7 +264,6 @@ def create_app(
                 current=current,
                 remote=remote_client is not None,
                 preserve_extractor=preserve_extractor,
-                any_stream=any_stream,
             ):
                 return space.view()
         annotation = run_limited(space, notice, remote_client)
@@ -281,9 +278,14 @@ def create_app(
     def import_mail(
         space: Workspace, notice: Notice, stream: str, client: str, recheck: Callable[[], None]
     ) -> int:
-        board = import_notice(
-            space, stream, notice, remote_client=client, any_stream=True, recheck=recheck
-        )
+        with space.use() as tracker:
+            recheck()
+            target, linked = tracker.mail_stream(stream, notice)
+            if target is None:
+                if linked:
+                    spaces.publish(space)
+                return 0
+        board = import_notice(space, target, notice, remote_client=client, recheck=recheck)
         return len(board.changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
