@@ -243,6 +243,9 @@ def create_app(
                     raise InvalidInput(f"Expected text up to {SPACE_TEXT} characters")
 
             demo = not space.account
+            if recheck is not None:
+                # An upload whose pairing ended must not use up the shared quota.
+                recheck()
             with guard:
                 now = monotonic()
                 check_space_quota(now, client, demo)

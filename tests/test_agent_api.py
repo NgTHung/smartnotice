@@ -632,6 +632,38 @@ def test_worker_failure_never_routes_revoked_mail_to_the_space(client, monkeypat
     refused(response, 401, "agent_revoked")
 
 
+def test_revoked_uploads_do_not_use_the_shared_space_quota(client, monkeypatch):
+    owner = join(client)
+    space_calls = []
+
+    def unpair_and_fail(notice, *, authorize):
+        authorize()
+        (computer,) = client.get("/v1/agents", headers=owner).json()
+        client.delete("/v1/agents/" + computer["id"], headers=owner).raise_for_status()
+        raise WorkerUnavailable("Test worker failure")
+
+    def fail(notice, *, authorize):
+        raise WorkerUnavailable("Test worker failure")
+
+    def space(notice, *, authorize):
+        authorize()
+        space_calls.append(notice)
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "extract_worker", unpair_and_fail)
+    monkeypatch.setattr(api, "space_configured", lambda: True)
+    monkeypatch.setattr(api, "extract_bamibert", space)
+    for _ in range(api.REMOTE_IMPORTS_PER_CLIENT):
+        answer = client.post("/v1/agent/notices", json=upload(), headers=pair(client, owner))
+        refused(answer, 401, "agent_revoked")
+    assert not space_calls
+
+    monkeypatch.setattr(api, "extract_worker", fail)
+    agent = pair(client, owner)
+    assert client.post("/v1/agent/notices", json=upload(), headers=agent).json() == {"changed": 1}
+    assert len(space_calls) == 1
+
+
 def test_upload_limit_is_rolling_per_account_and_precedes_preparation(build, monkeypatch, reads):
     clock = Clock()
     original = agent_routes.prepare_mail
