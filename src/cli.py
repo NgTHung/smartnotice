@@ -91,6 +91,10 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     demo = commands.add_parser("demo", help="Run the offline synthetic example")
     demo.add_argument("--root", type=Path, default=Path.cwd())
+    worker = commands.add_parser("worker", help="Serve a local BamiBERT checkpoint")
+    worker.add_argument("--model", type=Path, required=True)
+    worker.add_argument("--host", default="127.0.0.1")
+    worker.add_argument("--port", type=int, default=8100)
     email = commands.add_parser("collect-email", help="Import consented .eml files or a directory")
     email.add_argument("path", type=Path)
     email.add_argument("--consent-ref", required=True)
@@ -236,6 +240,10 @@ def main(argv: list[str] | None = None) -> None:
     try:
         if args.command == "demo":
             print(json.dumps(run_demo(args.root), ensure_ascii=False, indent=2))
+        elif args.command == "worker":
+            from smartnotice.worker import serve
+
+            serve(args.model, args.host, args.port)
         elif args.command == "account":
             _account(args)
         elif args.command == "agent":
