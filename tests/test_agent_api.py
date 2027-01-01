@@ -80,6 +80,14 @@ def account_id(client, username):
     return account
 
 
+def test_the_storage_notice_names_every_recipient(client):
+    assert TERMS_VERSION == 2
+    response = client.get("/app.js")
+    assert response.status_code == 200
+    assert "A computer of the SmartNotice team reads the text to find tasks." in response.text
+    assert "If it is off, Hugging Face reads it." in response.text
+
+
 def test_a_computer_is_paired_listed_and_revoked(client):
     owner = join(client)
     answer = client.post("/v1/agents/pairing-codes", headers=owner)

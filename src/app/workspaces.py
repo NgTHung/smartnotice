@@ -10,7 +10,7 @@ from sqlite3 import Connection, IntegrityError
 from .database import RETENTION_SECONDS, WORKSPACE_ACTIVITY, connect, purge
 from .vault import Vault
 
-TERMS_VERSION = 1  # Raise it when the storage notice in the dashboard changes its meaning.
+TERMS_VERSION = 2  # Raise it when the storage notice in the dashboard changes its meaning.
 
 
 def _state(account: str) -> str:
