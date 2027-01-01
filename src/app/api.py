@@ -38,6 +38,7 @@ from .contracts import (
     Answer,
     Board,
     CalendarLink,
+    CalendarName,
     Change,
     ChecklistAnswers,
     Demo,
@@ -104,7 +105,8 @@ CONTENT_POLICY = (
 API_REFERENCE = ("/docs", "/redoc")  # These pages load scripts from a CDN.
 logger = logging.getLogger(__name__)
 EventId = Annotated[str, PathParam(pattern="^[a-f0-9]{20}$")]
-FeedToken = Annotated[str, PathParam(pattern="^[A-Za-z0-9_-]{32}$")]
+# Links of earlier versions have 32 characters, including uppercase letters.
+FeedToken = Annotated[str, PathParam(pattern="^[A-Za-z0-9_-]{12,44}$")]
 ICS = {200: {"description": "iCalendar text", "content": {"text/calendar": {}}}}
 
 
@@ -304,7 +306,7 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="2.1.0",
+        version="2.2.0",
         lifespan=lifespan,
         docs_url="/docs" if api_reference else None,
         redoc_url="/redoc" if api_reference else None,
@@ -614,6 +616,14 @@ def create_app(
     def rotate_calendar(space: Current) -> CalendarLink:
         """Replace the calendar path; the previous subscription URL stops working."""
         return CalendarLink(path=spaces.set_calendar(space, replace=True))
+
+    @app.put("/v1/calendar", tags=["calendar"])
+    def name_calendar(data: CalendarName, space: Current) -> CalendarLink:
+        """Create or rename the calendar link; the previous subscription URL stops working.
+
+        Repeating the current name returns the current link unchanged.
+        """
+        return CalendarLink(path=spaces.name_calendar(space, data.name))
 
     @app.delete("/v1/calendar", status_code=204, tags=["calendar"])
     def delete_calendar(space: Current) -> Response:
