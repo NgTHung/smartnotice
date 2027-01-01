@@ -5,6 +5,8 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from smartnotice.app.contracts import WebInput
+from smartnotice.app.extraction import prepare_input
 
 TOOL = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/compare_extractors.py"))
 comparable_events = TOOL["_comparable_events"]
@@ -70,3 +72,30 @@ def test_comparison_preserves_evidence_and_time_differences(argument, field, val
     else:
         changed[field] = value
     assert comparable_events(local) != comparable_events(remote)
+
+
+def test_space_compares_the_medium_fixture_and_skips_the_long_one(monkeypatch, capsys):
+    """Report the known limit without submitting the long fixture to the Space."""
+    compare_space = TOOL["_compare_space"]
+    calls = []
+
+    def request(client, notice):
+        calls.append(notice.text)
+        return {"events": []}
+
+    monkeypatch.setitem(compare_space.__globals__, "_request", request)
+    notices = {name: text for name, text, _ in TOOL["_notices"]()}
+    medium = notices["medium"]
+    assert 3_000 <= len(medium) <= 4_000
+    for name in ("medium", "long"):
+        notice = prepare_input(
+            WebInput(kind="web", stream="extractor-comparison", text=notices[name]),
+            synthetic=True,
+        )
+        assert compare_space(object(), notice, {"events": []}, name)
+
+    assert calls == [medium]
+    output = capsys.readouterr().out
+    assert "medium space_seconds=" in output
+    assert "equal=True" in output
+    assert "long space_skipped=fixture exceeds the Space limit of 256 actions x windows" in output

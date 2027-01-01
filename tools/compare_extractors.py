@@ -17,7 +17,7 @@ from smartnotice.modeling.event_extractor import EventExtractor
 from smartnotice.schemas import Notice
 
 
-def _long_notice() -> str:
+def _extended_notice(section_count: int | None = None) -> str:
     sections = (
         (
             "Học vụ đầu học kỳ",
@@ -327,7 +327,7 @@ def _long_notice() -> str:
         "phòng và ca làm việc phản ánh số người dự kiến trong từng chương trình, nên "
         "có những mốc dùng chung ngày nhưng khác khung giờ hoặc địa điểm.",
     ]
-    for title, context, template, rows in sections:
+    for title, context, template, rows in sections[:section_count]:
         paragraphs.append(f"{title}\n{context}")
         paragraphs.extend(
             template.format(
@@ -364,7 +364,8 @@ def _notices() -> list[tuple[str, str, date | None]]:
             "Phòng đọc tầng trệt có khu vực riêng dành cho tài liệu tham khảo.",
             None,
         ),
-        ("long", _long_notice(), None),
+        ("medium", _extended_notice(2), None),
+        ("long", _extended_notice(), None),
     ]
 
 
@@ -385,6 +386,10 @@ def _comparable_events(payload: dict) -> list[dict]:
 
 
 def _compare_space(client: httpx.Client, notice: Notice, local: dict, name: str) -> bool:
+    if name == "long":
+        print(f"{name} space_skipped=fixture exceeds the Space limit of 256 actions x windows")
+        return True
+
     started = perf_counter()
     try:
         remote = _request(client, notice)
