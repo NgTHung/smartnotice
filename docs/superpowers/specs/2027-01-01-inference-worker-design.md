@@ -29,7 +29,7 @@ The change fails, even if it runs, when mail reaches an extractor through this c
 | The trained two-stage checkpoint and its inference code are on the branch `mode/bamibert-task1`, which links the weights. | Commit `30c7362` |
 | A free account has 5 minutes of ZeroGPU time a day and a PRO account has 40. | [Hugging Face documentation](https://huggingface.co/docs/hub/spaces-zerogpu) |
 
-On the ordinary test set of 126 notices, the checkpoint reached an F1 of 46.11% for typed spans, 21.85% for links and 3.51% for complete events. The reference labels are machine-assisted. Users must therefore check every extracted task. The repository does not record which checkpoint the Space runs.
+On the ordinary test set of 126 notices, the checkpoint reached an F1 of 46.11% for typed spans, 21.85% for links and 3.51% for complete events. The reference labels are machine-assisted. Users must therefore check every extracted task. At Space revision `46c7cfa98df70a064b3fe228d67eb5cdd07dcb07`, the weights and thresholds match the release. The Space answered three calls, then refused requests. A repeat of the no-task notice returned a ZeroGPU run limit. The ZeroGPU documentation gives daily GPU time quotas and leaves the number of runs unspecified. [Validation record](../../../reports/validation-2027-01-01-inference-worker.md)
 
 ## Compare the approaches
 
@@ -72,7 +72,7 @@ The hourly limits of 12 calls, 4 per client and 8 for demos protect the Space qu
 
 Results of both hosts keep `annotator_id="bamibert-space"`. The timeline treats another identifier as another extractor and then asks the user to review its tasks again, although both hosts should run the same checkpoint. The service log names the host that answered.
 
-The Space accepts up to 12,000 characters and the worker up to 16,000. When the worker is down, a longer text returns `model_unavailable`, so the user can retry. Without a configured worker it stays `invalid_input`.
+The Space accepts up to 12,000 characters and the worker up to 16,000. The Space also refuses a notice when the number of predicted actions multiplied by the number of token windows exceeds 256. A long notice with many tasks can exceed this limit even within 12,000 characters. The service must report a retryable `model_unavailable` error on this refusal and reserve empty results for successful extractions. When the worker is down, a text above the Space character limit also returns `model_unavailable`, so the user can retry. Without a configured worker it stays `invalid_input`.
 
 ## Connect the inputs
 
