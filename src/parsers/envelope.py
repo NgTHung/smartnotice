@@ -18,14 +18,15 @@ _MAIL_HEADERS = {
     "content-type",
     "date",
     "delivered-to",
+    "disposition-notification-to",
     "dkim-signature",
+    "errors-to",
     "from",
+    "importance",
     "in-reply-to",
-    "list-id",
-    "list-unsubscribe",
     "message-id",
     "mime-version",
-    "received",
+    "organization",
     "references",
     "reply-to",
     "return-path",
@@ -36,7 +37,8 @@ _MAIL_HEADERS = {
     "to",
     "user-agent",
 }
-_PART_HEADERS = ("content-", "mime-version", "x-")
+_MAIL_PREFIXES = ("arc-", "list-", "received", "resent-")
+_PART_PREFIXES = ("content-", "mime-version", "x-")
 _SINGLE_HEADERS = {"content-type", "date", "from", "subject", "to"}
 _HEADER = re.compile(r"([!-9;-~]+):")
 # A line of dashes alone separates paragraphs. A boundary has other characters too.
@@ -47,9 +49,10 @@ def has_complete_headers(message: EmailMessage) -> bool:
     """Return whether the headers of a message and of its text parts are complete.
 
     False means that headers or attachments may be part of the extracted text.
-    Examples of headers that the author wrote into a complete message are allowed.
+    A message without From has lost its start and is never complete. Examples of
+    headers that the author wrote into a complete message are allowed.
     """
-    if _MAIL_HEADERS.isdisjoint(name.lower() for name in message.keys()):
+    if "From" not in message:
         return False
     return not any(_was_cut_off(part, outer=part is message) for part in _read_parts(message))
 
@@ -75,14 +78,18 @@ def _was_cut_off(part: EmailMessage, *, outer: bool) -> bool:
     found = {
         name
         for name in _opening_headers(text)
-        if name.startswith(_PART_HEADERS) or (outer and name in _MAIL_HEADERS)
+        if name.startswith(_PART_PREFIXES)
+        or (outer and (name in _MAIL_HEADERS or name.startswith(_MAIL_PREFIXES)))
     }
-    if _declares_type(part) and (not outer or "from" in own):
-        # Headers that were cut off continue the part's own headers. An example of the
-        # author, such as an HTTP response, repeats a header that occurs only once.
-        repeated = found & own & _SINGLE_HEADERS
-        return bool(found and not repeated) or _ends_inside_header(part, text)
-    # Without a type or a sender the headers are incomplete, so any sign of more is enough.
+    if _ends_inside_header(part, text):
+        return True
+    if _declares_type(part):
+        # Headers that were cut off are missing from the part. An example of the author,
+        # such as an HTTP response, starts with a block that repeats a header of the part.
+        single = own & _SINGLE_HEADERS
+        first_block = re.split(r"\n\s*\n", text.lstrip("\n"), maxsplit=1)[0]
+        return bool(found - single) and not single & _opening_headers(first_block)
+    # Without a type the headers may be incomplete, so any sign of more is enough.
     return bool(
         found
         or _BOUNDARY_AND_HEADER.search(text)
@@ -109,7 +116,12 @@ def _declares_type(part: EmailMessage) -> bool:
 
 
 def _ends_inside_header(part: EmailMessage, text: str) -> bool:
-    """Return whether an unfinished last header continues on the first line of the text."""
-    *_, (_, value) = part.raw_items()
+    """Return whether the last header continues on the indented first line of the text.
+
+    The header is unfinished, or the line starts with an encoded word such as =?UTF-8?B?...?=.
+    """
     first = text.split("\n", 1)[0]
-    return value.strip()[-1:] in {"", ",", ";"} and bool(first.strip()) and first[0].isspace()
+    if not part.keys() or not first.strip() or not first[0].isspace():
+        return False
+    *_, (_, value) = part.raw_items()
+    return value.strip()[-1:] in {"", ",", ";"} or first.lstrip().startswith("=?")

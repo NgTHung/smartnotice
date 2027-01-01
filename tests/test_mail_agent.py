@@ -118,7 +118,7 @@ def test_upload_accepts_every_standard_library_mime_defect_code():
 
 def test_upload_preserves_a_broken_base64_padding_warning():
     raw = (
-        b"Content-Type: text/plain; charset=utf-8\r\n"
+        b"From: office@example.invalid\r\nContent-Type: text/plain; charset=utf-8\r\n"
         b"Content-Transfer-Encoding: base64\r\n\r\n" + b64encode(b"Nop ho so.").rstrip(b"=")
     )
     upload = prepare_upload(raw, KEY)
@@ -412,7 +412,7 @@ def test_a_malformed_address_header_does_not_stop_later_mail(tmp_path, header):
 
 @pytest.mark.parametrize("value", ["<a@[1.2.3", "<a@[ "])
 def test_a_malformed_message_id_only_loses_the_thread(tmp_path, value):
-    broken = f"Message-ID: {value}\r\n\r\nTask".encode()
+    broken = f"From: office@example.invalid\r\nMessage-ID: {value}\r\n\r\nTask".encode()
     path = folder(tmp_path, broken, mail(2))
     uploads = []
     with FolderSource(path, START) as source:

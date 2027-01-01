@@ -1,6 +1,7 @@
 """Check that headers and attachments of a broken export never reach an upload."""
 
-from base64 import b64encode
+from base64 import b64encode, encodebytes
+from hashlib import sha256, sha384, sha512
 
 import pytest
 from smartnotice.agent.errors import MailRejected
@@ -145,6 +146,18 @@ def test_a_body_whose_encoding_was_cut_off_is_refused(encoding, in_part):
         block([*OUTER, "Content-Type: multipart"], body(False)),
         # The boundary of the outer type is missing.
         block([*OUTER, "Content-Type: multipart/mixed"], body(False)),
+        # A quoted mail follows the headers that were cut off.
+        block(
+            [OUTER[1], "Content-Type: text/plain"],
+            "Subject: Private\nCc: =?UTF-8?B?QsOtY2g=?= <b@example.invalid>\n\n"
+            f"From: a@example.invalid\nSent: Monday\nSubject: Private\n\n{NOTICE}",
+        ),
+        # The blank line splits an encoded subject, with and without a type.
+        block([OUTER[1], "Content-Type: text/plain", "Subject: a"], " =?UTF-8?B?QsOtY2g=?=\n\nX"),
+        block([OUTER[1], "Subject: a"], " =?UTF-8?B?QsOtY2g=?=\n\nX"),
+        # The file starts inside the headers of an encoded attachment.
+        block(["Content-Transfer-Encoding: base64"], b64encode(b"Private").decode()),
+        block(["Subject: Private"], NOTICE),
         # The start of the file is missing.
         block(PART_HEADERS, NOTICE + "\n--outer\n" + block(ATTACHMENT, "Private")),
         # A line that is no header ends the headers early.
@@ -154,7 +167,21 @@ def test_a_body_whose_encoding_was_cut_off_is_refused(encoding, in_part):
         # Each header is followed by an empty line.
         "\n\n".join([OUTER[0], "Unknown: 1", *OUTER[1:], MULTIPART, body(False)]),
     ],
-    ids=["folded", "part", "type", "boundary", "start", "line", "unknown", "doubled"],
+    ids=[
+        "folded",
+        "part",
+        "type",
+        "boundary",
+        "quoted",
+        "subject",
+        "untyped-subject",
+        "attachment",
+        "sender",
+        "start",
+        "line",
+        "unknown",
+        "doubled",
+    ],
 )
 def test_other_broken_exports_are_refused(raw):
     assert prepared(raw) is None
@@ -168,8 +195,9 @@ def test_other_broken_exports_are_refused(raw):
         FORM,
         "Gõ Content-Type: text/plain vào phần trả lời.\nContent-Type: text/plain",
         "Date: 05/01/2027\nVenue: I.23",
+        "Reminder:\n\nDate: 05/01/2027\nVenue: I.23",
     ],
-    ids=["http", "only-http", "form", "prose", "event"],
+    ids=["http", "only-http", "form", "prose", "event", "event-after-heading"],
 )
 @pytest.mark.parametrize("in_part", [False, True])
 def test_examples_of_the_author_stay_readable(text, in_part):
@@ -177,6 +205,23 @@ def test_examples_of_the_author_stay_readable(text, in_part):
     raw = block(headers, text)
     if in_part:
         raw = block([*OUTER, MULTIPART], parts("outer", block(headers[-1:], text)))
+    assert prepare_upload(raw.encode(), b"k" * 32).text == text
+
+
+@pytest.mark.parametrize("kind", ["plain", "html"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_text_that_was_never_decoded_is_refused(kind, newline):
+    encoded = encodebytes((NOTICE * 3).encode()).decode()
+    typed = f"Content-Type: text/{kind}; charset=utf-8"
+    assert prepared(block([*OUTER, typed], encoded), newline) is None
+    assert prepared(block([*OUTER, typed], "Nộp đơn.\n" + encoded + "Hết."), newline) is None
+
+
+def test_hash_values_links_and_long_words_stay_readable():
+    hashes = [function(b"bai tap").hexdigest() for function in (sha256, sha384, sha512)]
+    lines = [*hashes, *hashes, "https://example.invalid/" + "a" * 52, "a" * 76, "Nộp đơn."]
+    text = "\n".join(lines)
+    raw = block([*OUTER, "Content-Type: text/plain; charset=utf-8"], text)
     assert prepare_upload(raw.encode(), b"k" * 32).text == text
 
 
@@ -203,7 +248,20 @@ def test_a_plain_mail_without_a_content_type_stays_readable(text):
 
 @pytest.mark.parametrize(
     "header",
-    ["Subject: a", "Received: by b", "Content-Language: vi", "Thread-Topic: a", "List-Id: a"],
+    [
+        "Subject: a",
+        "Received: by b",
+        "Received-SPF: pass",
+        "Content-Language: vi",
+        "Thread-Topic: a",
+        "List-Id: a",
+        "ARC-Seal: a",
+        "Resent-To: a",
+        "Organization: a",
+        "Disposition-Notification-To: a",
+        "Errors-To: a",
+        "Importance: high",
+    ],
 )
 def test_a_plain_mail_whose_body_starts_with_a_header_is_refused(header):
     assert prepared(block(OUTER, f"{header}\n\nNop don.")) is None
