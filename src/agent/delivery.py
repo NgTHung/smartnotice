@@ -3,9 +3,9 @@
 from collections import Counter
 from collections.abc import Callable
 
-from .errors import MailRejected
+from .errors import MailRejected, SourceUnavailable
 from .messages import MailUpload, prepare_upload
-from .sources import MailSource
+from .sources import MailItem, MailSource
 from .state import AgentState
 
 
@@ -15,6 +15,19 @@ class ServiceRefused(Exception):
     def __init__(self, code: str):
         super().__init__(code)
         self.code = code
+
+
+def read_upload(item: MailItem, stream_key: bytes) -> MailUpload:
+    """Prepare one message. Raise SourceUnavailable when reading it must be retried."""
+    try:
+        return prepare_upload(item.read(), stream_key)
+    except MailRejected as exc:
+        if exc.final:
+            raise
+        reason = f"Pass ended ({exc.code})"
+        if item.filename is not None:
+            reason += f" for {item.filename!r}. Move this file out of the folder to skip it"
+        raise SourceUnavailable(reason) from None
 
 
 def deliver(
@@ -39,12 +52,9 @@ def deliver(
             continue
         code = "sent"
         try:
-            send(prepare_upload(item.read(), stream_key))
+            send(read_upload(item, stream_key))
         except MailRejected as exc:
             code = exc.code
-            if not exc.final:
-                outcomes[code] += 1
-                continue
         except ServiceRefused as exc:
             code = exc.code
         outcomes[code] += 1

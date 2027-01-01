@@ -303,7 +303,7 @@ def test_status_shows_the_service_address_and_deletion_date(agent, monkeypatch, 
 def test_status_deletes_a_revoked_pairing(agent, monkeypatch, capsys, code):
     store = SecretStore(agent.backend)
     store.save_service(ADDRESS, TOKEN)
-    store.save_mailbox("student@example.invalid", "invented-app-password")
+    store.save_mailbox("student@example.invalid", "invented-app-password", "local-connection")
     install_answer(monkeypatch, 401, {"code": code, "detail": PRIVATE})
     with pytest.raises(SystemExit):
         agent("status")
@@ -312,7 +312,7 @@ def test_status_deletes_a_revoked_pairing(agent, monkeypatch, capsys, code):
     assert PRIVATE not in shown.out + shown.err and TOKEN not in shown.out + shown.err
     with pytest.raises(AgentError, match="agent pair"):
         store.service()
-    assert store.mailbox() == ("student@example.invalid", "invented-app-password")
+    assert store.mailbox("local-connection") == ("student@example.invalid", "invented-app-password")
 
 
 def test_unavailable_status_keeps_the_pairing(agent, monkeypatch, capsys):

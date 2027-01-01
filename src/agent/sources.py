@@ -30,6 +30,7 @@ class MailItem:
 
     key: str
     read: Callable[[], bytes] = field(repr=False)
+    filename: str | None = None
 
 
 class MailSource(Protocol):
@@ -76,7 +77,7 @@ class FolderSource:
             if stat.st_mtime >= start:
                 files.append((stat.st_mtime_ns, path.name, stat.st_size, path))
         for modified, name, size, path in sorted(files):
-            yield MailItem(_key(name, size, modified), lambda path=path: self._read(path))
+            yield MailItem(_key(name, size, modified), lambda path=path: self._read(path), name)
 
     def total(self) -> int:
         """Count the .eml files, including those from before the start date."""
