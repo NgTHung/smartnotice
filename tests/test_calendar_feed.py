@@ -1,5 +1,7 @@
 """Check calendar subscriptions of account timelines with invented notices."""
 
+import base64
+import json
 import sqlite3
 import time
 
@@ -17,10 +19,14 @@ CREDENTIALS = {"username": "student-01", "password": "mật khẩu thử nghiệ
 
 
 @pytest.fixture
-def client(tmp_path, monkeypatch):
+def storage(tmp_path):
+    return AccountWorkspaces(tmp_path / "smartnotice.sqlite3", Vault({"0" * 8: bytes(32)}))
+
+
+@pytest.fixture
+def client(tmp_path, storage, monkeypatch):
     monkeypatch.setattr(module, "SCRYPT", (2**4, 8, 1))
     path = tmp_path / "smartnotice.sqlite3"
-    storage = AccountWorkspaces(path, Vault({"0" * 8: bytes(32)}))
     with TestClient(create_app(accounts=Accounts(path), workspaces=storage)) as api:
         token = api.post("/v1/auth/register", json=CREDENTIALS).json()["token"]
         api.headers["Authorization"] = "Bearer " + token
@@ -69,6 +75,26 @@ def test_feed_lists_only_applicable_tasks_and_marks_source_cancellation(client):
     _post(client, "Hội thảo AI | Hủy")
     feed = _feed(client, path).text
     assert "DTSTART;VALUE=DATE:20261227" in feed and "SUMMARY:[Hủy] Hội thảo AI" in feed
+
+
+def test_the_calendar_and_the_dashboard_agree_on_stored_unclear_mail(client, storage):
+    path = client.post("/v1/calendar").json()["path"]
+    head = "Date: Tue, 1 Dec 2026 09:00:00 +0700\r\nContent-Type: text/plain; charset=utf-8"
+    raw = f"{head}\r\n\r\n{TEXT}"
+    eml = base64.b64encode(raw.encode()).decode()
+    body = {"kind": "email", "stream": "thread", "consent_ref": "synthetic", "eml": eml}
+    client.post("/v1/notices", json=body).raise_for_status()
+    # An earlier version stored unclear mail as unclear.
+    (account,) = storage.accounts()
+    state = json.loads(storage.load(account))
+    state["events"][0]["decision"] = {"label": "UNCLEAR", "provider": "lightgbm"}
+    storage.save(account, json.dumps(state))
+    service = create_app(accounts=Accounts(storage.path), workspaces=storage)
+    with TestClient(service) as restarted:
+        assert _feed(restarted, path).text.count("BEGIN:VEVENT") == 1
+        restarted.headers["Authorization"] = client.headers["Authorization"]
+        (event,) = restarted.get("/v1/timeline").json()["events"]
+    assert event["decision"]["label"] == "APPLIES"
 
 
 def test_a_replaced_or_removed_link_stops_working_and_keeps_the_timeline(client):

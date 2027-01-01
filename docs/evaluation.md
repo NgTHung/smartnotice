@@ -46,6 +46,33 @@ Report three-way Macro-F1, per-class precision/recall/F1, the confusion matrix, 
 
 Fit temperature scaling on validation logits and choose an abstention threshold on validation data. Report calibration and coverage alongside predictive metrics. A low-confidence application prediction needs confirmation or UNCLEAR; do not choose its threshold on test outcomes.
 
+## Judge requirement checklists
+
+The tracker can ask a language model to [turn the requirements of a web notice into questions](tracker.md#turn-requirements-into-questions). Code checks the quotes and the format, so only a person can find a missed requirement, a misleading question or a wrong route. Run this trial before you offer checklists to students, and again after you change the model or the prompt.
+
+1. Sample tasks from the train and validation parts. The tool takes web tasks that name a condition or an audience that a profile cannot express, at most one from each group. It never opens the test parts.
+
+   ```powershell
+   uv run python tools/checklist_trial.py sample --split-dir path/to/split --output reports/generated/checklist-trial
+   ```
+
+2. Approve the notices in `privacy_review.jsonl` for Featherless as the [LLM review procedure](llm-labeling.md) describes, and save the completed `approval` rows in one file.
+3. Write the reference before anyone opens a draft. In `reference.jsonl`, list the requirements that the notice states for the task. Each route lists the numbers, from 1, of the requirements that together make a student eligible.
+4. Draft the checklists. Set `FEATHERLESS_KEY` and `FEATHERLESS_MODEL` first. The command stops before its first call if a reference or an approval is missing, and it continues an interrupted run. It uses the prompt, checks and single retry of the tracker.
+
+   ```powershell
+   uv run python tools/checklist_trial.py run --sample reports/generated/checklist-trial --approvals path/to/approvals.jsonl
+   ```
+
+5. Compare each accepted draft in `drafts.jsonl` with its reference. Fill in the counts in `verdicts.jsonl`: missed requirements, invented requirements, wrong `and`/`or` logic, wrong profile rules and unclear questions.
+6. Count the results. The command refuses a reference that changed after the drafts were written.
+
+   ```powershell
+   uv run python tools/checklist_trial.py summarize --sample reports/generated/checklist-trial
+   ```
+
+Report accepted and rejected drafts over all sampled tasks, and each kind of defect with the number of affected tasks. The sample uses reviewed spans, so the result does not cover errors of the extraction model. The output folder holds notice text. Keep it out of Git and out of reports.
+
 ## Record each run
 
 Save run configuration, dependency lock hash, data/split hashes, seed, grouping threshold, task definitions, predictions with document/event IDs, metrics with denominators, and error categories. Report mean and standard deviation across recorded seeds. Keep qualitative examples redacted and trace them to prepared evidence spans.

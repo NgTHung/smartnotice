@@ -8,8 +8,9 @@ from datetime import date
 from pathlib import Path
 
 from smartnotice.labeling.applicability import match_profile
-from smartnotice.schemas import AudienceConstraint, Profile
+from smartnotice.schemas import Applicability, AudienceConstraint, Profile
 
+from .checklist import checklist_label
 from .contracts import Decision, Evidence, Student, Task
 from .errors import model_errors
 from .questions import choose_question
@@ -97,12 +98,26 @@ def stated_on(task: Evidence, label: str) -> date | None:
     return task.reference_date
 
 
+MAIL_RECIPIENT = Decision(label="APPLIES", provider="mail-recipient")
+
+
+def _submitted_label(task: Evidence, profile: Student) -> Applicability:
+    checklist = task.checklist
+    if checklist is None or not checklist.submitted or checklist.outdated:
+        return "UNCLEAR"
+    return checklist_label(checklist, profile)
+
+
 def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
     """Decide the task again and attach a question when the decision stays open.
 
-    Mail normally reaches only the students it concerns, so mail that names no
-    audience applies unless it states a condition. The student's own yes or no
-    replaces the automatic decision, which moves to `prediction`. The predictor reads
+    Mail normally reaches only the students it concerns, so it applies unless the predictor
+    says that its audience excludes the student. Mail without an audience applies without a
+    call to the predictor. Mail never asks a question, but the student can still answer no.
+    `prediction` keeps an unsure predictor's result for mail. The student's own yes or no
+    replaces the automatic decision, which moves to `prediction` unless a predictor's
+    result is already there. A submitted checklist does the same when its answers settle
+    the task. The predictor reads
     a study year in the audience from the date of the notice that states it. A failing
     predictor raises ModelInvalidOutput or ModelUnavailable.
     """
@@ -117,19 +132,23 @@ def assess(task: Evidence, profile: Student, predict: Predictor) -> Task:
         source_type=task.source,
         **profile.model_dump(),
     )
+    prediction = question = None
     if task.source == "email" and not task.audience:
-        label = "UNCLEAR" if task.conditions else "APPLIES"
-        decision = Decision(label=label, provider="mail-recipient")
+        decision = MAIL_RECIPIENT
     else:
         with model_errors():
             decision = predict(row)
             if not isinstance(decision, Decision):
                 raise TypeError("Expected a Decision")
-    prediction = question = None
+        if task.source == "email" and decision.label == "UNCLEAR":
+            prediction, decision = decision, MAIL_RECIPIENT
     if task.confirmation in ("yes", "no"):
-        prediction = decision
+        prediction = prediction or decision
         label = "APPLIES" if task.confirmation == "yes" else "NOT_APPLIES"
         decision = Decision(label=label, provider="student")
+    elif (label := _submitted_label(task, profile)) != "UNCLEAR":
+        prediction = prediction or decision
+        decision = Decision(label=label, provider="student-checklist")
     elif decision.label == "UNCLEAR" and task.confirmation is None:
         question = choose_question(task, row)
     return Task(
