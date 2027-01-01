@@ -1,15 +1,24 @@
-"""Call the private SmartNotice Space only for explicitly selected web imports."""
+"""Call BamiBERT hosts for explicitly selected web imports."""
 
 import json
+import logging
 import os
 import re
 from datetime import date
 from time import monotonic
+from urllib.parse import urlsplit
 
 import httpx
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
-from .errors import InvalidInput, ModelUnavailable
+from .errors import InvalidInput, ModelUnavailable, WorkerUnavailable
+from .extraction import MAX_TEXT
+
+SPACE_TEXT = 12000
+_WORKER_URL = "SMARTNOTICE_WORKER_URL"
+_WORKER_TOKEN = "SMARTNOTICE_WORKER_TOKEN"
+_WORKER_UNAVAILABLE = "The BamiBERT worker is unavailable. Retry later."
+logger = logging.getLogger("uvicorn.error.bamibert")
 
 _ENDPOINT = "https://phattruong344-smartnotice.hf.space/gradio_api/call/extract"
 
@@ -114,9 +123,94 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
     )
 
 
-def configured() -> bool:
+def _worker_settings() -> tuple[str, str]:
+    return os.getenv(_WORKER_URL, "").strip(), os.getenv(_WORKER_TOKEN, "").strip()
+
+
+def worker_configured() -> bool:
+    """Return whether the server has both worker settings."""
+    return all(_worker_settings())
+
+
+def space_configured() -> bool:
     """Return whether the server has a nonempty Space credential."""
     return bool(os.getenv("SMARTNOTICE_HF_TOKEN", "").strip())
+
+
+def configured() -> bool:
+    """Return whether the server has settings for either BamiBERT host."""
+    return worker_configured() or space_configured()
+
+
+def check_worker_settings() -> None:
+    """Raise ValueError for a missing setting, invalid worker URL or non-ASCII token."""
+    url, token = _worker_settings()
+    if not url and not token:
+        return
+    if not url:
+        raise ValueError(f"Set {_WORKER_URL} to enable the worker.")
+    if not token:
+        raise ValueError(f"Set {_WORKER_TOKEN} to enable the worker.")
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError(
+            f"{_WORKER_URL} must be an HTTP or HTTPS URL without credentials."
+        ) from None
+    if not token.isascii():
+        raise ValueError(f"{_WORKER_TOKEN} must be an ASCII bearer token.")
+
+
+def extract_worker(notice: Notice) -> Annotation:
+    """Extract from prepared web text of at most 16,000 characters.
+
+    Raise InvalidInput for unsupported notices and WorkerUnavailable for transport,
+    HTTP or response envelope failures. Invalid event evidence raises a validation error.
+    """
+    if notice.source_type != "web" or len(notice.text) > MAX_TEXT:
+        raise InvalidInput(f"Expected web text up to {MAX_TEXT} characters")
+    url, token = _worker_settings()
+    if not url or not token:
+        raise WorkerUnavailable(_WORKER_UNAVAILABLE)
+    base = httpx.URL(url)
+    endpoint = base.copy_with(path=f"{base.path.rstrip('/')}/v1/extract")
+    reference = notice.reference_date
+    try:
+        with httpx.Client(
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=httpx.Timeout(30, connect=3),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
+            response = client.post(
+                endpoint,
+                json={
+                    "text": notice.text,
+                    "reference_date": reference.isoformat() if reference else None,
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+                raise ValueError
+    except (httpx.HTTPError, ValueError) as exc:
+        reason = (
+            exc.response.status_code
+            if isinstance(exc, httpx.HTTPStatusError)
+            else type(exc).__name__
+        )
+        logger.warning("bamibert: worker unavailable (%s)", reason)
+        raise WorkerUnavailable(_WORKER_UNAVAILABLE) from None
+    logger.info("bamibert: worker answered")
+    return _annotation(notice, payload)
 
 
 def extract_bamibert(notice: Notice) -> Annotation:
@@ -124,13 +218,15 @@ def extract_bamibert(notice: Notice) -> Annotation:
 
     Raise InvalidInput for unsupported inputs and SpaceError on upstream failures.
     """
-    if notice.source_type != "web" or len(notice.text) > 12000:
-        raise InvalidInput("Expected web text up to 12000 characters")
+    if notice.source_type != "web" or len(notice.text) > SPACE_TEXT:
+        raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
     token = os.getenv("SMARTNOTICE_HF_TOKEN", "").strip()
     if not token:
         raise ModelUnavailable("BamiBERT is not configured on this server.")
     try:
         with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
-            return _annotation(notice, _request(client, notice))
+            payload = _request(client, notice)
     except httpx.HTTPError as exc:
         raise SpaceError from exc
+    logger.info("bamibert: space answered")
+    return _annotation(notice, payload)

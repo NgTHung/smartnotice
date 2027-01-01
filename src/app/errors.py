@@ -154,6 +154,10 @@ class ModelUnavailable(TrackerError):
         self.retry_after = retry_after
 
 
+class WorkerUnavailable(ModelUnavailable):
+    """Report a worker failure that permits a Space fallback."""
+
+
 class ExtractionTimeout(TrackerError):
     """Report a notice whose extraction was stopped at the time limit."""
 

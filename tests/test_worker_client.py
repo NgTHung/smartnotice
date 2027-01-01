@@ -1,0 +1,301 @@
+"""Exercise worker routing with invented notices and mocked HTTP only."""
+
+import json
+import logging
+from contextlib import contextmanager
+
+import httpx
+import pytest
+from boards import expand
+from fastapi.testclient import TestClient
+from smartnotice.app import api as service
+from smartnotice.app import bamibert
+from smartnotice.app.clients import ClientLimit
+
+WORKER = "http://100.64.0.1:8100"
+WORKER_TOKEN = "fake-worker-token"
+SPACE_TOKEN = "fake-space-token"
+TEXT = "Nộp hồ sơ ngày 25/12 qua Cổng đào tạo."
+LONG_TEXT = TEXT + "\n" + "a" * (12001 - len(TEXT) - 1)
+
+
+def _events(text):
+    def span(value, label, **fields):
+        start = text.index(value)
+        return dict(text=value, start=start, end=start + len(value), label=label, **fields)
+
+    channel = "Phòng đào tạo" if "Phòng đào tạo" in text else "Cổng đào tạo"
+    return [
+        {
+            "action": span("Nộp hồ sơ", "ACTION"),
+            "arguments": [
+                span("25/12", "TIME", role="DEADLINE", date="2026-12-25", inferred_year=True),
+                span(channel, "CHANNEL", role="CHANNEL"),
+            ],
+        }
+    ]
+
+
+def _valid_worker(request):
+    return httpx.Response(200, json={"events": _events(json.loads(request.content)["text"])})
+
+
+def _offline_worker(request):
+    raise httpx.ConnectError("invented private error text", request=request)
+
+
+@pytest.fixture
+def upstreams(monkeypatch):
+    monkeypatch.setenv("SMARTNOTICE_WORKER_URL", f"  {WORKER}/  ")
+    monkeypatch.setenv("SMARTNOTICE_WORKER_TOKEN", f"  {WORKER_TOKEN}  ")
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", f"  {SPACE_TOKEN}  ")
+    worker_calls, space_calls, kwargs = [], [], []
+    worker_reply = _valid_worker
+    space_error = False
+    space_text = ""
+
+    def worker(request):
+        worker_calls.append(request)
+        assert request.method == "POST"
+        assert request.url == f"{WORKER}/v1/extract"
+        assert request.headers["Authorization"] == f"Bearer {WORKER_TOKEN}"
+        assert set(json.loads(request.content)) == {"text", "reference_date"}
+        return worker_reply(request)
+
+    def space(request):
+        nonlocal space_text
+        space_calls.append(request)
+        assert request.headers["Authorization"] == f"Bearer {SPACE_TOKEN}"
+        assert WORKER_TOKEN not in request.content.decode()
+        if request.method == "POST":
+            space_text, _ = json.loads(request.content)["data"]
+            return httpx.Response(200, json={"event_id": "fake-event"})
+        if space_error:
+            return httpx.Response(200, text="event: error\ndata: null\n\n")
+        data = json.dumps([{"events": _events(space_text)}])
+        return httpx.Response(200, text=f"event: complete\ndata: {data}\n\n")
+
+    def serve(request):
+        if request.url.host == "100.64.0.1":
+            return worker(request)
+        assert request.url.host == "phattruong344-smartnotice.hf.space"
+        return space(request)
+
+    constructor = httpx.Client
+
+    def client(**options):
+        kwargs.append(options)
+        return constructor(transport=httpx.MockTransport(serve), **options)
+
+    def configure(reply, *, refusal=False):
+        nonlocal worker_reply, space_error
+        worker_reply, space_error = reply, refusal
+
+    monkeypatch.setattr(bamibert.httpx, "Client", client)
+    return configure, worker_calls, space_calls, kwargs
+
+
+@pytest.fixture
+def client():
+    with _demo() as client:
+        yield client
+
+
+@contextmanager
+def _demo(**options):
+    with TestClient(service.create_app(**options)) as client:
+        session = client.post("/v1/demo", json={"empty": True})
+        assert session.status_code == 201
+        client.headers["Authorization"] = "Bearer " + session.json()["token"]
+        yield client
+
+
+def _post(client, *, text=TEXT, stream="course", reference_date="2026-12-01"):
+    return client.post(
+        "/v1/notices",
+        json=dict(
+            kind="web", stream=stream, text=text, reference_date=reference_date, use_bamibert=True
+        ),
+    )
+
+
+def test_the_worker_answers_first(client, upstreams, caplog):
+    _, worker, space, options = upstreams
+    with caplog.at_level(logging.INFO, logger="uvicorn.error.bamibert"):
+        (task,) = expand(client, _post(client))["events"]
+    assert task["extractor"] == "bamibert-space"
+    assert json.loads(worker[0].content) == {"text": TEXT, "reference_date": "2026-12-01"}
+    assert len(worker) == 1 and not space
+    assert options[0]["timeout"] == httpx.Timeout(30, connect=3)
+    assert options[0]["trust_env"] is False
+    assert any(record.message == "bamibert: worker answered" for record in caplog.records)
+
+
+def test_no_task_needs_no_second_opinion(client, upstreams):
+    configure, worker, space, _ = upstreams
+    configure(lambda request: httpx.Response(200, json={"events": []}))
+    response = _post(client, reference_date=None)
+    assert response.status_code == 422 and response.json()["code"] == "no_events"
+    assert json.loads(worker[0].content)["reference_date"] is None
+    assert len(worker) == 1 and not space
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.ReadTimeout,
+        httpx.RemoteProtocolError,
+        302,
+        401,
+        422,
+        500,
+        503,
+        "<html>Unavailable</html>",
+        [],
+        {},
+        {"events": {}},
+    ],
+)
+def test_an_unavailable_worker_is_replaced(client, upstreams, caplog, failure):
+    configure, worker, space, _ = upstreams
+
+    def fail(request):
+        if isinstance(failure, type):
+            raise failure("invented private error text", request=request)
+        if isinstance(failure, int):
+            return httpx.Response(failure, headers={"Location": "http://redirect.invalid"})
+        if isinstance(failure, str):
+            return httpx.Response(200, text=failure)
+        return httpx.Response(200, json=failure)
+
+    configure(fail)
+    with caplog.at_level(logging.INFO, logger="uvicorn.error.bamibert"):
+        response = _post(client)
+    assert response.status_code == 200
+    assert len(worker) == 1 and [r.method for r in space] == ["POST", "GET"]
+    messages = [
+        record.message for record in caplog.records if record.name == "uvicorn.error.bamibert"
+    ]
+    assert len(messages) == 2
+    if isinstance(failure, type):
+        assert messages[0] == f"bamibert: worker unavailable ({failure.__name__})"
+    elif isinstance(failure, int):
+        assert messages[0] == f"bamibert: worker unavailable ({failure})"
+    else:
+        assert messages[0].startswith("bamibert: worker unavailable (")
+    assert messages[1] == "bamibert: space answered"
+    for private in (TEXT, WORKER, WORKER_TOKEN, SPACE_TOKEN, "invented private error text"):
+        assert all(private not in message for message in messages)
+
+
+def test_wrong_offsets_are_not_retried(client, upstreams):
+    configure, worker, space, _ = upstreams
+    events = _events(TEXT)
+    events[0]["action"]["end"] += 1
+    configure(lambda request: httpx.Response(200, json={"events": events}))
+    response = _post(client)
+    assert response.status_code == 502 and response.json()["code"] == "model_invalid_output"
+    assert len(worker) == 1 and not space
+
+
+def test_worker_calls_use_no_space_quota(client, upstreams, monkeypatch):
+    _, worker, space, _ = upstreams
+    monkeypatch.setattr(service, "REMOTE_IMPORTS_PER_CLIENT", 1)
+    for stream in ("one", "two", "three"):
+        assert _post(client, stream=stream).status_code == 200
+    assert len(worker) == 3 and not space
+
+
+def test_fallbacks_use_space_quota(upstreams, monkeypatch):
+    configure, worker, space, _ = upstreams
+    configure(_offline_worker)
+    monkeypatch.setattr(service, "REMOTE_IMPORTS_PER_CLIENT", 1)
+    with _demo(clients=ClientLimit(submissions=2)) as client:
+        assert _post(client).status_code == 200
+        limited = _post(client, stream="second")
+        assert limited.status_code == 429 and "for this client" in limited.json()["detail"]
+        assert int(limited.headers["retry-after"]) > 0
+        local = client.post(
+            "/v1/notices", json=dict(kind="web", stream="local", text="Nộp hồ sơ | K24")
+        )
+        assert local.status_code == 429
+    assert len(worker) == 2 and [r.method for r in space] == ["POST", "GET"]
+
+
+def test_a_worker_alone_reports_an_outage(client, upstreams, monkeypatch):
+    configure, worker, space, _ = upstreams
+    configure(_offline_worker)
+    monkeypatch.delenv("SMARTNOTICE_HF_TOKEN")
+    assert client.get("/v1/timeline").json()["bamibert_available"]
+    response = _post(client)
+    assert response.status_code == 503 and response.json()["code"] == "model_unavailable"
+    assert len(worker) == 1 and not space
+
+
+def test_a_long_text_waits_for_the_worker(client, upstreams, monkeypatch):
+    configure, worker, space, _ = upstreams
+    configure(_offline_worker)
+    monkeypatch.setattr(service, "REMOTE_IMPORTS_PER_CLIENT", 1)
+    response = _post(client, text=LONG_TEXT)
+    assert response.status_code == 503 and response.json()["code"] == "model_unavailable"
+    assert len(worker) == 1 and not space
+    assert _post(client, stream="short").status_code == 200
+    assert [r.method for r in space] == ["POST", "GET"]
+
+
+def test_a_long_text_reaches_the_worker(client, upstreams):
+    _, worker, space, _ = upstreams
+    assert _post(client, text=LONG_TEXT).status_code == 200
+    assert len(json.loads(worker[0].content)["text"]) == 12001
+    assert len(worker) == 1 and not space
+
+
+def test_a_revision_from_the_other_host_keeps_the_task(client, upstreams):
+    configure, worker, space, _ = upstreams
+    (original,) = expand(client, _post(client))["events"]
+    correction = client.patch(
+        f"/v1/events/{original['id']}", json={"version": original["version"], "due": "2026-12-24"}
+    )
+    assert correction.status_code == 200
+    configure(_offline_worker)
+    revised = _post(client, text=TEXT.replace("Cổng đào tạo", "Phòng đào tạo"))
+    (task,) = expand(client, revised)["events"]
+    assert task["id"] == original["id"] and task["extractor"] == "bamibert-space"
+    assert task["channel"] == ["Phòng đào tạo"] and task["due"] == "2026-12-24"
+    assert len(worker) == 2 and [r.method for r in space] == ["POST", "GET"]
+
+
+def test_space_refusal_after_worker_failure_reports_unavailability(client, upstreams):
+    configure, worker, space, _ = upstreams
+    configure(_offline_worker, refusal=True)
+    response = _post(client)
+    assert response.status_code == 503 and response.json()["code"] == "model_unavailable"
+    assert "Retry" in response.json()["detail"]
+    assert len(worker) == 1 and [r.method for r in space] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize(
+    "url,token,variable",
+    [
+        ("ftp://private.invalid", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        ("http:///private", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        ("https://fake:fake@private.invalid", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        (WORKER, "  ", "SMARTNOTICE_WORKER_TOKEN"),
+        ("  ", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        (WORKER, "invented-é", "SMARTNOTICE_WORKER_TOKEN"),
+    ],
+)
+def test_startup_rejects_invalid_worker_settings(monkeypatch, url, token, variable):
+    monkeypatch.delenv("SMARTNOTICE_REQUIRE_LOGIN", raising=False)
+    monkeypatch.setenv("SMARTNOTICE_WORKER_URL", url)
+    monkeypatch.setenv("SMARTNOTICE_WORKER_TOKEN", token)
+
+    def open_database():
+        pytest.fail("startup used the database before checking worker settings")
+
+    monkeypatch.setattr(service, "open_from_env", open_database)
+    with pytest.raises(ValueError, match=variable) as invalid:
+        service.__getattr__("app")
+    assert all(value.strip() not in str(invalid.value) for value in (url, token) if value.strip())

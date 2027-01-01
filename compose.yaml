@@ -4,6 +4,8 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      SMARTNOTICE_WORKER_URL: ${SMARTNOTICE_WORKER_URL:-}
+      SMARTNOTICE_WORKER_TOKEN: ${SMARTNOTICE_WORKER_TOKEN:-}
       SMARTNOTICE_HF_TOKEN: ${SMARTNOTICE_HF_TOKEN:-}
       # The service refuses to start while the removed setting is 1.
       SMARTNOTICE_REQUIRE_LOGIN: ${SMARTNOTICE_REQUIRE_LOGIN:-0}
