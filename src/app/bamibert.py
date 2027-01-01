@@ -27,29 +27,46 @@ class SpaceError(RuntimeError):
     """Signal an unavailable or invalid upstream response without exposing input."""
 
 
+def _event_payload(data: str | bytes, *, wrapped: bool = False) -> dict:
+    def reject_constant(_: str) -> None:
+        raise ValueError("Expected a JSON value")
+
+    payload = json.loads(data, parse_constant=reject_constant)
+    if wrapped:
+        if not isinstance(payload, list) or len(payload) != 1:
+            raise ValueError("Expected one Space result")
+        (payload,) = payload
+    if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+        raise ValueError("Expected an events list")
+    return payload
+
+
 def _request(client: httpx.Client, notice: Notice) -> dict:
     reference = notice.reference_date
-    response = client.post(
-        _ENDPOINT, json={"data": [notice.text, reference.isoformat() if reference else ""]}
-    )
-    response.raise_for_status()
-    key = response.json()["event_id"]
-    if not re.fullmatch("[a-zA-Z0-9_-]{1,128}", key):
-        raise SpaceError
-    deadline = monotonic() + 120
-    with client.stream("GET", f"{_ENDPOINT}/{key}") as result:
-        result.raise_for_status()
-        event = ""
-        for line in result.iter_lines():
-            if monotonic() > deadline:
-                raise SpaceError
-            if line.startswith("event:"):
-                event = line[6:].strip()
-                if event == "error":
+    try:
+        response = client.post(
+            _ENDPOINT, json={"data": [notice.text, reference.isoformat() if reference else ""]}
+        )
+        response.raise_for_status()
+        ticket = response.json()
+        key = ticket.get("event_id") if isinstance(ticket, dict) else None
+        if not isinstance(key, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,128}", key):
+            raise SpaceError
+        deadline = monotonic() + 120
+        with client.stream("GET", f"{_ENDPOINT}/{key}") as result:
+            result.raise_for_status()
+            event = ""
+            for line in result.iter_lines():
+                if monotonic() > deadline:
                     raise SpaceError
-            elif event == "complete" and line.startswith("data:"):
-                (payload,) = json.loads(line[5:])
-                return payload
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                    if event == "error":
+                        raise SpaceError
+                elif event == "complete" and line.startswith("data:"):
+                    return _event_payload(line[5:], wrapped=True)
+    except (httpx.HTTPError, ValueError, RecursionError) as exc:
+        raise SpaceError from exc
     raise SpaceError
 
 
@@ -158,12 +175,15 @@ def check_worker_settings() -> None:
             or not parts.hostname
             or parts.username is not None
             or parts.password is not None
+            or "?" in url
+            or "#" in url
         ):
             raise ValueError
         httpx.URL(url)
     except (ValueError, httpx.InvalidURL):
         raise ValueError(
-            f"{_WORKER_URL} must be an HTTP or HTTPS URL without credentials."
+            f"{_WORKER_URL} must be an HTTP or HTTPS URL "
+            "without credentials, a query or a fragment."
         ) from None
     if not token.isascii():
         raise ValueError(f"{_WORKER_TOKEN} must be an ASCII bearer token.")
@@ -198,10 +218,8 @@ def extract_worker(notice: Notice) -> Annotation:
                 },
             )
             response.raise_for_status()
-            payload = response.json()
-            if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
-                raise ValueError
-    except (httpx.HTTPError, ValueError) as exc:
+            payload = _event_payload(response.content)
+    except (httpx.HTTPError, ValueError, RecursionError) as exc:
         reason = (
             exc.response.status_code
             if isinstance(exc, httpx.HTTPStatusError)
@@ -223,10 +241,7 @@ def extract_bamibert(notice: Notice) -> Annotation:
     token = os.getenv("SMARTNOTICE_HF_TOKEN", "").strip()
     if not token:
         raise ModelUnavailable("BamiBERT is not configured on this server.")
-    try:
-        with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
-            payload = _request(client, notice)
-    except httpx.HTTPError as exc:
-        raise SpaceError from exc
+    with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
+        payload = _request(client, notice)
     logger.info("bamibert: space answered")
     return _annotation(notice, payload)

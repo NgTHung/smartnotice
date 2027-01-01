@@ -51,7 +51,8 @@ def upstreams(monkeypatch):
     monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", f"  {SPACE_TOKEN}  ")
     worker_calls, space_calls, kwargs = [], [], []
     worker_reply = _valid_worker
-    space_error = False
+    space_post = None
+    space_result = None
     space_text = ""
 
     def worker(request):
@@ -69,9 +70,11 @@ def upstreams(monkeypatch):
         assert WORKER_TOKEN not in request.content.decode()
         if request.method == "POST":
             space_text, _ = json.loads(request.content)["data"]
+            if space_post is not None:
+                return httpx.Response(200, text=space_post)
             return httpx.Response(200, json={"event_id": "fake-event"})
-        if space_error:
-            return httpx.Response(200, text="event: error\ndata: null\n\n")
+        if space_result is not None:
+            return httpx.Response(200, text=space_result)
         data = json.dumps([{"events": _events(space_text)}])
         return httpx.Response(200, text=f"event: complete\ndata: {data}\n\n")
 
@@ -87,9 +90,9 @@ def upstreams(monkeypatch):
         kwargs.append(options)
         return constructor(transport=httpx.MockTransport(serve), **options)
 
-    def configure(reply, *, refusal=False):
-        nonlocal worker_reply, space_error
-        worker_reply, space_error = reply, refusal
+    def configure(reply, *, post=None, result=None):
+        nonlocal worker_reply, space_post, space_result
+        worker_reply, space_post, space_result = reply, post, result
 
     monkeypatch.setattr(bamibert.httpx, "Client", client)
     return configure, worker_calls, space_calls, kwargs
@@ -153,6 +156,8 @@ def test_no_task_needs_no_second_opinion(client, upstreams):
         500,
         503,
         "<html>Unavailable</html>",
+        pytest.param('{"events":[],"score":NaN}', id="non-json-nan"),
+        pytest.param("[" * 10000 + "0" + "]" * 10000, id="deeply-nested-json"),
         [],
         {},
         {"events": {}},
@@ -269,10 +274,45 @@ def test_a_revision_from_the_other_host_keeps_the_task(client, upstreams):
 
 def test_space_refusal_after_worker_failure_reports_unavailability(client, upstreams):
     configure, worker, space, _ = upstreams
-    configure(_offline_worker, refusal=True)
+    configure(_offline_worker, result="event: error\ndata: null\n\n")
     response = _post(client)
     assert response.status_code == 503 and response.json()["code"] == "model_unavailable"
     assert "Retry" in response.json()["detail"]
+    assert len(worker) == 1 and [r.method for r in space] == ["POST", "GET"]
+
+
+@pytest.mark.parametrize(
+    "post,data",
+    [
+        pytest.param("<html>Unavailable</html>", None, id="space-html"),
+        pytest.param("{}", None, id="space-missing-event-id"),
+        pytest.param('{"event_id":42}', None, id="space-invalid-event-id"),
+        pytest.param(None, "broken", id="space-malformed-stream-json"),
+        pytest.param(None, "[[]]", id="space-non-object-payload"),
+        pytest.param(None, "[{}]", id="space-missing-events"),
+        pytest.param(None, '[{"events":null}]', id="space-non-list-events"),
+        pytest.param(None, '[{"events":[],"score":NaN}]', id="space-non-json-nan"),
+    ],
+)
+def test_a_malformed_space_answer_reports_an_outage(client, upstreams, post, data):
+    configure, worker, space, _ = upstreams
+    result = f"event: complete\ndata: {data}\n\n" if data is not None else None
+    configure(lambda request: httpx.Response(503), post=post, result=result)
+    response = _post(client)
+    assert response.status_code == 503 and response.json()["code"] == "model_unavailable"
+    assert "Retry" in response.json()["detail"]
+    assert len(worker) == 1
+    assert [r.method for r in space] == (["POST"] if post is not None else ["POST", "GET"])
+
+
+def test_wrong_space_offsets_report_invalid_output(client, upstreams):
+    configure, worker, space, _ = upstreams
+    events = _events(TEXT)
+    events[0]["action"]["end"] += 1
+    data = json.dumps([{"events": events}])
+    configure(_offline_worker, result=f"event: complete\ndata: {data}\n\n")
+    response = _post(client)
+    assert response.status_code == 502 and response.json()["code"] == "model_invalid_output"
     assert len(worker) == 1 and [r.method for r in space] == ["POST", "GET"]
 
 
@@ -282,6 +322,8 @@ def test_space_refusal_after_worker_failure_reports_unavailability(client, upstr
         ("ftp://private.invalid", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
         ("http:///private", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
         ("https://fake:fake@private.invalid", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        (f"{WORKER}?private=placeholder", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        (f"{WORKER}#private-placeholder", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
         (WORKER, "  ", "SMARTNOTICE_WORKER_TOKEN"),
         ("  ", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
         (WORKER, "invented-é", "SMARTNOTICE_WORKER_TOKEN"),
