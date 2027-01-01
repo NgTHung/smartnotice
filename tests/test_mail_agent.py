@@ -60,18 +60,23 @@ def mail(number=1, body="Nộp hồ sơ trước ngày 05/01/2027.", extra=""):
 # Uploads
 
 
-def test_upload_holds_redacted_text_and_no_header_or_attachment():
+@pytest.mark.parametrize("prefix", [b"", b"\xef\xbb\xbf", b"\r\n", b"\xef\xbb\xbf\n \t\n"])
+def test_upload_holds_redacted_text_and_no_header_or_attachment(prefix):
     raw = (
-        "Message-ID: <1@example.invalid>\r\n"
-        "From: Phòng Đào tạo <office@example.invalid>\r\n"
-        "To: Trần Thị Bích <20999999@student.hcmus.edu.vn>\r\n"
-        "Subject: Private subject\r\nDate: Wed, 30 Dec 2026 08:00:00 +0700\r\n"
-        'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
-        "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
-        "Chào Trần Thị Bích, MSSV 20999999. Nộp đơn trước 05/01/2027.\r\n"
-        "--b\r\nContent-Type: text/plain; name=secret.txt\r\n"
-        "Content-Disposition: attachment; filename=secret.txt\r\n\r\nAttached secret\r\n--b--\r\n"
-    ).encode()
+        prefix
+        + (
+            "Message-ID: <1@example.invalid>\r\n"
+            "From: Phòng Đào tạo <office@example.invalid>\r\n"
+            "To: Trần Thị Bích <20999999@student.hcmus.edu.vn>\r\n"
+            "Subject: Private subject\r\nDate: Wed, 30 Dec 2026 08:00:00 +0700\r\n"
+            'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+            "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+            "Chào Trần Thị Bích, MSSV 20999999. Nộp đơn trước 05/01/2027.\r\n"
+            "--b\r\nContent-Type: text/plain; name=secret.txt\r\n"
+            "Content-Disposition: attachment; filename=secret.txt\r\n\r\n"
+            "Attached secret\r\n--b--\r\n"
+        ).encode()
+    )
     upload = prepare_upload(raw, KEY)
     sent = upload.model_dump_json()
     assert "Nộp đơn trước 05/01/2027." in upload.text
@@ -87,6 +92,26 @@ def test_upload_holds_redacted_text_and_no_header_or_attachment():
         "parser_warnings",
         "filter_version",
     }
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"Nop ho so. This file has no headers.",
+        mail(body="Nop ho so.\n--mixed\nContent-Type: text/plain\n\nAttached secret\n--mixed--"),
+        mail(body="MIME-Version: 1.0\nContent-Type: text/plain\n\nAttached secret"),
+    ],
+)
+def test_upload_rejects_headerless_mail_or_a_retained_mime_envelope(raw):
+    with pytest.raises(MailRejected, match="unreadable"):
+        prepare_upload(raw, KEY)
+
+
+def test_a_notice_can_mention_a_content_type_in_prose():
+    raw = mail(body="Gõ Content-Type: text/plain vào phần trả lời.\nContent-Type: text/plain")
+    assert prepare_upload(raw, KEY).text == (
+        "Gõ Content-Type: text/plain vào phần trả lời.\nContent-Type: text/plain"
+    )
 
 
 def test_upload_preserves_the_mime_defect_code():
@@ -120,7 +145,7 @@ def test_upload_keeps_only_the_first_twenty_warning_codes(monkeypatch):
     raw = mail()
     warnings = [f"warning_{letter}" for letter in ascii_lowercase]
     parsed = replace(messages.parse_email_details(raw), warnings=warnings)
-    monkeypatch.setattr(messages, "parse_email_details", lambda raw: parsed)
+    monkeypatch.setattr(messages, "parse_email_details", lambda raw, **options: parsed)
     assert prepare_upload(raw, KEY).parser_warnings == warnings[:20]
 
 

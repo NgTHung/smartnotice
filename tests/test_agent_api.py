@@ -226,7 +226,7 @@ def upload(**changes):
         "reference_date": "2026-12-01",
         "stream": "a" * 32,
         "parser_warnings": [],
-        "filter_version": 3,
+        "filter_version": 4,
     } | changes
 
 
@@ -429,7 +429,7 @@ def test_the_storage_notice_and_filter_version_gate_uploads(client, reads):
     agent = pair(client, owner)
     workspaces = client.app.state.files["workspaces"]
     workspaces.accept_terms(account_id(client, ANN), TERMS_VERSION - 1)
-    outdated = upload(filter_version=2)
+    outdated = upload(filter_version=3)
     refused(client.post("/v1/agent/notices", json=outdated), 401, "agent_revoked")
     refused(client.post("/v1/agent/notices", json=outdated, headers=agent), 409, "terms_outdated")
     accept(client, owner).raise_for_status()

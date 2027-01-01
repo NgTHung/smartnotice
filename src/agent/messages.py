@@ -2,6 +2,7 @@
 
 import hashlib
 import hmac
+import re
 
 from smartnotice.app.contracts import MAX_TEXT, MailUpload
 from smartnotice.parsers.email import parse_email_details
@@ -11,6 +12,12 @@ from smartnotice.preprocessing.privacy import FILTER_VERSION, PrivacyRules
 from .errors import MailRejected
 
 MAX_RAW_BYTES = 25 * 1024 * 1024
+
+_PART_HEADER = r"(?:content-(?:type|transfer-encoding|disposition|id|description)|mime-version):"
+_MIME_ENVELOPE = re.compile(
+    rf"^[ \t]*(?:--[^\n]{{1,70}}|{_PART_HEADER}[^\n]*)\n(?:[ \t]*\n)*[ \t]*{_PART_HEADER}",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
@@ -22,13 +29,13 @@ def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
     if len(raw) > MAX_RAW_BYTES:
         raise MailRejected("too_large")
     try:
-        message = parse_email_details(raw)
+        message = parse_email_details(raw, require_headers=True)
         privacy = PrivacyRules(personal_mail=True)
         privacy.learn(message.identities, message.text)
         text, count, _ = prepare_text(message.text, privacy)
     except (ValueError, LookupError):
         raise MailRejected("unreadable") from None
-    if not text:
+    if not text or _MIME_ENVELOPE.search(text):
         raise MailRejected("unreadable")
     if len(text) > MAX_TEXT:
         raise MailRejected("too_long")

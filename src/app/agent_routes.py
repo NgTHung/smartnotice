@@ -34,7 +34,7 @@ from .extraction import prepare_mail
 from .spaces import Spaces, Workspace
 from .workspaces import TERMS_VERSION
 
-MIN_FILTER_VERSION = 3
+MIN_FILTER_VERSION = 4
 
 
 def check_terms(spaces: Spaces, account: str) -> None:
