@@ -23,14 +23,17 @@ def deliver(
     stream_key: bytes,
     send: Callable[[MailUpload], None],
     save: Callable[[], None],
+    outcomes: Counter[str] | None = None,
 ) -> Counter[str]:
     """Send each unfinished message, oldest first, and count the outcomes by code.
 
     A message is finished once `send` returns, or once it is rejected for good.
     `save` runs after each finished message. Any other exception from `send` ends
-    the pass, and the next pass starts with the same message.
+    the pass, and the next pass starts with the same message. Pass a counter to
+    retain outcomes even when delivery raises.
     """
-    outcomes: Counter[str] = Counter()
+    if outcomes is None:
+        outcomes = Counter()
     for item in source.items():
         if item.key in state.finished:
             continue

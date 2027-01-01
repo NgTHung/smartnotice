@@ -11,7 +11,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Protocol
 
-from .errors import AgentError, MailRejected
+from .errors import AgentError, MailRejected, SourceUnavailable
 from .messages import MAX_RAW_BYTES
 
 GMAIL_HOST = "imap.gmail.com"
@@ -24,7 +24,7 @@ MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 class MailItem:
     """Name one message by a hash and read its MIME bytes on demand.
 
-    `read` raises MailRejected for a message that cannot be read.
+    `read` raises MailRejected for message failures and SourceUnavailable for outages.
     """
 
     key: str
@@ -156,7 +156,7 @@ class GmailSource:
             self._total = int(data[0] or 0)
         except (OSError, imaplib.IMAP4.error):
             self.__exit__()
-            raise AgentError("Could not reach Gmail. Try again later") from None
+            raise SourceUnavailable("Could not reach Gmail. Try again later") from None
         except AgentError:
             self.__exit__()
             raise
@@ -174,9 +174,9 @@ class GmailSource:
         try:
             status, data = self._client.uid(*args)
         except (OSError, imaplib.IMAP4.error):
-            raise AgentError("The connection to Gmail was lost. Try again later") from None
+            raise SourceUnavailable("The connection to Gmail was lost. Try again later") from None
         if status != "OK":
-            raise AgentError("Gmail refused to list or read the label. Try again later")
+            raise SourceUnavailable("Gmail refused to list or read the label. Try again later")
         return data
 
     def items(self) -> Iterator[MailItem]:

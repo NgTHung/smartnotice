@@ -1,13 +1,19 @@
-"""Connect a mail source, preview redacted mail and pair with the tracker."""
+"""Connect a mail source, preview redacted mail and upload it to the tracker."""
 
 import argparse
 import getpass
 import re
 import socket
+import time
+from collections import Counter
+from contextlib import suppress
 from datetime import date, timedelta
+from functools import partial
+from hashlib import sha256
 from pathlib import Path
 
-from .errors import AgentError, MailRejected, NotPaired, PassEnded, Unpaired
+from .delivery import deliver
+from .errors import AgentError, MailRejected, NotPaired, PassEnded, SourceUnavailable, Unpaired
 from .messages import prepare_upload
 from .secrets import SecretStore, system_backend
 from .service import Service, check_address
@@ -15,6 +21,8 @@ from .sources import FolderSource, GmailSource, MailSource
 from .state import AgentState, default_path
 
 FIRST_DAYS = 30
+PREVIEW_LIMIT = 10
+WAIT_SECONDS = 300
 
 
 def open_store() -> SecretStore:
@@ -39,7 +47,11 @@ def add_parser(commands: argparse._SubParsersAction) -> None:
     gmail = connectors.add_parser("gmail", help="Read one label with an app password")
     gmail.add_argument("--label", default="SmartNotice")
     preview = actions.add_parser("preview", help="Print the redacted text of waiting mail")
-    preview.add_argument("--limit", type=int, default=10, help="Messages to print, oldest first")
+    preview.add_argument(
+        "--limit", type=int, default=PREVIEW_LIMIT, help="Messages to print, oldest first"
+    )
+    upload = actions.add_parser("run", help="Send redacted mail to the paired tracker")
+    upload.add_argument("--once", action="store_true", help="Stop after one pass")
     since = actions.add_parser("since", help="Change the start date and keep the connection")
     since.add_argument("date", type=date.fromisoformat, help="First day to read, YYYY-MM-DD")
     pair = actions.add_parser("pair", help="Pair this computer with the tracker")
@@ -88,12 +100,15 @@ def _preview(args: argparse.Namespace) -> None:
         raise AgentError("--limit must be at least 1")
     state = AgentState.load(args.state)
     store = open_store()
-    key = store.stream_key()
-    with _source(state, store) as source:
+    _show_preview(_source(state, store), state, store.stream_key(), args.limit)
+
+
+def _show_preview(source: MailSource, state: AgentState, key: bytes, limit: int) -> None:
+    with source:
         listed = list(source.items())
         older = source.total() - len(listed)
         waiting = [item for item in listed if item.key not in state.finished]
-        for number, item in enumerate(waiting[: args.limit], 1):
+        for number, item in enumerate(waiting[:limit], 1):
             print(f"--- Message {number} of {len(waiting)}")
             try:
                 upload = prepare_upload(item.read(), key)
@@ -151,6 +166,106 @@ def _status(args: argparse.Namespace) -> None:
         print(f"Workspace deletion date: {status.deletes_on}")
 
 
+def _ask_to_send(target: str, address: str) -> None:
+    print(
+        f"Redacted mail from {target} and later messages there will go to {address}. "
+        "A computer of the SmartNotice team reads the text. If it is off, Hugging Face reads it. "
+        "Nothing is used for research or training."
+    )
+    try:
+        answer = input("Type yes to send: ")
+    except (EOFError, OSError, RuntimeError):
+        answer = ""
+    if answer != "yes":
+        raise AgentError("Nothing was sent. Run `smartnotice agent run` to confirm.")
+
+
+def _current_connection(path: Path, state: AgentState) -> AgentState:
+    current = AgentState.load(path)
+    if (current.connector, current.target, current.confirmed) != (
+        state.connector,
+        state.target,
+        state.confirmed,
+    ):
+        raise AgentError("The mail connection changed. Run `smartnotice agent run` again")
+    return current
+
+
+def _save_finished(path: Path, state: AgentState) -> None:
+    # A separate `agent since` can change the start date while the service reads a message.
+    current = _current_connection(path, state)
+    current.finished.update(state.finished)
+    current.save(path)
+
+
+def _pass_ended(exc: PassEnded, reading_mail: bool) -> str:
+    reason = f"Pass ended ({exc.code})"
+    if reading_mail:
+        reason += f" for mail dated {exc.reference_date or 'missing'}"
+    if exc.code == "session_full":
+        reason += ". Remove tasks in the dashboard"
+    return reason
+
+
+def _upload(args: argparse.Namespace) -> None:
+    with suppress(KeyboardInterrupt):
+        _upload_loop(args.state, args.once)
+
+
+def _upload_loop(path: Path, once: bool) -> None:
+    store = open_store()
+    previous_line = ""
+    previous_deletion = None
+    while True:
+        state = AgentState.load(path)
+        credentials = store.service()
+        address, token = credentials
+        address = check_address(address)
+        pairing = sha256(f"{address}\0{token}".encode()).hexdigest()
+        outcomes: Counter[str] = Counter()
+        details = []
+        reading_mail = False
+        try:
+            source = _source(state, store)
+            key = store.stream_key()
+            if state.confirmed != pairing:
+                _show_preview(source, state, key, PREVIEW_LIMIT)
+                _ask_to_send(state.target, address)
+                if store.service() != credentials:
+                    raise AgentError("The pairing changed. Run `smartnotice agent run` again")
+                state = _current_connection(path, state)
+                state.confirmed = pairing
+                state.save(path)
+            service = open_service(address, token)
+            status = service.status()
+            if status.deletes_on is not None and status.deletes_on != previous_deletion:
+                details.append(f"Workspace deletion date: {status.deletes_on}")
+            previous_deletion = status.deletes_on
+            reading_mail = True
+            _current_connection(path, state)
+            with source:
+                deliver(
+                    source, state, key, service.send, partial(_save_finished, path, state), outcomes
+                )
+        except PassEnded as exc:
+            details.append(_pass_ended(exc, reading_mail))
+        except SourceUnavailable as exc:
+            details.append(str(exc))
+        except Unpaired:
+            with suppress(NotPaired):
+                if store.service() == credentials:
+                    store.delete_service()
+            raise
+        counts = ", ".join(f"{count} {code}" for code, count in sorted(outcomes.items()))
+        line = ". ".join(part for part in (counts, *details) if part)
+        if line and line != previous_line:
+            print(line)
+            previous_line = line
+        if once:
+            return
+        time.sleep(WAIT_SECONDS)
+
+
 def _disconnect(args: argparse.Namespace) -> None:
     open_store().delete_mailbox()
     args.state.unlink(missing_ok=True)
@@ -162,6 +277,7 @@ def run(args: argparse.Namespace) -> None:
     {
         "connect": _connect,
         "preview": _preview,
+        "run": _upload,
         "since": _since,
         "pair": _pair,
         "status": _status,

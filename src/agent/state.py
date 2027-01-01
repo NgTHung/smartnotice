@@ -21,12 +21,14 @@ class AgentState(Record):
     """Hold no credential, address or mail text.
 
     `target` is the directory of a folder or the name of a Gmail label.
+    `confirmed` is the digest of the accepted pairing, if any.
     """
 
     connector: Literal["folder", "gmail"]
     target: str
     since: date
     finished: set[str] = set()
+    confirmed: str | None = None
 
     @field_serializer("finished")
     def _sorted(self, value: set[str]) -> list[str]:

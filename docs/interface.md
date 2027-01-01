@@ -266,6 +266,13 @@ Eligibility decisions use the configured predictor.
 
 ### Redacted mail from paired computers
 
+The agent's local state records the mail connector, target folder or label,
+start date and hashes of finished messages. The optional `confirmed` field stores
+the SHA-256 of the UTF-8 service address, a zero byte and the bearer token after
+the student confirms the upload. A missing field requires confirmation.
+Connecting a source creates a new state. The service address and token stay in
+the operating system's credential store.
+
 When two computers upload mail with the same received-text hash and reference
 date, the duplicate is skipped. If the second stream has no committed notice,
 the workspace links it to the stream that supplied the match. Later uploads use

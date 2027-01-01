@@ -7,6 +7,10 @@ class AgentError(ValueError):
     """Stop the command with a message that is safe to show and log."""
 
 
+class SourceUnavailable(AgentError):
+    """End the current pass when the mail server is temporarily unavailable."""
+
+
 class NotPaired(AgentError):
     """Report that this computer has no saved service pairing."""
 
