@@ -2,7 +2,7 @@
 
 The collection manifest preserves how each notice entered the corpus so the team can explain its sources and reproduce preprocessing. Keep source bytes unchanged and document consent before importing participant email.
 
-This protocol covers the research corpus. Keep notices submitted to the tracker, including all mail sent by the agent, out of research collection, annotation, evaluation and training. The storage notice and the agent's preview confirmation authorize use in the student's tracker. Use the separate consent and review procedure below for voluntarily supplied research email. [Connect mail to the tracker](tracker.md#connect-mail-from-your-computer)
+This protocol covers the research corpus. Keep notices submitted to the tracker, including all mail sent by the agent, out of research collection, annotation, evaluation and training. The storage notice covers processing and retention in the student's tracker. Confirmation in a terminal authorizes uploads from the selected mail connection to that paired service. Use the separate consent and review procedure below for voluntarily supplied research email. [Connect mail to the tracker](tracker.md#connect-mail-from-your-computer)
 
 ## Select sources
 

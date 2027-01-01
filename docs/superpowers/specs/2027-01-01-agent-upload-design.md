@@ -38,13 +38,13 @@ The project owner chose the mail agent over `tools/watch.py` on 2027-01-01. Wait
 
 The agent refuses an address without HTTPS, except on the same computer. It does not follow redirects.
 
-An account can pair five computers. `Connect mail` lists their names and last uploads and can revoke each one. A token has no end date. It stops working when the student revokes it or deletes the workspace, when the operator resets the password or disables the account, or when the workspace expires. It authorizes the status and upload routes only.
+An account can pair five computers. `Connect mail` lists their names and last uploads and can revoke each one. Refresh the list to see a new pairing and clear the used code. A token has no end date. It stops working when the student revokes it or deletes the workspace, when the operator resets the password or disables the account, or when the workspace expires. It authorizes the status and upload routes only.
 
 Two tables, `agents` and `pairing_codes`, hold hashes of the tokens and codes. Both refer to the workspace, so they are deleted with it. The database schema rises to version 3, and existing files are upgraded.
 
 | Route | Behavior |
 |---|---|
-| `POST /v1/agents/pairing-codes` | Return a code to a logged-in user |
+| `POST /v1/agents/pairing-codes` | Return a code if the issuing login still exists in the creation transaction |
 | `POST /v1/agents` | Exchange a code and a computer name for a token. Limit attempts for each address. |
 | `GET /v1/agents`, `DELETE /v1/agents/{id}` | List or revoke the computers of the account |
 | `GET /v1/agent/status` | Check the token and return the deletion date of the workspace when it is at most 30 days away |
@@ -52,9 +52,11 @@ Two tables, `agents` and `pairing_codes`, hold hashes of the tokens and codes. B
 
 ## Send the mail
 
-`smartnotice agent run` checks the folder every five minutes, and `--once` stops after one pass. The first run prints the same text as `preview`, names the service, the team computer and Hugging Face, and asks for confirmation. Connecting another folder or pairing again asks again.
+`smartnotice agent run` checks the folder every five minutes, and `--once` stops after one pass. The first upload requires a terminal for both input and output. The agent prints redacted text, names the recipients and asks for confirmation. The confirmation belongs to one connection and service pairing. Later runs can be unattended. A new connection or pairing requires confirmation again. Explicit `preview` supports redirected output.
 
-The service runs its own privacy filter over the text, extracts the tasks with BamiBERT and answers. It never uses the demo extractor for agent mail.
+Every connection has a random ID. A Gmail state must match the ID in the credential store for preview or delivery. Disconnect clears the state and only its matching Gmail credential, including a legacy credential paired with a legacy Gmail state. An operating system lock serializes state changes across processes. Network calls run outside the lock, and a finished-message save for a removed or replaced connection fails.
+
+The agent checks the MIME envelope locally and discards attachments. Both the agent and service use personal mail filter version 4, including extended address matching and a final address-like check. The service extracts tasks with a configured BamiBERT provider. It checks authorization before each provider request and in the same transaction as a snapshot update. A deleted or expired workspace starts empty when the student accepts the notice again. Work from the old workspace cannot update the replacement.
 
 | Answer | Agent |
 |---|---|
@@ -66,9 +68,9 @@ The service runs its own privacy filter over the text, extracts the tasks with B
 | Filter version too old | Stops and asks the student to update |
 | Storage notice outdated | Stops and asks the student to open the dashboard |
 
-If one message fails on every pass, it holds back later mail. The agent names the reason and its date, and the student can move it out of the folder. Skipping it automatically would also discard mail during a long outage.
+A temporary local read failure also ends the pass and holds later mail in order. The agent names the code and local filename when known. The student can move a file out of the folder or remove the Gmail label. Permanent local rejections count as finished, including those found before confirmation.
 
-When the team computer is off, the Space limit of 4 notices an hour for each client applies. A first run with 30 days of mail then takes hours, and the agent continues by itself.
+Each account has a rolling limit of 120 uploads per hour before service preparation. When the worker cannot answer or is unconfigured, the Space limit of four notices an hour per client applies. A first run with 30 days of mail can take hours. The agent continues by itself after confirmation.
 
 Output and logs contain counts, dates and codes. They contain no mail text or addresses, except in the preview.
 
@@ -76,7 +78,15 @@ Output and logs contain counts, dates and codes. They contain no mail text or ad
 
 The storage notice must name the team computer and Hugging Face, so `TERMS_VERSION` rises to 2. An account that accepted version 1 keeps working. `Connect mail` shows it the new notice, and pairing and upload are refused until it accepts.
 
-There are three separate decisions: the storage notice covers what the service keeps and where it sends text, the preview covers the mail of one folder, and the [collection protocol](../../collection.md) covers research. Nothing that the agent sends may enter the corpus or training.
+The dashboard displays these paragraphs in the storage notice.
+
+> This data is encrypted on disk, except the names of paired computers and the times of their uploads. The operator of the server can read all of it. Automatic removal can miss personal details, so check a notice before you add it.
+>
+> If you connect mail, the program on your computer removes personal details and sends the remaining text and date here. A computer of the SmartNotice team reads the text to find tasks. If it cannot answer, Hugging Face reads it. Mail is not used for research or training.
+>
+> A task and its history are deleted 90 days after its last date or change. All data is deleted 180 days after your last login or after you accepted this notice, whichever is later, or at once when you delete it under Account. Backups of the server can keep it longer. Your username and login times stay until you delete the account.
+
+The command-line confirmation uses the same fallback sentence. The storage notice covers what the service keeps and where it sends text, the preview confirmation covers one connection and pairing, and the [collection protocol](../../collection.md) covers research. Keep agent uploads out of the corpus and training.
 
 Redaction can miss a name, and mail can describe other people. Use invented mail for the demo.
 

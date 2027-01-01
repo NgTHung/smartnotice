@@ -903,13 +903,14 @@ function storageNotice() {
       el('li', '', 'your tasks, their history and your answers'),
       el('li', '', 'your student profile and calendar link'),
       el('li', '', 'the names of paired computers and the times of their last uploads')),
-    el('p', '', 'This data is encrypted on disk, but the operator of the server can read it. Automatic removal ' +
-      'can miss personal details, so check a notice before you add it.'),
+    el('p', '', 'This data is encrypted on disk, except the names of paired computers and the times of their uploads. ' +
+      'The operator of the server can read all of it. Automatic removal can miss personal details, so check a notice before you add it.'),
     el('p', '', 'If you connect mail, the program on your computer removes personal details and sends the remaining text ' +
-      'and date here. A computer of the SmartNotice team reads the text to find tasks. If it is off, Hugging Face reads it. ' +
+      'and date here. A computer of the SmartNotice team reads the text to find tasks. If it cannot answer, Hugging Face reads it. ' +
       'Mail is not used for research or training.'),
     el('p', '', 'A task and its history are deleted 90 days after its last date or change. ' +
-      'All data is deleted 180 days after your last login, or at once when you delete it under Account. ' +
+      'All data is deleted 180 days after your last login or after you accepted this notice, whichever is later, ' +
+      'or at once when you delete it under Account. ' +
       'Backups of the server can keep it longer. Your username and login times stay until you delete the account.'),
   ];
 }
@@ -995,7 +996,8 @@ function showMail({currentTarget: opener}) {
       el('div', 'source',
         el('div', '', el('code', '', 'smartnotice agent pair ' + location.origin)),
         el('div', '', el('code', '', 'smartnotice agent connect folder <path>')),
-        el('div', '', el('code', '', 'smartnotice agent run'))));
+        el('div', '', el('code', '', 'smartnotice agent run'))),
+      el('p', 'muted', 'Refresh the timeline after the first upload.'));
   }
 
   function showTerms() {
@@ -1012,7 +1014,7 @@ function showMail({currentTarget: opener}) {
     title.focus();
   }
 
-  function showComputers() {
+  function showComputers(focusRefresh = false) {
     const newCode = button('New code', () => send(async () => {
       try {
         await issueCode();
@@ -1022,6 +1024,13 @@ function showMail({currentTarget: opener}) {
       }
     }), 'primary');
 
+    const refreshComputers = button('Refresh', () => send(async () => {
+      const next = await request('agents');
+      if (!current()) return;
+      if (next.length > computers.length) pairing.replaceChildren();
+      computers = next;
+      showComputers(true);
+    }));
     const rows = computers.map(({id, name, last_upload}) => {
       const revoke = button('Revoke', () => send(async () => {
         await request('agents/' + encodeURIComponent(id), 'DELETE');
@@ -1035,10 +1044,10 @@ function showMail({currentTarget: opener}) {
       return el('li', 'row', el('div', '', el('strong', '', name), el('div', 'muted', lastUpload)), revoke);
     });
     body.replaceChildren(el('div', 'actions', newCode), pairing,
-      el('div', 'block', el('h3', '', 'Paired computers'),
+      el('div', 'block', el('div', 'row', el('h3', '', 'Paired computers'), refreshComputers),
         rows.length ? el('ul', 'paired-computers', ...rows) : el('p', 'muted', 'No paired computers.')));
     dialog('Connect mail', body);
-    newCode.focus();
+    (focusRefresh ? refreshComputers : newCode).focus();
   }
 
   send(async () => {

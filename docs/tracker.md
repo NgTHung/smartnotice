@@ -95,7 +95,7 @@ uv run pytest tests/test_tracker.py tests/test_watchers.py
 
 Visitors create their own accounts in the dashboard, and operators can also create them on the machine that runs the service. There is no forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset. The operator must confirm that the request comes from the owner by other means.
 
-Accounts need a data key file, which encrypts what the service stores for them. Create it once, outside the repository and apart from the database:
+Accounts need a data key file to encrypt workspace snapshots and calendar tokens. See the [stored-data table](#protect-stored-account-data) for readable metadata and hashed credentials. Create the key once, outside the repository and apart from the database.
 
 ```powershell
 $env:SMARTNOTICE_DATA_KEY_FILE = "$HOME\.smartnotice\data.key"
@@ -170,7 +170,7 @@ Accounts live in a SQLite file at `SMARTNOTICE_DATABASE`, by default `data/track
 
 Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry, except [registrations that never accept the storage notice](#control-registration); `delete` removes the row. An account workspace ends 180 days after the later of the last login or storage notice acceptance. A running service deletes ended workspaces and registrations every 30 seconds, but older database backups still hold them.
 
-Every change is saved before the service answers. If saving fails, the timeline keeps its previous content and the request returns `storage_unavailable`. The process keeps a timeline in memory while it is in use and for up to about five minutes after that.
+Every change is saved before the service answers. If a storage error prevents a save, the timeline keeps its previous content and the request returns `storage_unavailable`. The process keeps an active timeline in memory while it is in use and for up to about five minutes after that. An expired workspace cannot be opened. Accept the storage notice again to start with an empty timeline.
 
 Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it. Copy whole lines: the ID before the colon is derived from the key, so a damaged or mixed line is refused. Save the file as UTF-8. In Windows PowerShell 5.1, `>` writes UTF-16, which the service refuses.
 
@@ -474,7 +474,7 @@ The mail agent turns messages from one folder of exported `.eml` files or one Gm
 ### Pair the computer and choose mail
 
 1. Sign in to the tracker and set up your stored timeline if prompted. If registration is closed, ask the operator for an account. Open `Account` → `Connect mail` → `New code`. An existing workspace with version 1 of the storage notice can use the rest of the tracker. The dashboard asks existing workspace users to accept version 2 only when they request a code to connect mail. Read it and select `Accept` to get a code. [Control registration](#control-registration)
-2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `New code` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name.
+2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `New code` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name. Select `Refresh` beside `Paired computers` to see the new pairing and clear the used code.
 3. Pick one source and run its `connect` command. Check the redacted text with `preview`.
 
 ```powershell
@@ -491,7 +491,7 @@ For Gmail, create a label such as `SmartNotice` and a filter that applies it to 
 uv run smartnotice agent connect gmail --label SmartNotice
 ```
 
-The app password grants access to the mailbox. The agent opens the chosen label read-only and preserves the messages' unread state. A folder connection reads exported files in one directory, ordered by modification time. Gmail selects messages by arrival date and reads them in IMAP UID order.
+The app password grants access to the mailbox. The agent opens the chosen label read-only and preserves the messages' unread state. A folder connection is filtered by each file's modification time and reads exported files in that order. Gmail filters by arrival date and reads in IMAP UID order. The message's Date header supplies the extraction reference date.
 
 `connect` sets the start date to 30 days before the computer's current date. Use `uv run smartnotice agent since 2026-10-01`, replacing the date with your desired start date, to keep the same connection and finished-message history. `preview` displays up to ten waiting messages by default. Set `--limit` to change that number. When it finds older messages outside the start date, it reports how many it skipped.
 
@@ -501,9 +501,9 @@ The app password grants access to the mailbox. The agent opens the chosen label 
 uv run smartnotice agent run
 ```
 
-The first upload requires a preview and confirmation. When there is at least one readable waiting message, the agent prints redacted text and names the tracker address and the two places that can read it. Check for missed names and other personal details. Type `yes` at `Type yes to send:` only if you agree to send messages from this source, including later arrivals. If the agent prints `No readable mail is waiting. The agent asks for confirmation when mail arrives.`, it waits for readable mail. A new pairing or a new mail connection requires another confirmation.
+The first upload requires a terminal for both the automatic preview and confirmation. When there is readable waiting mail, the agent prints redacted text and names the tracker address and the two places that can read it. Check for missed names and other personal details. Type `yes` at `Type yes to send:` only if you agree to send messages from this source, including later arrivals. If the agent prints `No readable mail is waiting. The agent asks for confirmation when mail arrives.`, it waits for readable mail. Later runs can be unattended. A new pairing or mail connection requires another confirmation. The separate `preview` command can write to redirected output. Refresh the timeline in the dashboard after your first upload.
 
-The tracker applies its privacy filter again. It sends the prepared text and reference date first to the SmartNotice team's BamiBERT worker when configured. A configured Hugging Face Space handles fallback when the worker cannot answer, or serves as the extractor when the worker is unconfigured. The Space accepts up to 12,000 code points, with a limit of four requests per client address and 12 across the service in a rolling hour. IPv6 addresses share a limit per /64. Processing a backlog through the Space can take hours. Use invented mail for a demonstration. [Research collection rules](collection.md)
+The tracker applies its privacy filter again. It sends the prepared text and reference date first to the SmartNotice team's BamiBERT worker when configured. A configured Hugging Face Space handles fallback when the worker cannot answer, or serves as the extractor when the worker is unconfigured. The Space accepts up to 12,000 code points, with a limit of four requests per client address and 12 across the service in a rolling hour. IPv6 addresses share a limit per /64. Each account can submit up to 120 agent uploads in a rolling hour across all its computers. Processing a backlog through the Space can take hours. If neither extractor is configured, pairing works and uploads wait with `model_unavailable`. Use invented mail for a demonstration. [Configure a worker or Space](#run-the-bamibert-worker) · [Research collection rules](collection.md)
 
 The agent sends one message at a time and waits five minutes after each pass. Add `--once` to stop after one pass, or press Ctrl+C to stop a running agent. The upload contains prepared text and delivery metadata. Raw MIME, address and subject headers, attachment bytes and mailbox credentials stay on the computer. The redacted text can still contain personal details that the filter missed. [Mail upload fields](interface.md#redacted-mail-from-paired-computers)
 
@@ -516,25 +516,25 @@ A pass prints counts as `<count> <code>` and suppresses repeated summaries. Duri
 | Tasks added or changed, or a successful receipt with zero changes | Counts `sent` and marks the message finished. The service returns zero for a known duplicate. |
 | The extractor finds no task | Counts `no_events` and marks the message finished. |
 | The service rejects the message or model output | Counts `invalid_input`, `model_invalid_output`, `conflict` or `too_large` and marks the message finished. More than 60 extracted tasks returns `invalid_input`. |
-| The agent rejects the message locally | Counts `unreadable` when it cannot prepare usable text, `too_long` above 16,000 prepared code points, or `too_large` above 25 MiB of raw mail. It marks the message finished. |
-| A file is temporarily unreadable or Gmail does not return a listed message | Counts `file_unavailable` or `gone` and continues the pass. The message can be read on a later pass if it is still listed, so a later message may arrive first. |
+| The agent rejects the message locally | Counts `unreadable` when it cannot prepare usable text, `too_long` above 16,000 prepared code points, or `too_large` above 25 MiB of raw mail. It marks the message finished and reports these counts even before confirmation. |
+| A file is temporarily unreadable or Gmail does not return a listed message | Ends the pass with `file_unavailable` or `gone` so later mail waits. For a file it prints the local filename. If a file or message leaves the folder or label, the next listing can continue without it. |
 | A request fails or the service cannot process it yet | Prints `Pass ended (<code>)`, for example with `unavailable`, `model_unavailable`, `storage_unavailable`, `busy`, `extraction_timeout` or `rate_limited`. For an upload it adds `for mail dated <date>`, using `missing` when there is no reference date. The message remains waiting for the next pass. The agent uses its five-minute pause. |
 | Timeline full | Prints `Pass ended (session_full) for mail dated <date>. Remove tasks in the dashboard`. The message remains waiting. |
 | Pairing refused | On `agent_revoked` or `workspace_required`, clears the saved pairing and stops with `` Pair this computer again with `smartnotice agent pair` ``. |
 | Privacy filter too old | On `agent_outdated`, stops with `Update the agent before uploading mail`. |
 | Storage notice outdated | On `terms_outdated`, stops with `Accept the current storage notice in the dashboard first`. Open `Account` → `Connect mail` → `New code` to review it. |
 
-When an upload keeps ending the pass, it can hold back later mail. Use the printed date and code to identify it. If you choose to skip it, move the message out of the folder or remove the Gmail label. Check the evidence in the dashboard before acting on extracted tasks. A deadline expressed only as a time of day does not supply a calendar date.
+When an upload keeps ending the pass, it can hold back later mail. Use the printed date and code to identify it. If you choose to skip it, move the message out of the folder or remove the Gmail label. The tracker can leave the deadline blank when a clock time appears beside the date, as in `trước 17h00 ngày 18/01/2027`. Check the original deadline evidence in the dashboard before acting.
 
 ### Check or revoke the connection
 
 Run `uv run smartnotice agent status` to see the selected source, start date, finished count and paired service when present. A successful pairing check prints `Service connected.` In the last 30 days of the workspace it also prints `Workspace deletion date: <date>` in UTC. `run` prints the deletion date on the first status check that reports one and when the reported date changes. Sign in on the dashboard to extend storage. If the service refuses the pairing with `agent_revoked` or `workspace_required`, `status` clears it and asks you to pair again.
 
-To stop a computer from uploading, open `Account` → `Connect mail`. Find it under `Paired computers` and select `Revoke`. `Last upload` shows the last request admitted after the pairing, terms and filter checks. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
+To stop a computer from uploading, open `Account` → `Connect mail`. Find it under `Paired computers` and select `Revoke`. `Last upload` shows the last request that passed the pairing, terms and filter checks, the hourly limit and the concurrent-import check. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
 
-On the computer, run `uv run smartnotice agent disconnect` to remove the mailbox credential and local delivery state before connecting a different source. The command keeps the stream key and the service pairing. If you created a Gmail app password, revoke it in the Google account as well.
+On the computer, run `uv run smartnotice agent disconnect` to remove the local delivery state and its matching mailbox credential before connecting a different source. The command keeps the stream key and the service pairing. If you created a Gmail app password, revoke it in the Google account as well.
 
-The operating system's credential store holds the Gmail address and app password, the stream key and the paired service address and token. The agent needs a supported system credential store. Its state file holds the source, start date, finished-message hashes and confirmation digest. The default file is `smartnotice/agent.json` under `LOCALAPPDATA`, then `XDG_STATE_HOME`, then `~/.local/state` if neither variable is set. Use `agent --state <path>` before the subcommand to select another state file. Run one agent per state file.
+The operating system's credential store holds the Gmail address and app password, the stream key and the paired service address and token. The agent needs a supported system credential store. Its state file holds the source, connection ID, start date, finished-message hashes and confirmation digest. The Gmail credential is bound to that connection ID. If you switch Gmail connections through a different state file, the older state asks you to disconnect and connect again. Reconnect state created by the preview version before running uploads. The default file is `smartnotice/agent.json` under `LOCALAPPDATA`, then `XDG_STATE_HOME`, then `~/.local/state` if neither variable is set. Use `agent --state <path>` before the subcommand to select another state file. Run one agent per state file.
 
 ## Run with Docker
 

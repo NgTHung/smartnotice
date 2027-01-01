@@ -280,11 +280,15 @@ The exchange route counts up to 100 attempts per client address in a 15-minute
 window, including successful attempts. IPv6 uses one counter per /64. The route
 returns 401 `invalid_credentials` for a wrong, used or expired code and 429
 `too_many_attempts` after the address limit. A full workspace gets 409 `conflict`
-when it requests a code. A code request or upload can receive 409 `workspace_required`
-or `terms_outdated`. The status and upload routes return 401 `agent_revoked`
+when it requests a code. A code request without a workspace returns 409
+`workspace_required`. A code request or upload with outdated terms returns 409
+`terms_outdated`. The status and upload routes return 401 `agent_revoked`
 for an invalid or revoked agent token. The upload route returns 409
-`agent_outdated` for a filter version below 3. See the [tracker error
-table](tracker.md#handle-errors) for request and extraction errors.
+`agent_outdated` for a filter version below 4. Uploads with current terms and
+filter version count toward a rolling limit of 120 per account per hour, shared
+by its paired computers. The limit applies before the second privacy pass and
+extraction. HTTP 429 `rate_limited` includes `Retry-After` in seconds. Restarting
+the service clears the limit. See the [tracker error table](tracker.md#handle-errors).
 
 `MailUpload` accepts only the following fields.
 
@@ -301,7 +305,10 @@ The tracker applies a second privacy filter, adds its replacements to the
 reported count, and hashes the received UTF-8 text. Task offsets refer to the
 service-prepared text. `privacy_review_required` stays true. New notices go
 through the configured BamiBERT providers using the same request and fallback
-rules as [web imports](#optional-bamibert-web-imports).
+rules as [web imports](#optional-bamibert-web-imports). The service checks the
+pairing before each provider request, including fallback and result retrieval
+from the Space. A snapshot changes only while the account and pairing remain
+active in the transaction that saves it.
 
 Account database schema 3 adds `agents` and `pairing_codes`. The tables store
 SHA-256 hashes of the agent tokens and codes. The computer ID, name, pairing
@@ -310,14 +317,18 @@ version 1 or 2 account database upgrades it to version 3. Deleting or expiring
 a workspace cascades to its pairings and unused code. A password reset or
 account disable clears both as well. Agent requests do not extend workspace
 retention. `last_upload` records when the request passed the pairing, terms and
-filter checks, before extraction or duplicate detection.
+filter checks, the hourly limit and the concurrent-import check. It precedes
+extraction and duplicate detection.
 
 The agent's local state records the mail connector, target folder or label,
-start date and hashes of finished messages. The optional `confirmed` field stores
-the SHA-256 of the UTF-8 service address, a zero byte and the bearer token after
-the student confirms the upload. A missing field requires confirmation.
-Connecting a source creates a new state. The service address and token stay in
-the operating system's credential store.
+start date, random `connection_id` and hashes of finished messages. The optional
+`confirmed` field stores the SHA-256 of the UTF-8 service address, bearer token
+and connection ID, separated by zero bytes, after the student confirms the upload.
+A missing digest requires confirmation. The Gmail credential includes the
+connection ID. Missing or mismatched IDs require disconnecting and reconnecting
+before preview or upload. Disconnect removes the matching credential and clears
+the local state under an operating system lock. The service address and token
+stay in the credential store.
 
 When two computers upload mail with the same received-text hash and reference
 date, the duplicate is skipped. If the second stream has no committed notice,

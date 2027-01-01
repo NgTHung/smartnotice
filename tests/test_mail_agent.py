@@ -715,7 +715,8 @@ def test_mail_is_sent_only_after_confirmation(agent, fake, tmp_path, answers, ca
     assert "Nộp đơn." in shown.out and "Bích" not in shown.out
     assert (
         f"Redacted mail from {location} and later messages there will go to {TRACKER}. "
-        "A computer of the SmartNotice team reads the text. If it is off, Hugging Face reads it. "
+        "A computer of the SmartNotice team reads the text. "
+        "If it cannot answer, Hugging Face reads it. "
         "Nothing is used for research or training."
     ) in shown.out
     prompts = answers("yes")

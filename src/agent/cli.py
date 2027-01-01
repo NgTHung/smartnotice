@@ -276,7 +276,8 @@ def _status(args: argparse.Namespace) -> None:
 def _ask_to_send(target: str, address: str) -> None:
     print(
         f"Redacted mail from {target} and later messages there will go to {address}. "
-        "A computer of the SmartNotice team reads the text. If it is off, Hugging Face reads it. "
+        "A computer of the SmartNotice team reads the text. "
+        "If it cannot answer, Hugging Face reads it. "
         "Nothing is used for research or training."
     )
     try:
