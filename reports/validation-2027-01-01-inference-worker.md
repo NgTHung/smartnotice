@@ -8,7 +8,7 @@ Ngày 2027-01-01, nhóm đo thời gian trích xuất thông báo tiếng Việt
 - NVIDIA GeForce RTX 3060 Laptop GPU với 6.144 MiB bộ nhớ và trình điều khiển 596.36.
 - Python 3.12.13, uv 0.11.7, PyTorch 2.14.1+cu130, CUDA 13.0, Transformers 5.5.0 và Tokenizers 0.22.2.
 - Phép đo cục bộ cuối dùng commit `a50f1feae65c4e1a547bbededc63d6bebad7a894`. Lần gọi Space và phép đối chiếu hai quy trình suy luận trên cùng GPU dùng commit `d8028ae2c9e8ae80804ed9707b3c6a7fada1a655`.
-- Mã nguồn Space ở revision `46c7cfa98df70a064b3fe228d67eb5cdd07dcb07` ngày 2026-12-16. Trọng số và ngưỡng dự đoán trùng với bản phát hành. Cấu hình mô hình và bộ tách từ cũng trùng với các tệp phát hành.
+- Mã nguồn Space ở revision `46c7cfa98df70a064b3fe228d67eb5cdd07dcb07` ngày 2026-12-16. Trọng số trùng với bản phát hành. Ngày 2027-01-01, nhóm đối chiếu giá trị của hai trường `span_cuts` và `role_cuts` trong `run.json` của bản phát hành với các trường tương ứng trong `models/cuts.json` của Space. Cả hai trường đều trùng khớp. Cấu hình mô hình và bộ tách từ cũng trùng với các tệp phát hành.
 
 Bảng 1 ghi các mã SHA-256 mà trình nạp cục bộ kiểm tra trước khi nạp mô hình và mã của hai tệp lấy từ revision Space đã đối chiếu. Mã nhận diện bộ trọng số là `b3af2989bbca`.
 
