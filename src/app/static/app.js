@@ -1,20 +1,14 @@
 import { monitorChanges } from './sync.js';
 import { workspace } from './workspace.js';
+import { signIn, storageNotice } from './auth.js';
 import {
-  request,
-  login,
-  loggedIn,
-  logout,
-  clearCredentials,
-  startSession,
-  serviceAvailable,
-  savedKey,
-  rememberKey,
+  request, loggedIn, logout, enter, closeDemo, openDemo, forgetLogin,
+  serviceAvailable, expandBoard, copyToken,
 } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
 import { addDate, detail, reviewMail, removeEvent, chooseMerge } from './details.js';
-import { inbox, feeds, sourceEvents, schoolNotices } from './pages.js';
+import { inbox, feeds, sourceEvents, schoolNotices, addNotice } from './pages.js';
 import { createEvent } from './personal.js';
 import {
   alerts,
@@ -31,6 +25,7 @@ import {
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus, profileFields } from './ui.js';
 
 const PROFILE = 3;
+let service, username, pendingProfile;
 let board,
   events = [],
   personal = [],
@@ -64,17 +59,25 @@ function preferenceRow(content = '') {
 }
 function account() {
   return `<form id="account">
- <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">Sinh viên</h1>
- <small>${board.calendar ? 'Đang lưu lịch trường' : 'Lịch trường chưa lưu'}</small></div></section>
+ <section class="identity card">${campus}<span class="avatar">SV</span><div><h1 tabindex="-1">${esc(username || 'Sinh viên')}</h1>
+ <small>${loggedIn() ? 'Đang lưu lịch trường' : 'Phiên mẫu · Không lưu dữ liệu'}</small></div></section>
  <section class="panel card"><h3>Hồ sơ sinh viên</h3>
- <p class="sub">Quy tắc minh họa chỉ dùng năm nhập học để xét đối tượng.</p>
- <div class="fields">${profileFields(board.profile, false)}</div></section>
+ <p class="sub">Thông tin này giúp đánh giá các việc áp dụng cho bạn.</p>
+ <div class="fields">${profileFields(service.options, board.profile, false)}</div></section>
  <section class="panel card"><div class="spread prefTop"><h3>Yêu cầu riêng</h3>${btn('newPref', icon('plus') + 'Thêm yêu cầu', 'soft')}</div>
  <p class="sub">Ghi chú riêng trong thẻ này. Nguồn tin chưa phân loại chủ đề nên yêu cầu chưa tự lọc lịch.</p>
  <div id="preferences"><p class="missing">Chưa có yêu cầu riêng.</p>${preferences.map(preferenceRow).join('')}</div>
  <div class="recover" hidden><small>Đã xóa yêu cầu khỏi bản nháp.</small>${btn('restorePref', 'Hoàn tác', 'link')}</div>
  <p class="alert" role="alert"></p></section>
- <div class="actions">${loggedIn() ? btn('logout', 'Đăng xuất', 'trash') : '<a class="authLink" href="./auth.html" target="_blank" rel="noopener">Đăng nhập / Đăng ký</a>'}
+ ${loggedIn() ? `<section class="panel card"><h3>Quản lý tài khoản</h3>
+ <div class="syncActions">${btn('sync', 'Đồng bộ lịch', 'box')}${btn('deleteData', 'Xóa dữ liệu lịch', 'trash')}
+ ${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div></section>` : ''}
+ ${['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
+   <summary>Công cụ trên máy này</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy này.</p>
+   ${btn('copyToken', 'Sao chép mã truy cập', 'box')}</details>` : ''}
+ <div class="actions">${loggedIn() ? btn('logout', 'Đăng xuất', 'box') :
+   (service.accounts ? btn('login', service.registration ? 'Đăng nhập / Đăng ký' : 'Đăng nhập', 'box') : '') +
+   btn('restart', 'Mở lại lịch mẫu', 'box') + btn('start', 'Mở lịch trống', 'box')}
  ${btn('back', 'Quay lại', 'box')}<button class="primary">Lưu hồ sơ</button></div></form>`;
 }
 function updatePreferences(cmd, b) {
@@ -128,7 +131,7 @@ function render() {
     () => feeds(board, automatic, lastCheck),
     account,
   ][page]();
-  const footer = `<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${board.calendar ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer>`;
+  const footer = `<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${loggedIn() ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer>`;
   el('#app').innerHTML = `
  <header><div class="top row"><div class="brand">${logo}SmartNotice</div>${nav()}
  <div class="fill"></div>
@@ -145,7 +148,7 @@ function render() {
   for (const button of document.querySelectorAll('.toolbar .segments button'))
     button.setAttribute('aria-pressed', String(button.classList.contains('on')));
 }
-function clearSession(message, signIn = false) {
+function clearSession(message = '') {
   board = null;
   automatic = true;
   lastCheck = '';
@@ -163,38 +166,23 @@ function clearSession(message, signIn = false) {
   dialog.close();
   dialog.replaceChildren();
   el('#message').textContent = '';
-  if (signIn) {
-    el('#app').innerHTML = `<main class="signin"><section class="card panelBox">
-      <div class="brand">${logo}SmartNotice</div>
-      <h1>Đăng nhập</h1>
-      <p role="status">${esc(message)}</p>
-      <form id="login" class="stack" method="post">
-        <label class="field">Tên đăng nhập<input name="username" autocomplete="username" maxlength="64" required></label>
-        <label class="field">Mật khẩu<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
-        <button class="primary">Đăng nhập</button>
-      </form></section></main>`;
-    return;
-  }
-  el('#app').innerHTML =
-    '<main class="wide"><section class="card panelBox"><h1>SmartNotice</h1><p>' +
-    esc(message) +
-    '</p><div class="actions">' +
-    (savedKey() ? btn('retry', 'Mở lại lịch đã lưu', 'box') : '') +
-    btn('start', 'Mở phiên trống', 'box') +
-    btn('restart', 'Mở phiên mẫu', 'primary') +
-    (loggedIn() ? btn('logout', 'Đăng xuất', 'box') : '') +
-    '</div></section></main>';
+  document.title = 'SmartNotice · Lịch sinh viên';
+  el('#app').innerHTML = `<main class="wide"><section class="card panelBox"><h1>SmartNotice</h1>
+    <p role="status">${esc(message)}</p><div class="actions">${btn('retry', 'Thử lại', 'primary')}
+    ${loggedIn() ? btn('signOut', 'Đăng xuất', 'box') : ''}</div></section></main>`;
+}
+
+function entry(register = false, message = '') {
+  clearSession(message);
+  username = pendingProfile = null;
+  if (service?.accounts) signIn(service, register && service.registration, authenticate, message);
 }
 
 function expired(error) {
-  const signIn = error.code === 'login_required' || error.code === 'invalid_credentials';
-  clearCredentials(signIn);
-  const message = signIn
-    ? error.code === 'invalid_credentials'
-      ? 'Tên đăng nhập hoặc mật khẩu chưa đúng.'
-      : 'Dùng tài khoản được cấp để mở lịch sinh viên.'
-    : 'Phiên đã hết hạn.';
-  clearSession(message, signIn);
+  if (error.code === 'workspace_required') {
+    clearSession();
+    storageNotice(username);
+  } else entry(false, 'Phiên đã hết hạn. Vui lòng mở lại lịch.');
 }
 
 async function run(action, success) {
@@ -205,21 +193,19 @@ async function run(action, success) {
   root.setAttribute('aria-busy', 'true');
   try {
     const next = await action();
-    if (next) board = next;
-    success?.(next);
+    if (next) board = await expandBoard(next);
+    success?.(board);
   } catch (error) {
-    if (error.status === 401) return expired(error);
-    if (error.sessionReplaced) return clearSession('Chưa tải được lịch của phiên mới.');
-    if (!board && error.status === 404 && savedKey()) {
-      rememberKey(null);
-      clearSession('Lịch đã lưu đã hết hạn hoặc bị xóa.');
-      return;
-    }
+    if (['login_required', 'session_required', 'workspace_required'].includes(error.code)) return expired(error);
     let msg =
       {
+        registration_closed: 'Máy chủ đã đóng đăng ký.',
+        invalid_credentials: 'Tên đăng nhập hoặc mật khẩu không đúng.',
         too_many_attempts: 'Đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau.',
         rate_limited: 'Đã mở quá nhiều phiên. Vui lòng thử lại sau.',
-        session_full: 'Phiên đã đầy. Hãy lưu lịch trước khi mở phiên mới.',
+        session_full: 'Lịch đã đầy. Hãy xóa bớt công việc.',
+        page_rejected: 'Địa chỉ không thuộc nguồn được hỗ trợ hoặc trang không cho phép đọc.',
+        page_unavailable: 'Chưa đọc được trang. Hãy thử lại sau.',
         no_events: 'Đọc được thông báo nhưng không tìm thấy hoạt động. Kiểm tra lại nội dung.',
         model_invalid_output: 'Kết quả phân tích không hợp lệ. Hãy báo cho quản trị viên.',
         model_unavailable: 'Chưa thể phân tích thông báo. Vui lòng thử lại sau.',
@@ -234,12 +220,18 @@ async function run(action, success) {
         409: 'Có xung đột. Kiểm tra mã luồng hoặc phiên bản thông báo.',
       }[error.status] ||
       (error.name === 'NotReadableError' ? 'Không đọc được tệp.' : 'Chưa thể kết nối. Hãy thử lại.');
-    if (!board) return clearSession(msg, !!el('#login') && !loggedIn());
     const conflict = error.status === 409 && error.code === 'conflict';
+    if (!dialog.open && el('.authStatus')) {
+      if (conflict && el('#register')) msg = 'Tên đăng nhập đã được sử dụng.';
+      if (conflict && el('[data-act=accept]')) msg = 'Điều khoản đã thay đổi. Tải lại trang để đọc lại.';
+      el('.authStatus').textContent = msg;
+      return;
+    }
+    if (!board && !dialog.open) return clearSession(msg);
     const staleMerge = el('#mergeForm') && (error.status === 404 || conflict);
-    if (staleMerge || (conflict && !el('#reopen'))) {
+    if (board && (staleMerge || (conflict && dialog.open && dialog.dataset.event))) {
       try {
-        board = await request('timeline');
+        board = await expandBoard(await request('timeline'));
         render();
         if (staleMerge) {
           const source = find(dialog.dataset.event);
@@ -274,6 +266,8 @@ async function run(action, success) {
       }
     }
     if (dialog.open) {
+      const progress = el('#readPage [role=status]');
+      if (progress) progress.textContent = '';
       let alert = el('dialog .alert');
       if (!alert) {
         alert = document.createElement('p');
@@ -290,23 +284,66 @@ async function run(action, success) {
     busy = false;
   }
 }
-function openSession(demo, key, credentials) {
-  run(
-    async () => {
-      if (credentials) await login(credentials);
-      const next = await startSession(demo, key);
-      clearSession('Đang mở lịch…');
-      if (key) rememberKey(key);
-      return next;
-    },
-    () => {
-      checked();
-      now = todayInVietnam();
-      selectDay(now);
-      render();
-      window.scrollTo(0, 0);
+function opened(next) {
+  if (!next) return;
+  checked();
+  now = todayInVietnam();
+  selectDay(now);
+  render();
+  window.scrollTo(0, 0);
+}
+
+async function openAccount() {
+  clearSession('Đang mở tài khoản…');
+  const me = await request('me');
+  username = me.username;
+  if (!me.workspace) return storageNotice(username);
+  return request('timeline');
+}
+
+function authenticate(route, name, password, profile) {
+  run(async () => {
+    await enter(route, name, password);
+    pendingProfile = profile;
+    return openAccount();
+  }, opened);
+}
+
+function boot() {
+  run(async () => {
+    const [auth, options] = await Promise.all([request('auth'), request('profile-options')]);
+    service = {...auth, options};
+    if (!service.accounts) {
+      forgetLogin();
+      return openDemo(false);
     }
-  );
+    if (loggedIn()) return openAccount();
+    entry(location.hash === '#register');
+  }, opened);
+}
+
+function confirmDeletion(account) {
+  const label = account ? 'Xóa tài khoản' : 'Xóa dữ liệu lịch';
+  show(label, `<form class="stack"><p>${account ? 'Tài khoản và mọi phiên đăng nhập sẽ bị xóa.' : 'Tài khoản vẫn được giữ lại.'}
+    Lịch, thông báo, lịch sử, hồ sơ và liên kết lịch sẽ bị xóa. Không thể hoàn tác.</p>
+    ${account ? '<label class="field">Nhập lại mật khẩu<input type="password" autocomplete="current-password" name="password" required maxlength="128"></label>' : ''}
+    <p class="alert" role="alert"></p>
+    <div class="actions">${btn('close', 'Hủy', 'box')}<button class="trash">${label}</button></div></form>`);
+  const form = el('dialog form');
+  form.onsubmit = event => {
+    event.preventDefault();
+    const password = form.elements.password?.value;
+    form.reset();
+    run(() => account ? request('me', 'DELETE', {password}) : request('workspace', 'DELETE'), () => {
+      if (account) {
+        forgetLogin();
+        entry(false, 'Đã xóa tài khoản.');
+      } else {
+        clearSession();
+        storageNotice(username);
+      }
+    });
+  };
 }
 function showDay(day) {
   reviewOpen = false;
@@ -343,51 +380,44 @@ function resolveMerge(e, into) {
     () => request('events/' + e.id + '/' + cmd, 'POST', { version: e.task.version, into }),
     (next) => {
       render();
-      const change = into && next.changes.at(-1);
+      const change = into && next.changes.findLast(c => c.event_id === into);
       openDetail(find(change?.event_id || e.id), change?.seq);
     }
   );
 }
 function openDetail(e, seq) {
   if (!e) return;
-  if (e.task?.attention.length) {
+  if (e.task?.attention.length && !busy) {
     run(() => request('events/' + e.id + '/seen', 'POST', { version: e.task.version }), render);
   }
+  detail(e, board.changes, (route, method, values) =>
+    run(async () => {
+      const result = await request('events/' + e.id + '/' + route, method, {version:e.task.version, ...values});
+      return result.task ? request('timeline') : result;
+    }, () => {
+      render();
+      openDetail(find(e.id));
+    }), seq);
   dialog.dataset.event = e.id;
-  detail(
-    e,
-    board.changes,
-    (event, value) =>
-      run(
-        () =>
-          request('events/' + event.id + '/answer', 'POST', {
-            version: event.task.version,
-            field: event.task.question.field,
-            value,
-          }),
-        () => {
-          render();
-          openDetail(find(event.id));
-        }
-      ),
-    seq
-  );
 }
 function confirmLogout() {
   show(
     'Đăng xuất?',
-    '<p>Lịch chưa lưu, sự kiện cá nhân và ghi chú trong thẻ này sẽ mất. Bạn cần khóa để mở lại lịch đã lưu.</p>' +
+    '<p>Lịch trường vẫn được lưu. Sự kiện cá nhân và ghi chú trong thẻ này sẽ mất.</p>' +
     '<div class="actions">' + btn('close', 'Quay lại', 'box') + btn('signOut', 'Đăng xuất', 'primary') + '</div>'
   );
 }
+function importNotice(data) {
+  run(() => request('notices', 'POST', data), receive);
+}
 function receive(next) {
-  const task = next.events.find((t) => t.id === next.changes.at(-1)?.event_id);
+  const task = next.events.find((t) => t.id === next.changed.at(-1));
   reset();
   dialog.close();
   if (task && anchor(task)) selectDay(anchor(task) + 'T00:00:00');
   page = 1;
   render();
-  notify('Đã cập nhật Hộp tin');
+  notify(task ? 'Đã cập nhật Hộp tin' : 'Không có thay đổi mới');
 }
 function search() {
   show(
@@ -417,16 +447,44 @@ document.addEventListener('click', (ev) => {
     i = Number(arg),
     e = find(arg);
   if (busy) return;
-  if (cmd === 'restart' || cmd === 'start') return openSession(cmd === 'restart');
-  if (cmd === 'retry') return openSession(false, savedKey());
-  if (cmd === 'logout' && board) return confirmLogout();
-  if (cmd === 'logout' || cmd === 'signOut') return run(logout, () => clearSession('Đã đăng xuất.', true));
+  if (cmd === 'close') return dialog.close();
+  if (cmd === 'retry') return boot();
+  if (cmd === 'login' || cmd === 'register' || cmd === 'restart' || cmd === 'start') {
+    if (board && !confirm('Rời phiên này và bỏ dữ liệu mẫu, sự kiện cá nhân và ghi chú trong thẻ?')) return;
+    if (cmd === 'login' || cmd === 'register')
+      return run(closeDemo, () => entry(cmd === 'register'));
+    return run(async () => {
+      clearSession('Đang mở lịch mẫu…');
+      return openDemo(cmd === 'start');
+    }, opened);
+  }
+  if (cmd === 'accept') return run(async () => {
+    const initial = await request('workspace', 'PUT', {terms_version: service.terms_version});
+    if (!pendingProfile) return initial;
+    const profile = pendingProfile;
+    pendingProfile = null;
+    try {
+      return await request('profile', 'PUT', profile);
+    } catch (error) {
+      if (error.status === 401 || error.code === 'workspace_required') throw error;
+      notify('Đã tạo lịch. Chưa lưu được hồ sơ, hãy cập nhật ở mục tài khoản.');
+      return initial;
+    }
+  }, opened);
+  if (cmd === 'logout') return confirmLogout();
+  if (cmd === 'signOut') return run(logout, () => entry(false, 'Đã đăng xuất.'));
+  if (cmd === 'deleteAccount' || cmd === 'deleteData') return confirmDeletion(cmd === 'deleteAccount');
   if (!board) return;
+  if (cmd === 'copyToken') return run(copyToken, () => notify('Đã sao chép mã truy cập'));
   if (cmd === 'sync') {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
-    return workspace(board, run, openSession, render);
+    return workspace(board, run, render);
   }
-  if (cmd === 'chooseMerge') return chooseMerge(e, events, (into) => resolveMerge(e, into));
+  if (cmd === 'chooseMerge') {
+    chooseMerge(e, events, (into) => resolveMerge(e, into));
+    dialog.dataset.event = e.id;
+    return;
+  }
   if (cmd === 'merge') return resolveMerge(e, e.task.suggestion.event_id);
   if (cmd === 'separate') return resolveMerge(e);
   if (cmd === 'change') {
@@ -434,7 +492,8 @@ document.addEventListener('click', (ev) => {
     return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
   }
   if (cmd === 'source') return sourceEvents(events, i);
-  if (cmd === 'schools') return run(schoolNotices);
+  if (cmd === 'schools') return run(() => schoolNotices(importNotice));
+  if (cmd === 'addNotice') return addNotice(importNotice);
   if (cmd === 'health') return checkService(b);
   if (cmd === 'refresh')
     return run(
@@ -497,11 +556,18 @@ document.addEventListener('click', (ev) => {
       notify('Đã thêm ' + entries.length + ' hoạt động trong thẻ này');
     });
   if (cmd === 'remove') return removeEvent(e);
-  if (cmd === 'close') return dialog.close();
+  if (cmd === 'removeTask' && confirm('Xóa công việc cùng bằng chứng và lịch sử? Không thể hoàn tác.'))
+    return run(() => request('events/' + e.id + '?version=' + e.task.version, 'DELETE'), () => {
+      dialog.close();
+      overrides.delete(e.id);
+      render();
+    });
+  if (cmd === 'removeTask') return;
   if (cmd === 'edit' || cmd === 'addDate') {
+    if (cmd === 'addDate') addDate(e, saveEdit);
+    else reviewMail(e, saveEdit);
     dialog.dataset.event = e.id;
-    if (cmd === 'addDate') return addDate(e, saveEdit);
-    return reviewMail(e, saveEdit);
+    return;
   }
   if (cmd === 'returnDetail') {
     openDetail(e);
@@ -568,10 +634,6 @@ document.addEventListener('input', (ev) => {
     .setAttribute('aria-label', 'Xóa yêu cầu ' + (content.trim() || 'mới'));
 });
 document.addEventListener('submit', (ev) => {
-  if (ev.target.id === 'login') {
-    ev.preventDefault();
-    return openSession(true, null, Object.fromEntries(new FormData(ev.target)));
-  }
   if (ev.target.id !== 'account') return;
   ev.preventDefault();
   const form = ev.target;
@@ -591,7 +653,7 @@ document.addEventListener('submit', (ev) => {
   const save = () => {
     preferences = inputs.map((v) => v.value.trim());
     leaveAccount(previousPage);
-    notify('Đã lưu hồ sơ và yêu cầu riêng trong phiên');
+    notify(loggedIn() ? 'Đã lưu hồ sơ. Ghi chú chỉ ở thẻ này.' : 'Đã lưu hồ sơ và ghi chú trong phiên');
   };
   if (Object.keys(profile).every((key) => profile[key] === board.profile[key])) save();
   else run(() => request('profile', 'PUT', profile), save);
@@ -651,7 +713,11 @@ const checkChanges = monitorChanges({
     Date.now() - lastActivity < idleLimit
       ? board
       : null,
-  read: (path) => request(path, 'GET', undefined, AbortSignal.timeout(10000)),
+  async read(path) {
+    const signal = AbortSignal.timeout(10000);
+    const data = await request(path, 'GET', undefined, signal);
+    return path === 'timeline' ? expandBoard(data, signal) : data;
+  },
   update(next, after) {
     checked();
     if (!next) return;
@@ -679,7 +745,7 @@ const checkChanges = monitorChanges({
     );
   },
   failed(error) {
-    if (error.status === 401) return expired(error);
+    if (error.status === 401 || error.code === 'workspace_required') return expired(error);
     checked(true);
   },
 });
@@ -719,4 +785,4 @@ setInterval(() => {
     if (board && page === 0) render();
   }
 }, 15000);
-openSession(true, savedKey());
+boot();

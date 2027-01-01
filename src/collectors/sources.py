@@ -5,10 +5,13 @@ from dataclasses import dataclass
 from datetime import date
 from urllib.parse import urldefrag, urljoin, urlsplit, urlunsplit
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, SoupStrainer, Tag
 
 from .articles import FILE_PATH, displayed_date, title_reason
-from .web import CollectionPolicyError, WebCollector
+from .web import CollectionPolicyError, WebCollector, is_robots, normalize_url
+
+# Facebook, Google, Instagram, Mailchimp, Microsoft and Zalo add these to shared links.
+_TRACKING = {"fbclid", "gclid", "igshid", "mc_cid", "mc_eid", "msclkid", "zarsrc"}
 
 
 @dataclass(frozen=True)
@@ -82,6 +85,58 @@ SOURCES = {
 }
 
 
+def _is_tracking(parameter: str) -> bool:
+    name = parameter.partition("=")[0].casefold()
+    return name in _TRACKING or name.startswith("utm_")
+
+
+def page_url(url: str, source: Source) -> str | None:
+    """Return the normalized address of a page on the source's site.
+
+    Remove the fragment and the tracking parameters that shared links carry, and
+    normalize the default port, the percent-encoding and dot segments. Keep the rest of
+    the query, which can identify an article. Return None for the listing itself, the
+    robots rules, another origin, embedded credentials, a malformed address or a file.
+    """
+    origin = WebCollector.origin(source.listing_url)
+    try:
+        target = urlsplit(normalize_url(urldefrag(url.strip())[0]))
+        if WebCollector.origin(target.geturl()) != origin or FILE_PATH.search(target.path):
+            return None
+        if is_robots(target.geturl()):
+            return None
+    except ValueError:
+        return None
+    query = "&".join(item for item in target.query.split("&") if not _is_tracking(item))
+    page = urlunsplit((*urlsplit(origin)[:2], target.path or "/", query, ""))
+    return page if page != source.listing_url else None
+
+
+def canonical_url(raw: bytes, url: str, source: Source) -> str | None:
+    """Return the page_url of a fetched page, with the trailing slash its site prefers.
+
+    A site can serve one page with and without the slash. Follow the canonical link of
+    the page for this difference only: a wrong link must not join different notices.
+    """
+    page = page_url(url, source)
+    if page is None:
+        return None
+    head = BeautifulSoup(raw, "html.parser", parse_only=SoupStrainer("link"))
+    for link in head.select('link[rel~="canonical" i][href]'):
+        try:
+            named = page_url(urljoin(url, link["href"].strip()), source)
+        except ValueError:
+            continue
+        if named and _without_slash(named) == _without_slash(page):
+            return named
+    return page
+
+
+def _without_slash(page: str) -> str:
+    parts = urlsplit(page)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/")))
+
+
 def _listed_date(anchor: Tag, selector: str | None) -> date | None:
     entry = anchor.css.closest(selector) if selector else None
     if entry is None:
@@ -100,23 +155,14 @@ def discover_links(raw: bytes, url: str, source: Source) -> list[ArticleLink]:
     look like a listing without news.
     """
     soup = BeautifulSoup(raw, "html.parser")
-    origin = WebCollector.origin(source.listing_url)
     found: dict[str, ArticleLink] = {}
     for anchor in soup.select(source.link_selector):
         try:
-            target = urlsplit(urldefrag(urljoin(url, anchor["href"].strip()))[0])
-            if WebCollector.origin(target.geturl()) != origin:
-                continue
+            link = page_url(urljoin(url, anchor["href"].strip()), source)
         except ValueError:
             continue
-        link = urlunsplit((*urlsplit(origin)[:2], target.path or "/", target.query, ""))
         title = unicodedata.normalize("NFC", anchor.get_text(" ", strip=True))
-        if (
-            not title
-            or FILE_PATH.search(target.path)
-            or link in found
-            or link in {url, source.listing_url}
-        ):
+        if link is None or not title or link in found or link == url:
             continue
         found[link] = ArticleLink(
             link, title, title_reason(title), _listed_date(anchor, source.entry_selector)

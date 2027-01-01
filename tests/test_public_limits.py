@@ -1,7 +1,6 @@
 """Check the limits and headers that protect a publicly reachable service."""
 
 import os
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -10,12 +9,11 @@ from threading import Barrier
 
 import pytest
 from fastapi.testclient import TestClient
-from smartnotice.app import api as service
+from smartnotice.app import clients, spaces
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit, client_key
 from smartnotice.app.decisions import demo_decision
-from smartnotice.app.errors import RateLimited
-from smartnotice.app.store import Store
+from smartnotice.app.errors import Busy, RateLimited
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 PROXY = "10.0.0.5"
@@ -23,7 +21,7 @@ PROXY = "10.0.0.5"
 
 def start(client, forwarded=None, **options):
     headers = {"X-Forwarded-For": forwarded} if forwarded else {}
-    return client.post("/v1/sessions", json=options, headers=headers)
+    return client.post("/v1/demo", json={"empty": True} | options, headers=headers)
 
 
 def bearer(response):
@@ -45,7 +43,7 @@ def test_one_address_cannot_take_the_sessions_of_another():
     assert "203.0.113.7" not in refused.text
     assert start(client, "198.51.100.9").status_code == 201
 
-    assert client.delete("/v1/session", headers=bearer(tokens[0])).status_code == 204
+    assert client.delete("/v1/demo", headers=bearer(tokens[0])).status_code == 204
     assert start(client, "203.0.113.7").status_code == 201
 
 
@@ -74,7 +72,7 @@ def test_simultaneous_starts_cannot_exceed_the_limit():
 
     client = TestClient(create_app(predict=predict, clients=ClientLimit(sessions=1)))
     with ThreadPoolExecutor(2) as pool:
-        codes = [r.status_code for r in pool.map(lambda _: start(client, demo=True), range(2))]
+        codes = [r.status_code for r in pool.map(lambda _: start(client, empty=False), range(2))]
     assert sorted(codes) == [201, 429]
 
 
@@ -92,23 +90,23 @@ def test_session_starts_are_limited_even_when_each_session_is_closed():
     client = TestClient(create_app(clients=ClientLimit(starts=3)))
     for _ in range(3):
         token = start(client).json()["token"]
-        client.delete("/v1/session", headers={"Authorization": "Bearer " + token})
+        client.delete("/v1/demo", headers={"Authorization": "Bearer " + token})
     assert start(client).json()["code"] == "rate_limited"
 
 
 def test_a_full_service_does_not_use_up_the_starts_of_a_client(monkeypatch):
-    monkeypatch.setattr(service, "MAX_SESSIONS", 1)
+    monkeypatch.setattr(spaces, "MAX_SESSIONS", 1)
     client = proxied(ClientLimit(starts=1))
     first = start(client, "203.0.113.7")
     codes = {start(client, "198.51.100.9").json()["code"] for _ in range(3)}
     assert codes == {"busy"}
-    client.delete("/v1/session", headers=bearer(first))
+    client.delete("/v1/demo", headers=bearer(first))
     assert start(client, "198.51.100.9").status_code == 201
     assert start(client, "198.51.100.9").status_code == 503
 
 
 def test_a_start_that_loses_the_last_slot_is_not_counted(monkeypatch):
-    monkeypatch.setattr(service, "MAX_SESSIONS", 1)
+    monkeypatch.setattr(spaces, "MAX_SESSIONS", 1)
     together = Barrier(2, timeout=10)
     waited = set()
 
@@ -122,44 +120,37 @@ def test_a_start_that_loses_the_last_slot_is_not_counted(monkeypatch):
     limit = ClientLimit()
     client = TestClient(create_app(predict=predict, clients=limit))
     with ThreadPoolExecutor(2) as pool:
-        codes = [r.status_code for r in pool.map(lambda _: start(client, demo=True), range(2))]
+        codes = [r.status_code for r in pool.map(lambda _: start(client, empty=False), range(2))]
     assert sorted(codes) == [201, 503]
     assert [len(recent) for recent in limit.recent.values()] == [1]
 
 
-def test_a_storage_failure_does_not_count_as_a_start(tmp_path, monkeypatch):
-    store = Store(tmp_path / "w.sqlite3")
-
-    def fail(key_hash):
-        raise sqlite3.OperationalError("locked")
-
-    monkeypatch.setattr(store, "load", fail)
-    client = TestClient(create_app(store=store, clients=ClientLimit(starts=1)))
-    codes = [start(client, key="x" * 32).json()["code"] for _ in range(3)]
-    assert codes == ["storage_unavailable"] * 3
-    assert start(client).status_code == 201
-
-
 def test_a_start_can_replace_a_session_at_every_limit(monkeypatch):
-    monkeypatch.setattr(service, "MAX_SESSIONS", 1)
+    monkeypatch.setattr(spaces, "MAX_SESSIONS", 1)
     client = TestClient(create_app(clients=ClientLimit(sessions=1, starts=2)))
     old = start(client)
     assert start(client).status_code == 429
-    new = start(client, replaces=old.json()["token"], demo=True)
+    new = start(client, replaces=old.json()["token"], empty=False)
     assert new.status_code == 201
     assert client.get("/v1/timeline", headers=bearer(old)).status_code == 401
     assert client.get("/v1/timeline", headers=bearer(new)).status_code == 200
-    # A replacement still counts as a start, or one client could fill the store.
+    # A replacement still counts as a start, because it costs the same work.
     again = start(client, replaces=new.json()["token"])
     assert again.json()["code"] == "rate_limited"
     assert client.get("/v1/timeline", headers=bearer(new)).status_code == 200
 
 
-def test_a_failed_replacement_keeps_the_old_session():
-    client = TestClient(create_app(clients=ClientLimit(sessions=1)))
+def test_a_failed_start_is_not_counted_and_keeps_the_replaced_demo():
+    def broken(row):
+        raise RuntimeError("private-detail")
+
+    client = TestClient(create_app(predict=broken, clients=ClientLimit(sessions=1, starts=2)))
     old = start(client)
-    assert start(client, replaces=old.json()["token"], key="x" * 32).status_code == 404
+    for _ in range(3):
+        failed = start(client, replaces=old.json()["token"], empty=False)
+        assert (failed.status_code, failed.json()["code"]) == (503, "model_unavailable")
     assert client.get("/v1/timeline", headers=bearer(old)).status_code == 200
+    assert start(client, replaces=old.json()["token"]).status_code == 201
 
 
 def test_replacing_a_foreign_or_unknown_session_frees_no_place():
@@ -169,12 +160,6 @@ def test_replacing_a_foreign_or_unknown_session_frees_no_place():
     for token in (other.json()["token"], "unknown"):
         assert start(client, "203.0.113.7", replaces=token).status_code == 429
     assert client.get("/v1/timeline", headers=bearer(other)).status_code == 200
-
-
-def test_guessing_workspace_keys_counts_as_starting_sessions():
-    client = TestClient(create_app(clients=ClientLimit(starts=2)))
-    codes = [start(client, key="x" * 32).status_code for _ in range(3)]
-    assert codes == [404, 404, 429]
 
 
 def test_the_start_window_slides_and_forgets_old_clients():
@@ -206,6 +191,64 @@ def test_a_refused_start_does_not_extend_the_wait():
             limit.admit("a", 0)
     now[0] += 3600
     limit.admit("a", 0)
+
+
+def send(client, opened, forwarded, text="Nộp đơn | K24"):
+    headers = bearer(opened) | {"X-Forwarded-For": forwarded}
+    body = {"kind": "web", "stream": "course", "text": text}
+    return client.post("/v1/notices", json=body, headers=headers)
+
+
+def test_new_demos_do_not_reset_the_hourly_submissions():
+    now = [0.0]
+    client = proxied(ClientLimit(submissions=2, clock=lambda: now[0]))
+    for text in ("Nộp đơn | K24", "Văn bản tự do"):  # Extracting an unusable notice counts too.
+        send(client, start(client, "203.0.113.7"), "203.0.113.7", text)
+    refused = send(client, start(client, "203.0.113.7"), "203.0.113.7")
+    assert (refused.status_code, refused.json()["code"]) == (429, "rate_limited")
+    assert int(refused.headers["Retry-After"]) == 3600
+    assert send(client, start(client, "198.51.100.9"), "198.51.100.9").status_code == 200
+    now[0] = 3600
+    assert send(client, start(client, "203.0.113.7"), "203.0.113.7").status_code == 200
+
+
+def test_repeated_notices_do_not_use_up_the_submissions():
+    client = proxied(ClientLimit(submissions=2))
+    opened = start(client, "203.0.113.7")
+    for _ in range(4):  # A watcher sends its whole folder at every poll.
+        for text in ("Nộp đơn | K24", "Nộp học phí | K24"):
+            assert send(client, opened, "203.0.113.7", text).status_code == 200
+    refused = send(client, opened, "203.0.113.7", "Đăng ký học phần | K24")
+    assert refused.json()["code"] == "rate_limited"
+
+
+def test_a_busy_service_does_not_use_up_the_submissions():
+    limit = ClientLimit(submissions=1)
+    space = spaces.Workspace(tracker=None, client="a")
+    demos = spaces.Spaces(demo_decision, limit)
+    for _ in range(3):
+        with pytest.raises(Busy), demos.one_submission(space), demos.one_extraction(space):
+            raise Busy("full")
+    with demos.one_submission(space), demos.one_extraction(space):
+        assert limit.unfinished == {"a": 1}
+    assert not limit.unfinished
+    with pytest.raises(RateLimited), demos.one_extraction(space):
+        pass
+
+
+def test_unfinished_submissions_are_limited_per_client_and_in_total(monkeypatch):
+    monkeypatch.setattr(clients, "MAX_PENDING", 3)
+    limit = ClientLimit(pending=2)
+    limit.begin("a")
+    limit.begin("a")
+    with pytest.raises(RateLimited):
+        limit.begin("a")
+    limit.begin("b")
+    with pytest.raises(Busy):
+        limit.begin("c")
+    limit.finish("a")
+    limit.begin("c")
+    assert limit.unfinished == {"a": 1, "b": 1, "c": 1}
 
 
 @pytest.mark.parametrize(
@@ -255,6 +298,8 @@ def test_a_public_address_gives_no_proxy_hint(caplog):
     [
         ("SMARTNOTICE_CLIENT_SESSIONS", "sessions", 32, 64),
         ("SMARTNOTICE_CLIENT_STARTS", "starts", 600, 10000),
+        ("SMARTNOTICE_DEMO_SUBMISSIONS", "submissions", 120, 10000),
+        ("SMARTNOTICE_DEMO_PENDING", "pending", 8, 16),
     ],
 )
 def test_the_limits_come_from_the_environment(monkeypatch, name, field, default, highest):
@@ -272,10 +317,18 @@ def test_the_limits_come_from_the_environment(monkeypatch, name, field, default,
         assert value not in str(error.value).split()
 
 
-def test_a_wrong_limit_stops_the_default_service():
+def isolated(tmp_path, **settings):
+    """Return an environment without the operator's settings, database or key."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("SMARTNOTICE_")}
+    env["SMARTNOTICE_STORE"] = str(tmp_path / "workspaces.sqlite3")
+    env["SMARTNOTICE_DATABASE"] = str(tmp_path / "smartnotice.sqlite3")
+    return env | settings
+
+
+def test_a_wrong_limit_stops_the_default_service(tmp_path):
     result = subprocess.run(
-        [sys.executable, "-c", "import smartnotice.app.api"],
-        env=os.environ | {"SMARTNOTICE_CLIENT_SESSIONS": "0"},
+        [sys.executable, "-c", "from smartnotice.app.api import app"],
+        env=isolated(tmp_path, SMARTNOTICE_CLIENT_SESSIONS="0"),
         capture_output=True,
         text=True,
         timeout=60,
@@ -332,11 +385,7 @@ def test_the_api_reference_pages_may_load_their_scripts_when_enabled():
     ("value", "status"), [(None, 404), ("", 404), ("0", 404), ("1", 200), ("yess", None)]
 )
 def test_the_default_service_reads_the_api_reference_setting(tmp_path, value, status):
-    env = os.environ | {
-        "SMARTNOTICE_STORE": str(tmp_path / "workspaces.sqlite3"),
-        "SMARTNOTICE_ACCOUNTS": str(tmp_path / "accounts.sqlite3"),
-    }
-    env.pop("SMARTNOTICE_API_REFERENCE", None)
+    env = isolated(tmp_path)
     if value is not None:
         env["SMARTNOTICE_API_REFERENCE"] = value
     code = (

@@ -24,9 +24,9 @@ Start the dashboard and FastAPI service from the repository root.
 uv run uvicorn smartnotice.app.api:app --no-access-log
 ```
 
-Open [the timeline](http://127.0.0.1:8000/) and open `Đăng ký học phần` to enter `2025` for the admission year. Under `Nguồn tin`, select `Mô phỏng nhận tin` for `Website trường` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, event changes, calendar subscriptions, local watchers, accounts and login, model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
+Open [the timeline](http://127.0.0.1:8000/) and go to `Hộp tin`. Open `Đăng ký học phần` and enter `2025` for the admission year. Under `Nguồn tin`, select `Mô phỏng nhận tin` for `Website trường` to see the registration deadline and eligibility change. The [tracker guide](docs/tracker.md) covers the synthetic demo, event changes, calendar subscriptions, local watchers, accounts and login, the [applicability model](docs/tracker.md#load-the-applicability-model), the optional language model that [turns requirements into questions](docs/tracker.md#turn-requirements-into-questions), model interfaces and Docker setup. The [OpenAPI contract](docs/openapi.json) defines requests and responses.
 
-A timeline belongs to a temporary session unless you save it under a workspace key. The [application design](docs/system-design-2026-12-22.md) plans account-owned timelines, school subscriptions and a mail agent that redacts mail on the student's computer.
+The command above runs a demo that stores nothing. To let users register and keep a timeline, [create a data key file](docs/tracker.md#manage-accounts-and-login) first. The [application design](docs/system-design-2026-12-22.md) plans school subscriptions and a mail agent that redacts mail on the student's computer.
 
 Open the three notebooks with:
 
@@ -108,10 +108,12 @@ Add `--tune-thresholds-on-validation` to `train` to select the thresholds that m
 | `data/interim/` | Redacted notices, reference dates, and sentence offsets |
 | `data/processed/` | Grouped split assignments and silver applicability pairs |
 | `data/annotations/` | Label Studio configuration and canonical annotation examples |
+| `src/agent/` | Read-only mail connectors, local redaction, and preview on the student's computer |
 | `src/collectors/` | Consented local email import, robots-aware HTML collection, and university page adapters |
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |
 | `src/labeling/` | Annotation validation, Label Studio exchange, and audience rules |
+| `src/modeling/` | Audience cues, applicability features, and packaged model loading |
 | `src/app/` | Tracker API, dashboard, timeline, accounts, and source polling |
 | `notebooks/01_data_quality.ipynb` | Missing dates, privacy review, duplicates, and split checks |
 | `notebooks/02_eda.ipynb` | Email/web lengths, sentence counts, and date expressions |

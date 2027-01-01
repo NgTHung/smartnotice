@@ -192,9 +192,9 @@ test('sources distinguish samples and use receipt times, not user edits or ignor
 });
 
 test('check the cursor first and only replace the board when changes arrive', async () => {
-  let board = { changes: [] };
+  let board = { last_change: 0 };
   const paths = [];
-  const next = { changes: [{ seq: 1 }, { seq: 2 }], events: [task] };
+  const next = { last_change: 2, changes: [{ seq: 1 }, { seq: 2 }], events: [task] };
   const check = monitorChanges({
     current: () => board,
     read: async (path) => {
@@ -214,7 +214,7 @@ test('check the cursor first and only replace the board when changes arrive', as
 });
 
 test('ignore overlapping reads and stale results after user edits or session switches', async () => {
-  let board = { changes: [{ seq: 4 }] };
+  let board = { last_change: 4 };
   const paths = [];
   const deferred = Promise.withResolvers();
   const check = monitorChanges({
@@ -237,7 +237,7 @@ test('ignore overlapping reads and stale results after user edits or session swi
 });
 
 test('retry a failed timeline read from the same cursor and protect an open editor', async () => {
-  let board = { changes: [{ seq: 2 }] };
+  let board = { last_change: 2 };
   const paths = [];
   const errors = [];
   const check = monitorChanges({
@@ -277,4 +277,21 @@ test('school dates follow the tracker priority and discard stale local dates', (
     schoolEvent({ ...source, start: null, event_date: null, source_status: 'postponed' }, edit).day,
     null
   );
+});
+
+test('discarded history reloads the board from the server cursor', async () => {
+  const board = {last_change: 9, changes: []};
+  const next = {last_change: 10, events: []};
+  let updated;
+  await monitorChanges({
+    current: () => board,
+    read: async path => {
+      if (path === 'timeline') return next;
+      assert.equal(path, 'changes?after=9');
+      throw Object.assign(new Error(), {code:'history_removed', status:410});
+    },
+    update: data => { updated = data; },
+    failed: assert.fail,
+  })();
+  assert.equal(updated, next);
 });

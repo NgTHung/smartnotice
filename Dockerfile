@@ -5,16 +5,19 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 ENV UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
 COPY pyproject.toml uv.lock README.md .python-version ./
-RUN uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-dev --extra ml --no-install-project
 COPY src/ src/
-RUN uv sync --locked --no-dev --no-editable
+RUN uv sync --locked --no-dev --extra ml --no-editable
 
 FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+# LightGBM needs the OpenMP runtime, which the slim image lacks.
+RUN apt-get update && apt-get install -y --no-install-recommends libgomp1 \
+  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/.venv .venv
 RUN mkdir /data && chown 10001:10001 /data
 ENV PATH=/app/.venv/bin:$PATH PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 \
-  SMARTNOTICE_STORE=/data/workspaces.sqlite3 SMARTNOTICE_ACCOUNTS=/data/accounts.sqlite3
+  SMARTNOTICE_STORE=/data/workspaces.sqlite3 SMARTNOTICE_DATABASE=/data/smartnotice.sqlite3
 USER 10001:10001
 EXPOSE 8000
 HEALTHCHECK --interval=20s --timeout=4s --start-period=10s --retries=3 \

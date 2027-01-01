@@ -5,22 +5,24 @@ import logging
 import math
 import os
 import traceback
-from collections import Counter
+from collections import Counter, OrderedDict, deque
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
-from threading import Event, Lock, Thread
+from threading import BoundedSemaphore, Event, Lock, RLock, Thread
 from time import monotonic
 
 import httpx
-from smartnotice.collectors.articles import NoticeRejected, parse_article
+from smartnotice.collectors.articles import Article, NoticeRejected, parse_article
 from smartnotice.collectors.sources import (
     SOURCES,
     ArticleLink,
     Source,
+    canonical_url,
     discover_links,
     next_listing,
+    page_url,
 )
 from smartnotice.collectors.web import (
     ROBOTS_SECONDS,
@@ -28,12 +30,14 @@ from smartnotice.collectors.web import (
     RobotsDenied,
     UnsupportedContentError,
     WebCollector,
+    is_robots,
 )
 from smartnotice.preprocessing.pipeline import prepare_text
 from smartnotice.preprocessing.privacy import PrivacyRules
 from smartnotice.schemas import Notice
 
 from .contracts import FeedState, WebInput
+from .errors import Busy, InvalidInput, PageRejected, PageUnavailable, RateLimited
 from .extraction import MAX_TEXT, NoticeTooLong, prepare_input
 
 DAY = ROBOTS_SECONDS
@@ -45,6 +49,12 @@ MAX_ARTICLES = 15
 MAX_PAGES = 30
 # An outage or a changed layout needs this many pages as evidence.
 MIN_EVIDENCE = 3
+PAGE_WAIT = 25  # Seconds a submitted page may wait before its last request starts.
+PAGE_FRESH = 600  # Seconds during which a page read earlier answers a submission.
+PAGE_READS = 60  # Submitted pages requested from one source in an hour.
+CLIENT_READS = 20  # The share of PAGE_READS that one client can use.
+PAGE_READERS = 4  # Readers of one source. Each occupies a worker thread of the service.
+ROBOTS_PAUSE = 60  # Seconds without a request after robots.txt could not be read.
 _LAYOUT = {"body_selector_mismatch", "title_selector_mismatch"}
 logger = logging.getLogger(__name__)
 
@@ -80,6 +90,7 @@ class FeedStatus:
     starting means that no poll has finished. stale keeps earlier notices after a
     failure, while error has none. blocked means that robots rules exclude the
     source. code names the failure, and skipped counts unusable pages by reason.
+    paused_until is set while no request may be sent, whoever caused the pause.
     """
 
     state: FeedState
@@ -87,6 +98,7 @@ class FeedStatus:
     last_success: datetime | None
     notices: int
     skipped: dict[str, int]
+    paused_until: datetime | None = None
 
 
 @dataclass
@@ -94,8 +106,9 @@ class _Page:
     link: ArticleLink
     tried: int = 0
     misses: int = 0
-    reason: str | None = None
+    reason: str | None = None  # Why the poller's last check found no usable text.
     notice: FeedNotice | None = None
+    doubted: bool = False  # A submission failed to read this page after that check.
 
 
 class _Stopped(Exception):
@@ -106,12 +119,48 @@ class _LayoutChanged(ValueError):
     """Report a listing or a set of articles that no longer match the selectors."""
 
 
+class _RobotsUnreadable(ValueError):
+    """Report a robots.txt that arrived damaged or too large."""
+
+
 class _FeedCollector(WebCollector):
+    """Share one request schedule between the poller and submitted pages.
+
+    turn admits one fetch at a time. A submission holds it and sets deadline, after
+    which no further request may start. requested tells whether a page request started
+    since the holder of the turn cleared it; reading the robots rules does not count.
+    """
+
     def __init__(self, client: httpx.Client, stop: Event) -> None:
         super().__init__(client)
         self.stop = stop
+        self.turn = RLock()
+        self.deadline: float | None = None
+        self.requested = False
+
+    def _get(self, url: str, *, html_only: bool = False) -> httpx.Response:
+        # A page can redirect here. Its failure would look like missing robots rules.
+        if html_only and is_robots(url):
+            raise CollectionPolicyError("The robots rules are not a page")
+        try:
+            response = super()._get(url, html_only=html_only)
+        except (Busy, _Stopped):  # The wait before the request ended it.
+            raise
+        except Exception as exc:
+            self.requested |= html_only
+            if not html_only and isinstance(exc, ValueError):
+                raise _RobotsUnreadable from exc
+            raise
+        self.requested |= html_only
+        return response
+
+    def fetch(self, url: str, *, allowed_origin: str | None = None) -> tuple[bytes, str]:
+        with self.turn:
+            return super().fetch(url, allowed_origin=allowed_origin)
 
     def _pause(self, seconds: float) -> None:
+        if self.deadline is not None and monotonic() + seconds > self.deadline:
+            raise Busy("The school site is slow. Retry shortly.")
         if self.stop.wait(seconds):
             raise _Stopped
 
@@ -130,12 +179,39 @@ def _retry_after(exc: Exception) -> float:
     return min(max(delay, 0), DAY)
 
 
+def _whole_seconds(wait: float) -> int:
+    """Round a wait up. Float error in clock arithmetic must not add a second."""
+    return max(1, math.ceil(round(wait, 3)))
+
+
 def _site_wide(exc: Exception) -> bool:
     """Report whether a failed page means that the whole cycle must stop."""
     if not isinstance(exc, httpx.HTTPStatusError):
         return False
     robots = exc.request.url.path == "/robots.txt"
     return robots or exc.response.status_code == 429 or _retry_after(exc) > 0
+
+
+def _pause_after(exc: Exception, interval: float) -> float:
+    """Return how long a failure stops all requests to the site, or zero.
+
+    A server error for robots.txt is often short, so it must not stop submissions for a
+    whole interval. The poller adds its own delay after a failed cycle.
+    """
+    if _site_wide(exc):
+        brief = exc.response.status_code >= 500
+        return _retry_after(exc) or (ROBOTS_PAUSE if brief else interval)
+    unreachable = isinstance(exc, httpx.RequestError) and is_robots(str(exc.request.url))
+    return ROBOTS_PAUSE if unreachable or isinstance(exc, _RobotsUnreadable) else 0
+
+
+def _missing(exc: Exception) -> bool:
+    """Report whether the site answered that an article does not exist."""
+    return (
+        isinstance(exc, httpx.HTTPStatusError)
+        and exc.response.status_code in (404, 410)
+        and exc.request.url.path != "/robots.txt"
+    )
 
 
 def _classify(exc: Exception) -> str:
@@ -157,9 +233,62 @@ def _classify(exc: Exception) -> str:
     return "internal"
 
 
+def _stream(page: str) -> str:
+    return "feed-" + hashlib.sha256(page.encode()).hexdigest()[:20]
+
+
+def _prepare(
+    raw: bytes, source: Source, url: str, listed_date: date | None = None
+) -> tuple[Article, str, Notice]:
+    """Return the article, its stream and the redacted notice, or raise NoticeRejected.
+
+    url is the address after redirects. With the canonical link of the page, it names
+    the stream, so that a page has one stream however it was reached.
+    """
+    page = canonical_url(raw, url, source)
+    if page is None:  # A removed article can redirect to the listing.
+        raise NoticeRejected("body_selector_mismatch")
+    article = parse_article(raw, source, listed_date=listed_date)
+    if len(article.text) > MAX_TEXT:
+        raise NoticeRejected("too_long")
+    stream = _stream(page)
+    try:
+        notice = prepare_input(WebInput(kind="web", stream=stream, text=article.text))
+    except NoticeTooLong as exc:
+        raise NoticeRejected("too_long") from exc
+    return article, stream, notice
+
+
+def _location(exc: Exception) -> str:
+    """Name the type and code location of a fault. Its message can quote page text."""
+    frame = traceback.extract_tb(exc.__traceback__)[-1]
+    return f"{type(exc).__name__} at {frame.filename}:{frame.lineno}"
+
+
+def _refusal(exc: Exception) -> str:
+    """Explain an unusable submitted page without quoting it."""
+    code = _classify(exc)
+    if code == "robots_denied":
+        return "The site does not allow automated reading of this page. Paste its text instead."
+    if code == "personal_roster":
+        return "This page lists students, so it cannot be imported."
+    if code == "too_long":
+        return "This page is too long. Paste the part that concerns you."
+    if _missing(exc):
+        return "The site has no page at this address."
+    return "No student notice could be read from this page. Paste its text instead."
+
+
 @dataclass
 class _SourceFeed:
-    """Poll one source from a single thread. Readers take the lock."""
+    """Poll one source from a single thread. Readers take the lock.
+
+    Submitted pages use the same collector. Its turn orders the requests and guards
+    quiet_until. The lock guards reads and recent, which holds submitted pages by
+    address, oldest first.
+    readers bounds the submissions that read a page or wait for their turn, so a slow
+    site cannot block the others.
+    """
 
     name: str
     source: Source
@@ -172,6 +301,147 @@ class _SourceFeed:
     last_success: datetime | None = None
     failures: int = 0
     turn: int = 0
+    quiet_until: float = 0  # No request may start before this time.
+    reads: deque[tuple[float, str]] = field(default_factory=deque)  # Time and client.
+    readers: BoundedSemaphore = field(default_factory=lambda: BoundedSemaphore(PAGE_READERS))
+    recent: OrderedDict[str, tuple[float, str, Notice]] = field(default_factory=OrderedDict)
+
+    def read_page(self, url: str, client: str) -> tuple[str, Notice]:
+        """Return the stream and notice of a normalized URL, or raise a tracker error."""
+        held = self.held(url)
+        if held:
+            return held
+        # A refusal must not occupy a reader, or one client could block the others.
+        self._check_quiet()
+        self._check_reads(client)
+        if not self.readers.acquire(blocking=False):
+            raise Busy("Other pages of this school are being read. Retry shortly.")
+        try:
+            return self._read_in_turn(url, client)
+        finally:
+            self.readers.release()
+
+    def _read_in_turn(self, url: str, client: str) -> tuple[str, Notice]:
+        if not self.collector.turn.acquire(timeout=PAGE_WAIT):
+            raise Busy("The school site is slow. Retry shortly.")
+        try:
+            held = self.held(url)  # Another reader may have finished this page.
+            if held:
+                return held
+            self._check_quiet()
+            self._check_reads(client, count=True)
+            self.collector.requested = False
+            self.collector.deadline = monotonic() + PAGE_WAIT
+            try:
+                return self._read(url)
+            finally:
+                self.collector.deadline = None
+                if not self.collector.requested:
+                    with self.lock:
+                        self.reads.pop()
+        finally:
+            self.collector.turn.release()
+
+    def held(self, url: str) -> tuple[str, Notice] | None:
+        """Return the newest copy of a page if it was read within PAGE_FRESH seconds."""
+        with self.lock:
+            page = self.pages.get(url)
+            if page is None or (page.notice is None and page.reason in {None, "duplicate"}):
+                page = self._redirected(_stream(url))
+            # The poller drops the copies here that its own later check replaces, so a
+            # copy under another address of the same page is newer than the poller's.
+            found = self.recent.get(url)
+            if found is None and page and page.notice:
+                same = (held for held in self.recent.values() if held[1] == page.notice.stream)
+                found = next(same, None)
+            if found and monotonic() - found[0] < PAGE_FRESH:
+                return found[1:]
+            # A failed or rejected check means that this copy may be outdated.
+            if page is None or page.notice is None or page.notice.removed:
+                return None
+            if page.reason or page.doubted:
+                return None
+            age = (datetime.now(UTC) - page.notice.checked_at).total_seconds()
+            return (page.notice.stream, page.notice.notice) if age < PAGE_FRESH else None
+
+    def _redirected(self, stream: str) -> _Page | None:
+        """Find the listed page that holds the notice of this stream."""
+        pages = self.pages.values()
+        return next((p for p in pages if p.notice and p.notice.stream == stream), None)
+
+    def _check_quiet(self) -> None:
+        wait = self.quiet_until - monotonic()
+        if wait > 0:
+            raise PageUnavailable(_whole_seconds(wait))
+
+    def _check_reads(self, client: str, *, count: bool = False) -> None:
+        """Raise RateLimited above an hourly limit, or count one more read."""
+        now = monotonic()
+        with self.lock:
+            while self.reads and self.reads[0][0] <= now - 3600:
+                self.reads.popleft()
+            own = [read_at for read_at, reader in self.reads if reader == client]
+            if len(own) >= CLIENT_READS:
+                detail = "Too many pages of this school were requested from this network."
+                raise RateLimited(detail + " Retry later.", _whole_seconds(own[0] + 3600 - now))
+            if len(self.reads) >= PAGE_READS:
+                wait = _whole_seconds(self.reads[0][0] + 3600 - now)
+                detail = "Too many pages of this school were requested."
+                raise RateLimited(detail + " Retry later.", wait)
+            if count:
+                self.reads.append((now, client))
+
+    def _read(self, url: str) -> tuple[str, Notice]:
+        final = url
+        try:
+            raw, final = self._fetch(url)
+            _, stream, notice = _prepare(raw, self.source, final)
+        except _Stopped:
+            raise Busy("The service is stopping. Retry shortly.") from None
+        except (httpx.HTTPError, ValueError) as exc:
+            if _pause_after(exc, self.interval):
+                raise PageUnavailable(_whole_seconds(self.quiet_until - monotonic())) from exc
+            if isinstance(exc, httpx.HTTPError):  # Names the page that failed after redirects.
+                final = str(exc.request.url)
+            self._doubt(url, final)
+            if isinstance(exc, httpx.HTTPError) and not _missing(exc):
+                raise PageUnavailable from exc
+            if _classify(exc) == "invalid_response":  # A damaged response or a fault here.
+                logger.warning("%s: %s in a submitted page", self.name, _location(exc))
+            raise PageRejected(_refusal(exc)) from exc
+        self._replace_recent(url, stream)
+        now = monotonic()
+        with self.lock:
+            for address in {url, page_url(final, self.source)}:
+                self.recent[address] = now, stream, notice
+                self.recent.move_to_end(address)
+            # PAGE_READS bounds the copies that are still fresh.
+            while self.recent and next(iter(self.recent.values()))[0] <= now - PAGE_FRESH:
+                self.recent.popitem(last=False)
+        return stream, notice
+
+    def _replace_recent(self, url: str, *streams: str) -> None:
+        """Drop the submitted copies of a page that was just checked, under all addresses."""
+        with self.lock:
+            streams = {*streams, self.recent.get(url, (0, None, None))[1]} - {None}
+            for address in [a for a, held in self.recent.items() if held[1] in streams]:
+                del self.recent[address]
+
+    def _doubt(self, url: str, final: str) -> None:
+        """Stop using earlier copies of a page that failed under any of its addresses.
+
+        The listing keeps its notice, and the status keeps describing the last poll.
+        """
+        addresses = {address for a in (url, final) if (address := page_url(a, self.source))}
+        with self.lock:
+            streams = {_stream(address) for address in addresses}
+            streams |= {self.recent[a][1] for a in addresses if a in self.recent}
+            for page in self.pages.values():
+                listed = page.link.url in addresses
+                if page.notice and (listed or page.notice.stream in streams):
+                    page.doubted = True
+                    streams.add(page.notice.stream)
+        self._replace_recent(url, *streams)
 
     def notices(self) -> list[FeedNotice]:
         with self.lock:
@@ -182,10 +452,15 @@ class _SourceFeed:
             held = sum(page.notice is not None for page in self.pages.values())
             state = "stale" if self.state == "error" and held else self.state
             skipped = Counter(page.reason for page in self.pages.values() if page.reason)
-            return FeedStatus(state, self.code, self.last_success, held, dict(skipped))
+            left = self.quiet_until - monotonic()
+            paused = datetime.now(UTC) + timedelta(seconds=left) if left > 0 else None
+            return FeedStatus(state, self.code, self.last_success, held, dict(skipped), paused)
 
     def poll(self) -> float:
-        """Run one cycle and return the seconds to wait before the next."""
+        """Run one cycle and return the seconds to wait before the next.
+
+        A pause ends the cycle without a failure, and the next one starts after it.
+        """
         listed = False
         try:
             links = self._listed()
@@ -194,6 +469,9 @@ class _SourceFeed:
             self._read_articles()
         except _Stopped:
             raise
+        except PageUnavailable as exc:  # Only _check_quiet raises it here.
+            logger.info("%s: paused", self.name)
+            return exc.retry_after
         except Exception as exc:  # A source must survive any failure of its site.
             return self._failed(exc, listed)
         with self.lock:
@@ -204,11 +482,7 @@ class _SourceFeed:
     def _failed(self, exc: Exception, listed: bool) -> float:
         code = _classify(exc)
         if code == "internal":
-            # The message can quote page text, so log the type and location only.
-            frame = traceback.extract_tb(exc.__traceback__)[-1]
-            logger.error(
-                "%s: %s at %s:%s", self.name, type(exc).__name__, frame.filename, frame.lineno
-            )
+            logger.error("%s: %s", self.name, _location(exc))
         else:
             logger.warning("%s: %s", self.name, code)
         with self.lock:
@@ -223,13 +497,22 @@ class _SourceFeed:
         return max(delay, _retry_after(exc), self.interval)
 
     def _fetch(self, url: str) -> tuple[bytes, str]:
-        try:
-            return self.collector.fetch(url, allowed_origin=self.source.listing_url)
-        except Exception:
-            # The owner may close the client while a request runs. That is no site failure.
-            if self.collector.stop.is_set():
-                raise _Stopped from None
-            raise
+        """Fetch one page, or raise PageUnavailable during a pause.
+
+        A pause is recorded before the turn ends, so no waiting reader can send one
+        more request. A shorter pause never replaces a longer one.
+        """
+        with self.collector.turn:
+            self._check_quiet()
+            try:
+                return self.collector.fetch(url, allowed_origin=self.source.listing_url)
+            except Exception as exc:
+                # The owner may close the client while a request runs. That is no site failure.
+                if self.collector.stop.is_set():
+                    raise _Stopped from None
+                if pause := _pause_after(exc, self.interval):
+                    self.quiet_until = max(self.quiet_until, monotonic() + pause)
+                raise
 
     def _listed(self) -> list[ArticleLink]:
         """Return the newest eligible links, reading older listing pages when few exist.
@@ -286,11 +569,17 @@ class _SourceFeed:
         errors: list[Exception] = []
         outages = 0
         for page in pages:
+            tried = page.tried
+            known = [page.notice.stream] if page.notice else []
             self.turn += 1
             page.tried = self.turn
             try:
-                raw, _ = self._fetch(page.link.url)
+                raw, final = self._fetch(page.link.url)
+            except PageUnavailable:
+                page.tried = tried  # Nothing was requested, so the page keeps its place.
+                raise
             except (httpx.HTTPError, ValueError) as exc:
+                self._replace_recent(page.link.url, *known)
                 missing = self._missed(page, exc)
                 errors.append(exc)
                 outages += isinstance(exc, httpx.HTTPError) and not missing
@@ -298,8 +587,10 @@ class _SourceFeed:
                     raise
                 continue
             page.misses = 0
+            address = canonical_url(raw, final, self.source)
+            self._replace_recent(page.link.url, *known, *([_stream(address)] if address else []))
             try:
-                self._publish(page, raw)
+                self._publish(page, raw, final)
             except ValueError as exc:
                 with self.lock:
                     page.reason = _classify(exc)
@@ -312,11 +603,7 @@ class _SourceFeed:
 
     def _missed(self, page: _Page, exc: Exception) -> bool:
         """Record a failed request and return whether the site reports the article missing."""
-        missing = (
-            isinstance(exc, httpx.HTTPStatusError)
-            and exc.response.status_code in (404, 410)
-            and exc.request.url.path != "/robots.txt"
-        )
+        missing = _missing(exc)
         page.misses = page.misses + 1 if missing else 0
         with self.lock:
             page.reason = _classify(exc)
@@ -324,19 +611,20 @@ class _SourceFeed:
                 page.notice = replace(page.notice, removed=True)
         return missing
 
-    def _publish(self, page: _Page, raw: bytes) -> None:
+    def _publish(self, page: _Page, raw: bytes, final: str) -> None:
         """Store the notice of a fetched page, or raise ValueError for an unusable one."""
-        article = parse_article(raw, self.source, listed_date=page.link.listed_date)
-        if len(article.text) > MAX_TEXT:
-            raise NoticeRejected("too_long")
-        stream = "feed-" + hashlib.sha256(page.link.url.encode()).hexdigest()[:20]
-        try:
-            notice = prepare_input(WebInput(kind="web", stream=stream, text=article.text))
-        except NoticeTooLong as exc:
-            raise NoticeRejected("too_long") from exc
+        link = page.link
+        article, stream, notice = _prepare(raw, self.source, final, link.listed_date)
         title, _, _ = prepare_text(article.title, PrivacyRules())
         old, now = page.notice, datetime.now(UTC)
-        if old is None:
+        twin = self._redirected(stream)
+        if twin not in (None, page):
+            if twin.reason is None and not twin.doubted:
+                with self.lock:
+                    page.notice = None  # Its former address leads to the other page now.
+                raise NoticeRejected("duplicate")
+            old = twin.notice  # That link fails now, so this one continues its notice.
+        elif old is None:
             # Different notices can share a short body, so a repost needs the same title too.
             others = (other.notice for other in self.pages.values() if other.notice)
             repost = (title, notice.text)
@@ -358,11 +646,13 @@ class _SourceFeed:
             checked_at=now,
         )
         with self.lock:
-            page.notice, page.reason = current, None
+            if twin:
+                twin.notice = None
+            page.notice, page.reason, page.doubted = current, None, False
 
 
 class WebFeed:
-    """Share the latest public notices of several sources between all sessions.
+    """Share the latest public notices of several sources between all visitors.
 
     Each source has one thread, its own request spacing and its own failure delay.
     Notices live in memory only, and a restart reads them again. A failure or an
@@ -416,6 +706,26 @@ class WebFeed:
     def status(self, name: str) -> FeedStatus:
         """Return the current state. Raise KeyError for an unknown source."""
         return self._feeds[name].status()
+
+    def read_page(self, url: str, client: str) -> tuple[str, Notice]:
+        """Read one page of a followed source now and return its stream and notice.
+
+        client names who asks, for the hourly limit of CLIENT_READS pages per source.
+
+        The page follows the robots rules, request spacing and selectors of its source.
+        A copy read within PAGE_FRESH seconds is returned without a request. The notice
+        has no reference date, because nobody verified the date on the page.
+
+        Raise InvalidInput for any other address, before a request. Raise PageRejected
+        for an unusable page, PageUnavailable for a failing site, RateLimited above
+        CLIENT_READS or PAGE_READS an hour, and Busy when the wait or PAGE_READERS is
+        exceeded.
+        """
+        for feed in self._feeds.values():
+            page = page_url(url, feed.source)
+            if page:
+                return feed.read_page(page, client)
+        raise InvalidInput("This address is not a notice page of a followed school site")
 
     def poll(self, name: str) -> float:
         """Read one source now and return the seconds to wait before the next poll.

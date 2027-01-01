@@ -1,4 +1,4 @@
-import { btn, icon, show, sources } from './ui.js';
+import { btn, el, icon, show, sources } from './ui.js';
 import { request } from './api.js';
 import {
   anchor,
@@ -108,7 +108,20 @@ function schoolNotice(notice) {
   return `<li>${noticeLink(notice.url, notice.title)}<br><small>${esc(facts.join(' · '))}</small></li>`;
 }
 
-export async function schoolNotices() {
+export function addNotice(submit) {
+  show('Thêm thông báo', `<form id="notice" class="stack">
+    <p class="hint">Chỉ nhập thông báo web công khai hoặc dữ liệu mẫu. Nội dung có thể được gửi đến dịch vụ AI khi bạn yêu cầu tạo câu hỏi. Không dán thư riêng.</p>
+    <label class="field">Mã luồng tin<input name="stream" value="course" required maxlength="64" pattern="[a-z0-9_\\-]+"></label>
+    <small>Giữ nguyên mã luồng và tên hoạt động để cập nhật việc đã có.</small>
+    <label class="field">Nội dung<textarea name="text" required rows="5" maxlength="16000" placeholder="Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle"></textarea></label>
+    <button class="primary">Thêm vào lịch</button></form>`);
+  el('#notice').onsubmit = event => {
+    event.preventDefault();
+    submit({kind:'web', ...Object.fromEntries(new FormData(event.target))});
+  };
+}
+
+export async function schoolNotices(submit) {
   const schools = await request('sources');
   const sections = await Promise.all(schools.map(async (school) => {
     const notices = await request('sources/' + encodeURIComponent(school.id) + '/notices');
@@ -123,8 +136,16 @@ export async function schoolNotices() {
       ${notices.length ? '<ul class="stack">' + notices.map(schoolNotice).join('') + '</ul>' : '<p>Chưa có thông báo.</p>'}</section>`;
   }));
   show('Thông báo từ trường', schools.length
-    ? '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Tin này không tự thêm vào lịch.</p>' + sections.join('')
+    ? `<form id="readPage" class="stack">
+        <label class="field">Địa chỉ thông báo từ trang trường được hỗ trợ<input name="url" type="url" maxlength="2000" required placeholder="https://"></label>
+        <button class="primary">Đọc trang và thêm vào lịch</button><p role="status"></p></form>` +
+      '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Tin này không tự thêm vào lịch.</p>' + sections.join('')
     : '<p class="hint">Máy chủ chưa theo dõi trang thông báo nào.</p>');
+  if (schools.length) el('#readPage').onsubmit = event => {
+    event.preventDefault();
+    el('#readPage [role=status]').textContent = 'Đang đọc trang…';
+    submit({kind:'url', url:event.target.elements.url.value.trim()});
+  };
 }
 
 export function feeds(board, automatic, lastCheck) {
@@ -137,6 +158,7 @@ export function feeds(board, automatic, lastCheck) {
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
  <div class="actions">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
+ ${btn('addNotice', 'Thêm thông báo', 'box')}
  ${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
  <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a></div>
  </section></div>`;

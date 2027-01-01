@@ -293,10 +293,57 @@ export function reviewMail(e, save) {
     });
   };
 }
-export function detail(e, changes, answer, seq) {
-  const task = e.task,
-    personal = !task,
-    ask = task?.question && !e.done;
+const choices = {yes: 'Có', no: 'Không', unsure: 'Chưa chắc'};
+
+function questions(task) {
+  const {question, checklist, confirmation, decision} = task;
+  let html = '';
+  if (question && question.field !== 'applies') {
+    const input = question.options.length
+      ? `<select name="value" required><option value="">Chọn</option>${question.options.map(option =>
+          `<option value="${esc(option.value)}">${esc(option.label)}</option>`).join('')}</select>`
+      : '<input name="value" type="number" min="1900" max="2100" required>';
+    html += `<form id="answer" class="stack"><label class="field">${esc(question.prompt)}${input}</label>
+      <small>Câu trả lời cập nhật hồ sơ và áp dụng cho toàn bộ lịch.</small>
+      <button class="primary">Đánh giá lại</button></form>`;
+  }
+  if (task.checklist_available) {
+    html += `<p class="hint">Tạo câu hỏi bằng AI sẽ gửi nội dung thông báo web đến dịch vụ AI. Hồ sơ, thư và câu trả lời được giữ lại trên máy chủ.</p>
+      ${btn('makeChecklist', 'Tạo câu hỏi theo điều kiện', 'box')}`;
+  }
+  if (checklist && !checklist.outdated && !['yes', 'no'].includes(confirmation) &&
+      (decision.label === 'UNCLEAR' || decision.provider === 'student-checklist')) {
+    const fields = checklist.items.map((item, i) => {
+      const known = task.profile_answers[item.id];
+      const routes = checklist.routes.flatMap((route, index) => route.includes(item.id) ? [index + 1] : []);
+      return `<label class="field">${i+1}. ${esc(item.question)}
+        ${checklist.routes.length > 1 ? '<small>Nhóm ' + routes.join(', ') + '</small>' : ''}
+        <small>“${esc(item.quote)}”</small><select name="${esc(item.id)}">
+        <option value="">${known ? choices[known] + ' (theo hồ sơ)' : 'Chưa trả lời'}</option>
+        ${Object.entries(choices).map(([key, text]) =>
+          `<option value="${key}" ${checklist.answers[item.id] === key ? 'selected' : ''}>${text}</option>`).join('')}
+        </select></label>`;
+    });
+    html += `<form id="checklist" class="stack"><h3>Câu hỏi do AI soạn</h3>
+      ${checklist.routes.length > 1 ? '<p>Bạn cần đáp ứng đầy đủ một trong các nhóm điều kiện.</p>' : ''}
+      ${fields.join('')}<button class="primary">Lưu câu trả lời</button></form>`;
+  }
+  if (decision.provider === 'mail-recipient') {
+    html += '<p>Việc này áp dụng vì thư được gửi cho bạn.</p>';
+  }
+  if (task.prediction) html += '<small>Dự đoán ban đầu · ' + labels[verdicts.indexOf(task.prediction.label)] + '</small>';
+  if (confirmation) html += '<p>Bạn đã trả lời · ' + choices[confirmation] + '</p>';
+  if (decision.label === 'UNCLEAR' || confirmation || ['mail-recipient', 'student-checklist'].includes(decision.provider)) {
+    const prompt = question?.field === 'applies' ? question.prompt : 'Việc này có áp dụng cho bạn không?';
+    html += `<p>${esc(prompt)}</p><div class="syncActions">
+      ${Object.entries(choices).map(([key, label]) =>
+        btn('confirm:' + key, decision.provider === 'mail-recipient' && key === 'no' ? 'Không áp dụng cho tôi' : label, 'box')).join('')}</div>`;
+  }
+  return html;
+}
+
+export function detail(e, changes, submit, seq) {
+  const task = e.task, personal = !task;
   const date = e.day ? days[weekday(e.day)] + ', ' + fmt(e.day) : 'Chưa rõ ngày';
   const time = timeLabel(e);
   const location = personal ? e.where : mailLocation(e);
@@ -329,13 +376,13 @@ export function detail(e, changes, answer, seq) {
    .join('')}
  <div class="spread">${badge(e)}<small>${esc(e.who)}</small></div>
  <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · Độ tin cậy phân loại ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.edited.includes(dateKeys[e.kind]) ? ' · Bạn đã sửa ngày' : ''}</small>
- ${result(e) === 1 ? '<p class="hint">' + esc(reasonToCheck(e)) + '</p>' : ''}
- ${ask ? '<form id="answer"><div class="row"><label class="field">Năm nhập học<input name="cohort" type="number" required min="1900" max="2100"></label><button class="primary">Đánh giá lại</button></div><small>Áp dụng cho toàn bộ lịch trong phiên.</small></form>' : ''}
+ ${e.condition ? '<p class="hint">' + esc(e.condition) + '</p>' : ''}
+ ${!e.done ? questions(task) : ''}
  `
  }
  ${e.corrected ? '<div class="row mailMark">' + icon('check') + 'Bạn đã cập nhật chi tiết trong phiên</div>' : ''}
  ${disclosure(e)}
- ${task?.basis ? '<details class="notice"><summary>Thông báo trước đó</summary><div class="noticeText">' + evidence(task.basis) + '</div></details>' : ''}
+ ${task?.basis.map(basis => '<details class="notice"><summary>Thông báo trước đó</summary><div class="noticeText">' + evidence(basis) + '</div></details>').join('') || ''}
  ${task?.suggestion ? '<div class="hint">Thông báo này cập nhật “' + esc(task.suggestion.action) + '”? Gộp để áp dụng thay đổi và giữ lịch sử cả hai việc.<div class="syncActions">' + btn('merge:' + e.id, 'Gộp thông báo', 'primary') + btn('separate:' + e.id, 'Giữ riêng', 'box') + '</div></div>' : ''}
  ${
    personal
@@ -355,13 +402,26 @@ export function detail(e, changes, answer, seq) {
  ${task && !e.day ? `<div class="manage">${btn('addDate:' + e.id, 'Bổ sung ngày', 'soft')}${statusButtons(e)}</div>` : ''}
  <div class="actions detailButtons">${personal
    ? btn('remove:' + e.id, 'Xóa', 'trash')
-   : btn('chooseMerge:' + e.id, 'Gộp với công việc khác', 'box')}
+   : btn('removeTask:' + e.id, 'Xóa', 'trash') + btn('chooseMerge:' + e.id, 'Gộp với công việc khác', 'box')}
  ${btn('edit:' + e.id, icon('edit') + 'Chỉnh sửa', 'primary')}</div>`
   );
-  if (ask)
-    el('#answer').onsubmit = (ev) => {
-      ev.preventDefault();
-      answer(e, Number(ev.target.cohort.value));
+  const answer = el('#answer'), checklist = el('#checklist');
+  if (answer) answer.onsubmit = ev => {
+    ev.preventDefault();
+    const field = task.question.field, value = answer.elements.value.value;
+    submit('answer', 'POST', {field, value: field === 'cohort' ? Number(value) : value});
+  };
+  if (checklist) checklist.onsubmit = ev => {
+    ev.preventDefault();
+    const answers = Object.fromEntries([...new FormData(checklist)].filter(([, value]) => value));
+    submit('checklist', 'PUT', {checklist:task.checklist.id, answers});
+  };
+  for (const button of document.querySelectorAll('dialog [data-act^="confirm:"], dialog [data-act="makeChecklist"]'))
+    button.onclick = ev => {
+      ev.stopPropagation();
+      const value = button.dataset.act.split(':')[1];
+      if (value) submit('answer', 'POST', {field:'applies', value});
+      else submit('checklist', 'POST', {});
     };
   if (seq) el('dialog .selected')?.scrollIntoView({ block: 'nearest' });
 }

@@ -4,12 +4,23 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     environment:
+      # The service refuses to start while the removed setting is 1.
       SMARTNOTICE_REQUIRE_LOGIN: ${SMARTNOTICE_REQUIRE_LOGIN:-0}
+      SMARTNOTICE_REGISTRATION: ${SMARTNOTICE_REGISTRATION:-1}
+      SMARTNOTICE_MAX_ACCOUNTS: ${SMARTNOTICE_MAX_ACCOUNTS:-1000}
       SMARTNOTICE_API_REFERENCE: ${SMARTNOTICE_API_REFERENCE:-0}
       SMARTNOTICE_SOURCES: ${SMARTNOTICE_SOURCES:-}
       SMARTNOTICE_POLL_MINUTES: ${SMARTNOTICE_POLL_MINUTES:-30}
       SMARTNOTICE_CLIENT_SESSIONS: ${SMARTNOTICE_CLIENT_SESSIONS:-32}
       SMARTNOTICE_CLIENT_STARTS: ${SMARTNOTICE_CLIENT_STARTS:-600}
+      SMARTNOTICE_DEMO_SUBMISSIONS: ${SMARTNOTICE_DEMO_SUBMISSIONS:-120}
+      SMARTNOTICE_DEMO_PENDING: ${SMARTNOTICE_DEMO_PENDING:-8}
+      SMARTNOTICE_EXTRACTION_TIMEOUT: ${SMARTNOTICE_EXTRACTION_TIMEOUT:-120}
+      # A model needs a key. Without a model, no notice text leaves the service.
+      SMARTNOTICE_CHECKLIST_MODEL: ${SMARTNOTICE_CHECKLIST_MODEL:-}
+      SMARTNOTICE_CHECKLIST_KEY: ${SMARTNOTICE_CHECKLIST_KEY:-}
+      SMARTNOTICE_CHECKLIST_URL: ${SMARTNOTICE_CHECKLIST_URL:-}
+      SMARTNOTICE_CHECKLIST_DAILY: ${SMARTNOTICE_CHECKLIST_DAILY:-200}
       FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
     init: true
     read_only: true
@@ -19,6 +30,7 @@ services:
       - no-new-privileges:true
     tmpfs:
       - /tmp:size=16m
+    # Suits the demo extractor. Each of the two model processes loads its own model.
     mem_limit: 512m
     pids_limit: 128
     # A bad setting stops the service at startup, so do not restart it forever.

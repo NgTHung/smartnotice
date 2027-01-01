@@ -1,5 +1,3 @@
-// A change describes one transition. Refresh the full board to get current evidence,
-// merged events, and the matching profile in a single server snapshot.
 export function monitorChanges({ current, read, update, failed }) {
   let pending = false;
   return async function check() {
@@ -7,10 +5,16 @@ export function monitorChanges({ current, read, update, failed }) {
     if (!before || pending) return;
     pending = true;
     try {
-      const after = before.changes.at(-1)?.seq ?? 0;
-      const changes = await read('changes?after=' + after);
+      const after = before.last_change;
+      let refresh;
+      try {
+        refresh = (await read('changes?after=' + after)).length > 0;
+      } catch (error) {
+        if (error.code !== 'history_removed') throw error;
+        refresh = true;
+      }
       if (before !== current()) return;
-      const next = changes.length ? await read('timeline') : null;
+      const next = refresh ? await read('timeline') : null;
       if (before === current()) update(next, after);
     } catch (error) {
       if (before === current()) failed(error);

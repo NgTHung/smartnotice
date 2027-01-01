@@ -66,6 +66,7 @@ def test_sources_and_notices_are_readable_without_a_session(fast):
             "code": None,
             "notices": 1,
             "skipped": {},
+            "paused_until": None,
         }
         assert (ueh["id"], ueh["state"], ueh["code"]) == (OTHER, "error", "network_error")
         assert (ueh["last_success"], ueh["notices"]) == (None, 0)
@@ -114,10 +115,10 @@ def test_public_notices_never_reach_the_extractor_or_a_session(fast):
         pytest.fail("A public notice reached the extractor")
 
     with TestClient(create_app(extract=extract, schools=build())) as client:
-        token = client.post("/v1/sessions", json={}).json()["token"]
+        token = client.post("/v1/demo", json={"empty": True}).json()["token"]
         settle(client)
         board = client.get("/v1/timeline", headers={"Authorization": "Bearer " + token}).json()
-        assert board["events"] == [] and board["changes"] == []
+        assert board["events"] == [] and board["last_change"] == 0
 
 
 @pytest.mark.parametrize("name", ["unknown", OTHER, "UIT-STUDENT", "%2e%2e", "a" * 80])

@@ -2230,30 +2230,10 @@ button:disabled {
   margin-top: 5px;
   font-size: 16px;
 }
-.authSwitch, .previewNote {
+.authSwitch {
   text-align: center;
   color: var(--sub);
   font-size: 14px;
-}
-.previewNote {
-  font-size: 13px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: var(--sky);
-}
-.authLink, .authSwitch a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font-weight: 600;
-  color: #164fc8;
-  text-decoration: none;
-}
-.authLink:hover, .authSwitch a:hover {
-  text-decoration: underline;
-}
-.authLink {
-  margin-right: auto;
 }
 .authStatus:empty {
   display: none;

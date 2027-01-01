@@ -91,7 +91,7 @@ export function schoolEvent(task, override, tasks) {
       : task.start
         ? 'start'
         : 'deadline';
-  const fields = override?.doc === task.doc_id ? override.fields : null;
+  const fields = override && override.doc === task.doc_id ? override.fields : null;
   return {
     id: task.id,
     task,

@@ -1,0 +1,7 @@
+# Use with compose.yaml to decide applicability with a packaged model.
+services:
+  tracker:
+    environment:
+      SMARTNOTICE_APPLICABILITY_MODEL: /model
+    volumes:
+      - ${SMARTNOTICE_MODEL_DIR:?set the model directory}:/model:ro

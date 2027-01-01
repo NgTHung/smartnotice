@@ -1,27 +1,33 @@
 """Define the public JSON contract shared by the tracker and its clients."""
 
 from datetime import date, datetime
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import Field, StringConstraints
+from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
 Source = Literal["web", "email"]
 ErrorCode = Literal[
     "session_required",
     "login_required",
+    "registration_closed",
     "invalid_credentials",
+    "workspace_required",
     "too_many_attempts",
     "not_found",
     "method_not_allowed",
     "conflict",
     "session_full",
+    "history_removed",
     "too_large",
     "rate_limited",
     "invalid_input",
+    "page_rejected",
+    "page_unavailable",
     "no_events",
     "model_invalid_output",
     "model_unavailable",
+    "extraction_timeout",
     "busy",
     "storage_unavailable",
     "internal",
@@ -34,13 +40,15 @@ Alert = Literal[
 ]
 EventId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{20}$")]
 Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
+ProfileField = Literal["cohort", "degree_level", "major", "program", "status"]
+Confirmation = Literal["yes", "no", "unsure"]
 FeedState = Literal["starting", "ok", "stale", "error", "blocked"]
 Year = Annotated[int, Field(strict=True, ge=1900, le=2100)]
 Code = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)]
 
 
 class LoginRequest(Record):
-    """Submit the credentials of an account created by an operator."""
+    """Submit the credentials of a new or existing account."""
 
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128, repr=False)
@@ -53,20 +61,57 @@ class Login(Record):
     expires_in: int
 
 
-class SessionRequest(Record):
-    """Set demo to preload the two synthetic feeds, or key to reopen a saved workspace.
+class AuthOptions(Record):
+    """Report whether the service offers accounts, registration and which storage notice.
 
-    Set replaces to the token of an open session to close it when the new one opens.
-    That session then does not count toward the session limits.
+    With `checklists`, the service can send the text of a web notice to a language model
+    when a user asks for its requirements.
     """
 
-    demo: bool = False
-    key: str | None = Field(default=None, min_length=16, max_length=64)
+    accounts: bool
+    registration: bool
+    terms_version: int
+    checklists: bool = False
+
+
+class AccountInfo(Record):
+    """Name the account and report whether it accepted the storage notice."""
+
+    username: str
+    workspace: bool
+
+
+class PasswordConfirmation(Record):
+    """Repeat the password before the account is deleted."""
+
+    password: str = Field(min_length=1, max_length=128, repr=False)
+
+
+class StorageConsent(Record):
+    """Accept the version of the storage notice that the user has read."""
+
+    terms_version: int = Field(ge=1)
+
+
+class WorkspaceKey(Record):
+    """Name a workspace that an earlier version saved under a key."""
+
+    key: str = Field(min_length=16, max_length=64, repr=False)
+
+
+class DemoRequest(Record):
+    """Open a demo with the two synthetic feeds, or an empty one.
+
+    Set replaces to the token of an open demo to close it when the new one opens.
+    That demo then does not count toward the limits.
+    """
+
+    empty: bool = False
     replaces: str | None = Field(default=None, min_length=1, max_length=64, repr=False)
 
 
-class Session(Record):
-    """Return the bearer secret once and the idle timeout in seconds."""
+class Demo(Record):
+    """Return the token of a temporary workspace once and its idle timeout in seconds."""
 
     token: str
     idle_seconds: int
@@ -90,7 +135,19 @@ class MailInput(Record):
     consent_ref: Code
 
 
+class UrlInput(Record):
+    """Submit the address of a page from a source that this server follows.
+
+    The server reads the page and derives the stream from its address, so submitting
+    a changed page again revises its tasks.
+    """
+
+    kind: Literal["url"]
+    url: str = Field(min_length=1, max_length=2000)
+
+
 NoticeInput = Annotated[WebInput | MailInput, Field(discriminator="kind")]
+Submission = Annotated[WebInput | MailInput | UrlInput, Field(discriminator="kind")]
 
 
 class Student(Record):
@@ -103,27 +160,119 @@ class Student(Record):
     status: StudentStatus | None = None
 
 
+class Option(Record):
+    """Offer one selectable value with its display text."""
+
+    value: str
+    label: str
+
+
 class Decision(Record):
-    """Identify the decision provider and its optional winning probability."""
+    """Identify the decision provider and its optional winning probability.
+
+    `lean` names the more likely firm label when the model abstained because its
+    confidence was below the threshold.
+    """
 
     label: Applicability
     provider: str
     confidence: float | None = Field(default=None, ge=0, le=1)
+    lean: Literal["APPLIES", "NOT_APPLIES"] | None = None
 
 
 class Question(Record):
-    """Ask for an admission year only when the event mentions a cohort."""
+    """Ask for one missing profile field, or whether the task applies.
 
-    field: Literal["cohort"] = "cohort"
+    An empty `options` list means that the answer is typed.
+    """
+
+    field: ProfileField | Literal["applies"]
     prompt: str
+    options: list[Option] = []
+
+
+class ProfileRule(Record):
+    """State a requirement on one profile field, with the terms of `AudienceConstraint`.
+
+    Cohorts are admission years, given as a list or as inclusive bounds.
+    """
+
+    degree_levels: list[DegreeLevel] = []
+    cohorts: list[Year] = []
+    cohort_min: Year | None = None
+    cohort_max: Year | None = None
+    majors: list[str] = []
+    programs: list[str] = []
+    statuses: list[StudentStatus] = []
+    excluded_statuses: list[StudentStatus] = []
+
+
+class ChecklistItem(Record):
+    """Ask whether the student meets one requirement of a notice.
+
+    `quote` equals the text of notice `doc_id` from `start` to `end`, in Unicode code
+    points. `expects` is the answer that meets the requirement. `profile` lets the
+    profile answer instead of the student.
+    """
+
+    id: str
+    quote: str
+    question: str
+    expects: Literal["yes", "no"]
+    profile: ProfileRule | None = None
+    doc_id: str
+    start: int
+    end: int
+
+
+class Checklist(Record):
+    """Hold the questions that a language model wrote for one task, and the answers.
+
+    Each route lists the items of one complete way to qualify. The checklist decides
+    the task only while `submitted` is true. `outdated` means that the notice changed:
+    the answers then only carry over to equal questions of the next checklist.
+    """
+
+    id: EventId
+    items: list[ChecklistItem]
+    routes: list[list[str]]
+    answers: dict[str, Confirmation] = {}
+    submitted: bool = False
+    outdated: bool = False
+    model: str
+    prompt_version: str
 
 
 class Answer(Record):
-    """Answer a pending question on the displayed event version."""
+    """Answer a question on the displayed event version.
+
+    `applies` takes yes, no or unsure. Every other field takes a value that the
+    profile accepts for it.
+    """
 
     version: int = Field(ge=1)
-    field: Literal["cohort"]
-    value: Year
+    field: ProfileField | Literal["applies"]
+    value: Year | Code
+
+    @model_validator(mode="after")
+    def _value_fits_field(self) -> "Answer":
+        if self.field != "applies":
+            Student(**{self.field: self.value})
+        elif self.value not in get_args(Confirmation):
+            raise ValueError("applies takes yes, no or unsure")
+        return self
+
+
+class ChecklistAnswers(Record):
+    """Submit the student's answers to the displayed checklist, replacing earlier ones.
+
+    `checklist` is the ID of that checklist. An item without an answer stays open,
+    unless its profile rule answers it.
+    """
+
+    version: int = Field(ge=1)
+    checklist: EventId
+    answers: dict[str, Confirmation] = Field(default={}, max_length=12)
 
 
 class Edit(Record):
@@ -163,10 +312,18 @@ class Basis(Record):
     """Keep an earlier notice that supplies audience, channel, condition or document spans.
 
     A short follow-up notice may repeat only the action and a new date. Offsets in
-    `spans` index `text` of the earlier notice in Unicode code points.
+    `spans` index `text` of the earlier notice in Unicode code points. A study year in
+    the audience counts from `reference_date`, the date of the earlier notice. The date
+    is None when that notice had none or an older version saved the workspace. `stream`
+    names the stream of the earlier notice, or is None when an older version saved a
+    merged task. `source` tells mail from web notices and is None when an older version
+    saved the workspace.
     """
 
+    stream: Stream | None = None
+    source: Source | None = None
     doc_id: str
+    reference_date: date | None = None
     text: str
     spans: list[Span]
 
@@ -215,7 +372,13 @@ class Evidence(Fields):
 
     `source_dates` holds the dates the school last stated, so a user correction can
     be compared with the next notice. `merged_streams` names the other streams that
-    revise this task.
+    revise this task, and `notice_stream` the one that gave the current notice. It is
+    None when an older version saved a merged task. `basis` lists the earlier notices
+    that supply details missing from this one, and the evidence for each label is in one
+    notice. `confirmation` is the student's own answer to whether the task applies, and
+    stays while the audience and condition keep their text and the meaning of any study
+    year. `checklist` splits the audience and condition of a web notice into questions.
+    `changed_at` is the time of the last entry in the task's history.
     """
 
     id: str
@@ -232,20 +395,37 @@ class Evidence(Fields):
     privacy_review_required: bool
     extractor: str
     edited: list[DateField] = []
-    basis: Basis | None = None
+    basis: list[Basis] = []
     status_text: str | None = None
     attention: list[Alert] = []
     suggestion: Suggestion | None = None
     merged: list[str] = []
     merged_streams: list[Stream] = []
+    notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
+    confirmation: Confirmation | None = None
+    checklist: Checklist | None = None
+    changed_at: datetime | None = None
+
+    @field_validator("basis", mode="before")
+    @classmethod
+    def _read_single_basis(cls, value: object) -> object:
+        # Workspaces saved before API 1.4.0 hold one earlier notice or null.
+        if value is None:
+            return []
+        return [value] if isinstance(value, dict) else value
 
 
 class Task(Evidence):
-    """Show the current assessment separately from the source evidence."""
+    """Show the current assessment separately from the source evidence.
+
+    `prediction` keeps the automatic decision when the student's answer replaced it, and
+    the scorer's result when unclear mail applies to its recipient.
+    """
 
     decision: Decision
     question: Question | None
+    prediction: Decision | None = None
 
 
 class Change(Record):
@@ -265,34 +445,74 @@ class Change(Record):
     alerts: list[Alert] = []
 
 
-class Board(Record):
-    """Return the current profile, dated then undated tasks, and ordered history.
+class ListedTask(Fields):
+    """Show one task in the list, without its evidence, question and history.
 
-    `calendar` holds the subscription path after the user saves the workspace.
+    `moved_from` is the date that ordered the task before a notice last moved it.
+    """
+
+    id: str
+    version: int
+    source: Source
+    decision: Decision
+    attention: list[Alert]
+    suggestion: Suggestion | None
+    moved_from: date | None = None
+
+
+class Board(Record):
+    """Return the current profile with the dated and then the undated tasks.
+
+    `last_change` is the sequence of the newest change, from which a client can follow
+    `/v1/changes`. `changed` names the tasks that the submitted notice created or
+    changed. `calendar` holds the subscription path after the user creates a link.
     """
 
     profile: Student
-    events: list[Task]
-    changes: list[Change]
+    events: list[ListedTask]
     pending_feeds: list[Source]
+    last_change: int
+    changed: list[str] = []
     calendar: str | None = None
 
 
+class TaskDetail(Record):
+    """Return one task with its evidence and history, including those of merged tasks.
+
+    `checklist_available` tells whether the service can write a checklist for this
+    version of the task. `profile_answers` holds the answers that the profile gives to the
+    items of its checklist.
+    """
+
+    task: Task
+    changes: list[Change]
+    checklist_available: bool = False
+    profile_answers: dict[str, Literal["yes", "no"]] = {}
+
+
 class CalendarLink(Record):
-    """Return the subscription path and, once at creation, the workspace key."""
+    """Return the path that calendar apps subscribe to."""
 
     path: str
-    key: str | None = None
 
 
 class Snapshot(Record):
-    """Persist one saved workspace without raw source bytes or consent references."""
+    """Persist one account workspace without raw source bytes or consent references.
+
+    `seen` lists the known notices, oldest first. `latest` maps a stream to the raw hash
+    of its last committed notice. `last_change` counts all changes, and `removed_change`
+    is the newest one that is missing from `changes`. Workspaces saved before these
+    fields existed load without them.
+    """
 
     profile: Student
     events: list[Task]
     changes: list[Change]
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
+    latest: dict[str, str] = {}
+    last_change: int = 0
+    removed_change: int = 0
     pending: list[Source]
 
 
@@ -301,7 +521,9 @@ class SchoolSource(Record):
 
     `stale` keeps earlier notices after a failed check, while `error` has none.
     `blocked` means that robots rules exclude the site. `code` names the failure.
-    `skipped` counts listed pages without a usable text by reason.
+    `skipped` counts listed pages without a usable text by reason. No page is read
+    before `paused_until`, because the site asked for a pause or its robots.txt could not
+    be reached.
     """
 
     id: str
@@ -312,6 +534,7 @@ class SchoolSource(Record):
     last_success: datetime | None
     notices: int
     skipped: dict[str, int]
+    paused_until: datetime | None
 
 
 class SchoolNotice(Record):

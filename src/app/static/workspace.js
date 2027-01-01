@@ -1,76 +1,62 @@
-import { request, rememberKey, loggedIn } from './api.js';
+import { request, oldKey, forgetOldKey, loggedIn } from './api.js';
 import { feedLinks } from './calendar.js';
-import { btn, el, show } from './ui.js';
+import { btn, dialog, el, show } from './ui.js';
 import { esc } from './model.js';
 
-export function workspace(board, run, openSession, render, key) {
+export function workspace(board, run, render) {
+  if (!loggedIn()) return show('Đồng bộ lịch', '<p>Liên kết lịch chỉ dành cho tài khoản đã đăng nhập. Trong phiên mẫu, bạn có thể tải từng sự kiện.</p>');
   const links = board.calendar && feedLinks(board.calendar);
   const settings = links
-    ? `
- <p>Ai có liên kết đều có thể đọc tên và ngày của các việc trong lịch. Đổi liên kết sẽ vô hiệu hóa địa chỉ cũ.</p>
- <input class="input" readonly aria-label="Liên kết lịch" value="${esc(links.http)}">
- <div class="syncActions"><a href="${esc(links.webcal)}">Mở ứng dụng lịch</a>
- ${btn('copyLink', 'Sao chép liên kết', 'box')}${btn('rotate', 'Đổi liên kết', 'box')}${btn('stop', 'Ngừng lưu', 'box')}</div>`
-    : `
- <p class="hint">Máy chủ lưu thông báo đã xử lý, lịch sử và hồ sơ đến khi bạn ngừng lưu hoặc sau 90 ngày không sử dụng. ${loggedIn() ? 'Hãy giữ khóa để mở lại lịch sau khi đăng nhập. Trình duyệt không lưu khóa.' : 'Trình duyệt sẽ nhớ khóa nếu cho phép lưu trữ.'} Lịch tự nhập chỉ ở trong thẻ này.</p>
- ${btn('saveCalendar', 'Lưu và tạo liên kết', 'primary')}`;
-  show(
-    'Đồng bộ lịch',
-    `
- ${key ? '<p>Khóa truy cập chỉ hiện một lần. Hãy lưu ở nơi an toàn.</p><input class="input" aria-label="Khóa truy cập" readonly value="' + esc(key) + '">' + btn('copyKey', 'Sao chép khóa', 'link') : ''}
- ${settings}
- <form class="stack" id="reopen"><label class="field">Mở lịch đã lưu<input type="password" name="key" required minlength="16" maxlength="64" autocomplete="off" placeholder="Khóa truy cập"></label>
- <small>Mở lịch khác sẽ thay phiên hiện tại và xóa các mục chỉ lưu trong thẻ.</small>
- <button class="box">Mở lịch</button></form>
- <p class="alert" role="alert"></p>`
-  );
+    ? `<p>Ai có liên kết đều có thể đọc tên và ngày của các việc trong lịch. Đổi liên kết sẽ vô hiệu hóa địa chỉ cũ.</p>
+      <input class="input" readonly aria-label="Liên kết lịch" value="${esc(links.http)}">
+      <div class="syncActions"><a href="${esc(links.webcal)}">Mở ứng dụng lịch</a>
+      ${btn('copyLink', 'Sao chép liên kết', 'box')}${btn('rotate', 'Đổi liên kết', 'box')}${btn('stop', 'Ngừng chia sẻ', 'box')}</div>`
+    : `<p class="hint">Lịch trường được lưu trong tài khoản. Lịch tự nhập chỉ ở trong thẻ này.</p>
+      ${btn('saveCalendar', 'Tạo liên kết', 'primary')}`;
+  show('Đồng bộ lịch', `${settings}
+    ${!links && !board.events.length ? `<form class="stack" id="move">
+      <label class="field">Khóa lịch cũ<input type="password" name="key" required minlength="16"
+        maxlength="64" autocomplete="off" value="${esc(oldKey() || '')}"></label>
+      <small>Chuyển lịch và liên kết sang tài khoản này sẽ xóa bản lưu cũ. Khóa cũ sẽ hết hiệu lực.</small>
+      <button class="box">Chuyển lịch vào tài khoản</button></form>` : ''}
+    <p class="alert" role="status"></p>`);
   const on = (action, fn) => {
-    const b = el('dialog [data-act=' + action + ']');
-    if (b)
-      b.onclick = (ev) => {
-        ev.stopPropagation();
-        fn();
-      };
+    const button = el('dialog [data-act=' + action + ']');
+    if (button) button.onclick = event => {
+      event.stopPropagation();
+      fn();
+    };
   };
-  const copy = (value) =>
-    run(
-      () => navigator.clipboard.writeText(value),
-      () => {
-        el('dialog .alert').textContent = 'Đã sao chép';
-      }
-    );
-  on('copyKey', () => copy(key));
-  on('copyLink', () => copy(links.http));
+  on('copyLink', () => run(() => navigator.clipboard.writeText(links.http), () => {
+    el('dialog .alert').textContent = 'Đã sao chép';
+  }));
   function update(path, method) {
-    let newKey;
-    run(
-      async () => {
-        const link = await request(path, method);
-        board.calendar = link?.path || null;
-        newKey = link?.key;
-        if (newKey || !link) rememberKey(newKey);
-        return board;
-      },
-      () => {
-        render();
-        workspace(board, run, openSession, render, newKey);
-      }
-    );
+    run(async () => {
+      const link = await request(path, method);
+      board.calendar = link?.path || null;
+    }, () => {
+      render();
+      workspace(board, run, render);
+    });
   }
   on('saveCalendar', () => update('calendar', 'POST'));
   on('rotate', () => {
     if (confirm('Vô hiệu hóa liên kết cũ và tạo liên kết mới?')) update('calendar/rotate', 'POST');
   });
   on('stop', () => {
-    if (
-      confirm(
-        'Xóa bản lưu trên máy chủ và vô hiệu hóa liên kết? Lịch trong phiên hiện tại vẫn còn.'
-      )
-    )
-      update('calendar', 'DELETE');
+    if (confirm('Vô hiệu hóa liên kết? Lịch trong tài khoản vẫn được giữ lại.')) update('calendar', 'DELETE');
   });
-  el('#reopen').onsubmit = (ev) => {
-    ev.preventDefault();
-    openSession(false, ev.target.elements.key.value.trim());
+  const move = el('#move');
+  if (move) move.onsubmit = event => {
+    event.preventDefault();
+    const key = move.elements.key.value.trim();
+    run(async () => {
+      const next = await request('workspace/import', 'POST', {key});
+      if (key === oldKey()) forgetOldKey();
+      return next;
+    }, () => {
+      dialog.close();
+      render();
+    });
   };
 }

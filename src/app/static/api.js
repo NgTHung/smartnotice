@@ -1,6 +1,35 @@
-// Both credentials stay in this tab's memory.
-let token, loginToken;
-const KEY = 'smartnotice.workspace';
+// A login lasts until this tab closes. A demo token stays in memory, and no secret goes into a URL.
+const LOGIN = 'smartnotice.login';
+const OLD_KEY = 'smartnotice.workspace';
+let demo = null;
+let login = read('sessionStorage', LOGIN);
+
+// Storage can be blocked. The login then ends when the page reloads.
+function read(area, name) {
+  try {
+    return window[area].getItem(name);
+  } catch {
+    return null;
+  }
+}
+
+function write(area, name, value) {
+  try {
+    if (value) window[area].setItem(name, value);
+    else window[area].removeItem(name);
+  } catch {
+    // The variables above still hold the current value.
+  }
+}
+
+function setLogin(value) {
+  login = value;
+  write('sessionStorage', LOGIN, value);
+}
+
+// Compare it to ignore a late answer to an earlier demo or login.
+export const bearer = () => demo || login;
+export const loggedIn = () => !demo && Boolean(login);
 
 // Uvicorn and proxies can answer without JSON, for example at their connection limit.
 async function failure(response) {
@@ -9,93 +38,91 @@ async function failure(response) {
   return Object.assign(new Error(detail || fallback), {status: response.status, code});
 }
 
-export async function request(path, method = 'GET', body, signal) {
-  const credential = path === 'sessions' || path === 'auth/logout' ? loginToken : token;
-  const headers = {};
-  if (credential && path !== 'auth/login') headers.Authorization = 'Bearer ' + credential;
+async function send(path, method = 'GET', body, signal) {
+  const headers = {}, sent = bearer();
+  if (sent && !['auth', 'auth/login', 'auth/register'].includes(path)) headers.Authorization = 'Bearer ' + sent;
   if (body) headers['Content-Type'] = 'application/json';
   const response = await fetch('/v1/' + path, {method, headers, signal, body: JSON.stringify(body)});
-  if (response.status === 204) {
-    if (path === 'session' && token === credential) token = null;
-    return;
-  }
-  if (!response.ok) throw await failure(response);
-  return response.json();
+  if (response.ok) return response;
+  const error = await failure(response);
+  // A late answer to an earlier login must not end the current one.
+  if (bearer() !== sent) throw error;
+  // A wrong password also returns 401, but it does not end the login.
+  if (error.code === 'session_required') demo = null;
+  if (error.code === 'login_required') setLogin(null);
+  throw error;
 }
 
-export function loggedIn() {
-  return Boolean(loginToken);
-}
-
-export async function login(credentials) {
-  loginToken = (await request('auth/login', 'POST', credentials)).token;
-}
-
-export function clearCredentials(endLogin) {
-  token = null;
-  if (endLogin) loginToken = null;
-}
-
-export async function logout() {
-  try {
-    await request('auth/logout', 'POST');
-  } catch (error) {
-    if (error.code !== 'login_required') throw error;
-  }
-  clearCredentials(true);
+export async function request(path, method, body, signal) {
+  const response = await send(path, method, body, signal);
+  return response.status === 204 ? undefined : response.json();
 }
 
 export async function serviceAvailable() {
-  const response = await fetch('/health', { signal: AbortSignal.timeout(8000) });
+  const response = await fetch('/health', {signal: AbortSignal.timeout(8000)});
   return response.ok && (await response.json()).status === 'ok';
 }
 
+// The inbox groups by document and the calendar uses evidence from the same task versions.
+export async function expandBoard(board, signal) {
+  const events = [], changes = [];
+  const token = bearer();
+  for (let i = 0; i < board.events.length; i += 4) {
+    const batch = board.events.slice(i, i + 4);
+    const details = await Promise.all(batch.map(({id}) => request('events/' + id, 'GET', undefined, signal)));
+    if (token !== bearer()) throw new Error('Session changed');
+    for (const [j, {task, changes: history, checklist_available, profile_answers}] of details.entries()) {
+      if (task.id !== batch[j].id || task.version !== batch[j].version ||
+          history.some(change => change.seq > board.last_change))
+        throw Object.assign(new Error('Timeline changed'), {status:409, code:'conflict'});
+      events.push({...task, checklist_available, profile_answers});
+      changes.push(...history);
+    }
+  }
+  return {...board, events, changes: changes.sort((a, b) => a.seq - b.seq)};
+}
+
 export async function download(path) {
-  const response = await fetch('/v1/' + path, {headers: {Authorization: 'Bearer ' + token}});
-  if (!response.ok) throw await failure(response);
-  return response.blob();
+  return (await send(path)).blob();
 }
 
-export async function startSession(demo, key) {
-  // The server closes the current session only when the new one works: a mistyped key must not lose it.
-  const options = key ? {key} : {demo};
-  if (token) options.replaces = token;
-  token = (await request('sessions', 'POST', options)).token;
-  try {
-    return await request('timeline');
-  } catch (error) {
-    // The server already closed the previous session.
-    error.sessionReplaced = true;
-    throw error;
-  }
+// Open a demo. The server closes the previous one only when the new one works.
+export async function openDemo(empty) {
+  const options = {empty};
+  if (demo) options.replaces = demo;
+  demo = (await request('demo', 'POST', options)).token;
+  return request('timeline');
 }
 
-// A saved workspace key lets this browser reopen the timeline. Storage can be blocked.
-export function savedKey() {
-  if (loggedIn()) return null;
-  try {
-    return localStorage.getItem(KEY);
-  } catch {
-    return null;
-  }
+export async function closeDemo() {
+  if (demo) await request('demo', 'DELETE').catch(() => {}); // The server expires it independently.
+  demo = null;
 }
 
-export function rememberKey(key) {
-  if (loggedIn()) return;
-  try {
-    if (key) localStorage.setItem(KEY, key);
-    else localStorage.removeItem(KEY);
-  } catch {
-    // The user can still paste the key into Session tools.
-  }
+// Log in or register, depending on the route.
+export async function enter(route, username, password) {
+  const {token} = await request('auth/' + route, 'POST', {username, password});
+  await closeDemo();
+  setLogin(token);
 }
+
+export async function logout() {
+  await request('auth/logout', 'POST');
+  setLogin(null);
+}
+
+export const forgetLogin = () => setLogin(null);
+export const copyToken = () => navigator.clipboard.writeText(bearer());
+
+// Earlier versions saved a timeline under a key that this browser remembers.
+export const oldKey = () => read('localStorage', OLD_KEY);
+export const forgetOldKey = () => write('localStorage', OLD_KEY, null);
 
 window.addEventListener('pagehide', () => {
-  if (!loginToken && !token) return;
-  fetch(loginToken ? '/v1/auth/logout' : '/v1/session', {
-    method: loginToken ? 'POST' : 'DELETE',
-    headers: {Authorization: 'Bearer ' + (loginToken || token)}, keepalive: true
-  }).catch(() => {}); // The server expires abandoned sessions independently.
+  if (!demo) return;
+  fetch('/v1/demo', {
+    method: 'DELETE', headers: {Authorization: 'Bearer ' + demo}, keepalive: true
+  }).catch(() => {}); // The server expires abandoned demos independently.
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) location.reload();

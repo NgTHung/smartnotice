@@ -1,41 +1,35 @@
-"""Store service accounts and login tokens in a SQLite file separate from workspaces."""
+"""Manage service accounts and login tokens."""
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import sqlite3
 import time
 import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from math import ceil
 from pathlib import Path
 from threading import Lock
 
-from .settings import flag_from_env
+from .database import connect, open_from_env, path_from_env, purge
+from .vault import ID_LENGTH, key_id
 
 LOGIN_SECONDS = 12 * 3600
-DEFAULT_PATH = Path("data/tracker/accounts.sqlite3")
 USERNAME = re.compile(r"[a-z0-9._-]{3,32}")
 MIN_PASSWORD, MAX_PASSWORD = 12, 128
 # N, r and p from the OWASP Password Storage Cheat Sheet. One check needs 16 MiB.
 SCRYPT = (2**14, 8, 5)
-SCHEMA = (
-    """CREATE TABLE IF NOT EXISTS accounts (
-        username TEXT PRIMARY KEY,
-        password TEXT NOT NULL,
-        created REAL NOT NULL,
-        disabled INTEGER NOT NULL DEFAULT 0
-    )""",
-    """CREATE TABLE IF NOT EXISTS logins (
-        token_hash TEXT PRIMARY KEY,
-        username TEXT NOT NULL,
-        expires REAL NOT NULL
-    )""",
-)
+
+
+class AccountExists(ValueError):
+    """Report a username that is already in use."""
+
+
+class AccountsFull(RuntimeError):
+    """Refuse a registration when the configured number of accounts exists."""
 
 
 def token_hash(token: str) -> str:
@@ -48,12 +42,19 @@ def normalize_username(username: str) -> str:
     return username.strip().lower()
 
 
-def login_required_from_env() -> bool:
-    """Read `SMARTNOTICE_REQUIRE_LOGIN`: 1 requires login; 0, empty or unset does not.
+def _check_password(password: str) -> None:
+    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
+        raise ValueError(f"Password must have {MIN_PASSWORD} to {MAX_PASSWORD} characters")
 
-    Other values raise ValueError, so a typing mistake cannot leave the service open.
+
+def check_new_account(username: str, password: str) -> None:
+    """Raise ValueError if a username or password breaks the rules for a new account.
+
+    The message names the rule and never quotes the input.
     """
-    return flag_from_env("SMARTNOTICE_REQUIRE_LOGIN")
+    if not USERNAME.fullmatch(normalize_username(username)):
+        raise ValueError("Username must have 3 to 32 characters from a-z, 0-9, '.', '_', '-'")
+    _check_password(password)
 
 
 def _digest(password: str, salt: bytes, n: int, r: int, p: int) -> bytes:
@@ -69,8 +70,7 @@ def _encode(salt: bytes, digest: bytes) -> str:
 
 
 def _protect(password: str) -> str:
-    if not MIN_PASSWORD <= len(password) <= MAX_PASSWORD:
-        raise ValueError(f"Password must have {MIN_PASSWORD} to {MAX_PASSWORD} characters")
+    _check_password(password)
     salt = secrets.token_bytes(16)
     return _encode(salt, _digest(password, salt, *SCRYPT))
 
@@ -84,8 +84,8 @@ def _matches(password: str, stored: str) -> bool:
 class Accounts:
     """Manage accounts and their login tokens.
 
-    The file holds usernames, salted scrypt password hashes, creation times and SHA-256
-    hashes of login tokens. It holds no notice, profile or workspace key. A login
+    An account has a random ID that is never reused, unlike its username. The database
+    holds salted scrypt password hashes and SHA-256 hashes of login tokens. A login
     ends after `LOGIN_SECONDS`, on logout, or when its account gets a new password,
     is disabled or is deleted. The service and the CLI can use one file at the same
     time. The first added account creates the file.
@@ -96,34 +96,59 @@ class Accounts:
         self.clock = clock
 
     @classmethod
-    def from_env(cls) -> "Accounts":
-        """Use `SMARTNOTICE_ACCOUNTS` as the file path, or `data/tracker/` under the cwd."""
-        return cls(Path(os.environ.get("SMARTNOTICE_ACCOUNTS", DEFAULT_PATH)))
+    def from_env(cls) -> "Accounts | None":
+        """Open the configured database, or return None without a data key file.
+
+        `open_from_env` defines the settings and the ValueError for unsafe ones.
+        """
+        opened = open_from_env()
+        return cls(opened[0]) if opened else None
+
+    @classmethod
+    def without_key(cls) -> "Accounts":
+        """Open the configured database for commands that read no encrypted data.
+
+        An operator who lost the key can still list, disable and delete accounts.
+        """
+        return cls(path_from_env())
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
-        if not self.path.exists():
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.touch(mode=0o600)
-        with closing(sqlite3.connect(self.path)) as db, db:
-            for statement in SCHEMA:
-                db.execute(statement)
+        with connect(self.path) as db:
             yield db
 
-    def add(self, username: str, password: str) -> None:
-        """Create an account; raise ValueError for an invalid or existing username."""
+    def add(
+        self,
+        username: str,
+        password: str,
+        *,
+        limit: int | None = None,
+        lifetime: float | None = None,
+    ) -> None:
+        """Create an account, which ends after `lifetime` seconds if it gets no workspace.
+
+        Raise ValueError for an invalid username or password, AccountExists for a taken
+        username, and AccountsFull if the database already holds `limit` accounts.
+        """
+        check_new_account(username, password)
         username = normalize_username(username)
-        if not USERNAME.fullmatch(username):
-            raise ValueError("Username must have 3 to 32 characters from a-z, 0-9, '.', '_', '-'")
         stored = _protect(password)
+        now = self.clock()
+        expires = None if lifetime is None else now + lifetime
         with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")  # Two registrations must not both take the last place.
+            if limit is not None:
+                (held,) = db.execute("SELECT count(*) FROM accounts").fetchone()
+                if held >= limit:
+                    raise AccountsFull("Account capacity reached")
             try:
                 db.execute(
-                    "INSERT INTO accounts (username, password, created) VALUES (?, ?, ?)",
-                    (username, stored, self.clock()),
+                    "INSERT INTO accounts (id, username, password, created, expires)"
+                    " VALUES (?, ?, ?, ?, ?)",
+                    (secrets.token_hex(16), username, stored, now, expires),
                 )
             except sqlite3.IntegrityError:
-                raise ValueError("Account already exists") from None
+                raise AccountExists("Account already exists") from None
 
     def _change(self, username: str, statement: str, *values: object) -> None:
         """Apply a statement ending in `WHERE username = ?` and end the account's logins."""
@@ -131,9 +156,13 @@ class Accounts:
         if not self.path.exists():
             raise ValueError("Unknown account")
         with self._db() as db:
+            db.execute(
+                "DELETE FROM logins WHERE account_id ="
+                " (SELECT id FROM accounts WHERE username = ?)",
+                (username,),
+            )
             if db.execute(statement, (*values, username)).rowcount != 1:
                 raise ValueError("Unknown account")
-            db.execute("DELETE FROM logins WHERE username = ?", (username,))
 
     def set_password(self, username: str, password: str) -> None:
         """Replace a password and end the account's logins."""
@@ -145,22 +174,47 @@ class Accounts:
         self._change(username, "UPDATE accounts SET disabled = ? WHERE username = ?", int(disabled))
 
     def delete(self, username: str) -> None:
-        """Remove the account row and its logins."""
+        """Remove the account with its logins, workspace and calendar token."""
         self._change(username, "DELETE FROM accounts WHERE username = ?")
 
-    def list(self) -> list[dict[str, str | bool]]:
-        """Return username, UTC creation time and disabled state, sorted by username."""
+    def close(self, account: str, password: str) -> bool:
+        """Delete the account with this ID if the password matches, and report whether it did."""
+        with self._db() as db:
+            row = db.execute("SELECT password FROM accounts WHERE id = ?", (account,)).fetchone()
+        if row is None or not _matches(password, row[0]):
+            return False
+        with self._db() as db:
+            # The operator can reset the password while it is checked.
+            query = "DELETE FROM accounts WHERE id = ? AND password = ?"
+            return db.execute(query, (account, row[0])).rowcount == 1
+
+    def username(self, account: str) -> str | None:
+        """Return the username of an account ID, or None if the account was deleted."""
+        with self._db() as db:
+            row = db.execute("SELECT username FROM accounts WHERE id = ?", (account,)).fetchone()
+        return row[0] if row else None
+
+    def list(self) -> list[dict[str, object]]:
+        """Return username, UTC creation time, disabled state and data key IDs by username.
+
+        `data_keys` lists the keys that the stored data of the account needs.
+        """
         if not self.path.exists():
             return []
         with self._db() as db:
-            rows = db.execute("SELECT username, created, disabled FROM accounts ORDER BY username")
+            rows = db.execute(
+                f"SELECT username, created, disabled, substr(state, 1, {ID_LENGTH}),"
+                f" substr(calendar, 1, {ID_LENGTH})"
+                " FROM accounts LEFT JOIN workspaces ON account_id = id ORDER BY username"
+            )
             return [
                 {
                     "username": username,
                     "created": datetime.fromtimestamp(created, UTC).isoformat(timespec="seconds"),
                     "disabled": bool(disabled),
+                    "data_keys": sorted({key_id(name) for name in names if name}),
                 }
-                for username, created, disabled in rows
+                for username, created, disabled, *names in rows
             ]
 
     def login(self, username: str, password: str) -> str | None:
@@ -179,31 +233,32 @@ class Accounts:
             return None
         token, now = secrets.token_urlsafe(32), self.clock()
         with self._db() as db:
-            db.execute("DELETE FROM logins WHERE expires <= ?", (now,))
+            purge(db, now)  # A late login must not revive an expired workspace.
             # The CLI can reset or disable the account while the password is checked.
             cursor = db.execute(
-                "INSERT INTO logins SELECT ?, username, ? FROM accounts"
+                "INSERT INTO logins SELECT ?, id, ? FROM accounts"
                 " WHERE username = ? AND password = ? AND disabled = 0",
                 (token_hash(token), now + LOGIN_SECONDS, username, row[0]),
             )
-            return token if cursor.rowcount == 1 else None
+            if cursor.rowcount != 1:
+                return None
+            db.execute("UPDATE accounts SET last_login = ? WHERE username = ?", (now, username))
+            return token
 
     def owner(self, login: str) -> str | None:
-        """Return the username behind a token hash, or None if that login has ended."""
+        """Return the account ID behind a token hash, or None if that login has ended."""
         if not self.path.exists():
             return None
         with self._db() as db:
-            query = "SELECT username FROM logins WHERE token_hash = ? AND expires > ?"
+            query = "SELECT account_id FROM logins WHERE token_hash = ? AND expires > ?"
             row = db.execute(query, (login, self.clock())).fetchone()
         return row[0] if row else None
 
-    def ended(self, logins: set[str]) -> set[str]:
-        """Return the token hashes among `logins` whose login has ended."""
-        if not logins or not self.path.exists():
-            return set(logins)
-        with self._db() as db:
-            rows = db.execute("SELECT token_hash FROM logins WHERE expires > ?", (self.clock(),))
-            return logins - {row[0] for row in rows}
+    def purge(self) -> None:
+        """Delete ended logins, unused registrations and expired workspaces right away."""
+        if self.path.exists():
+            with self._db() as db:
+                purge(db, self.clock())
 
     def logout(self, login: str) -> None:
         """End the login with this token hash."""
@@ -213,9 +268,9 @@ class Accounts:
 
 
 class LoginThrottle:
-    """Limit password checks per key within a fixed window, in memory.
+    """Limit attempts per key within a fixed window, in memory.
 
-    A key is a username or a client address. Unknown usernames count as well, so a
+    A key is a username, an account ID or a client address. Unknown usernames count as well, so a
     pause does not reveal an account. When more than `capacity` keys are tracked,
     the oldest window is dropped.
     """

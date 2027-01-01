@@ -59,10 +59,12 @@ Comparison uses the redacted title and the prepared text. `revision` rises when 
 | State | Meaning |
 |---|---|
 | `starting` | The first cycle is running. Notices appear as each article is read. |
-| `ok` | The last cycle finished. `skipped` counts the unusable pages by reason. |
+| `ok` | The last cycle finished. `skipped` counts the pages that the cycle could not use by reason. |
 | `stale` | The last cycle failed. Earlier notices remain available. |
 | `error` | The last cycle failed and no notice is available. |
 | `blocked` | Robots rules exclude the listing or every article. The next check follows a day later. |
+
+While no request may be sent to the site, `paused_until` holds the end of the pause, and the state keeps describing the last cycle. The site can ask for a pause with a 429, `Retry-After` or a robots.txt that answers with a client error such as 403. A robots.txt that is unreachable, damaged, too large or answers with a server error pauses requests for one minute, unless the site sends `Retry-After`. A [submitted page](tracker.md#add-a-school-page) can cause a pause too.
 
 One unusable article keeps its last accepted text and does not affect other articles. The cycle fails in these cases:
 
@@ -73,9 +75,11 @@ One unusable article keeps its last accepted text and does not affect other arti
 
 A site that goes down after the first fetched article is reported in the next cycle. `code` holds `http_` and the status, or one of `network_error`, `layout_changed`, `redirect_refused`, `unsupported_content`, `invalid_response`, `robots_denied` and `internal`. Repeated failures double the delay up to six hours. A 403 listing waits six hours at once. `Retry-After` can extend a delay up to one day.
 
-`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost with the same title and text and `too_long` for text above 16,000 characters.
+`invalid_response` means an oversized or damaged page. `skipped` uses the rejection codes above and these failure codes, plus `duplicate` for a repost with the same title and text or a second link to the same page, and `too_long` for text above 16,000 characters.
 
 The feed does not extract events. Automatic redaction precedes every comparison, but no person reviews these notices. Decide on that review before sending them to a model or publishing them.
+
+**A user can already send one page to the model.** When a user [submits the address of a school page](tracker.md#add-a-school-page), the tracker sends its redacted, unreviewed text to the configured extractor. This includes a copy that the feed read earlier.
 
 ## Review the manifest
 
@@ -88,6 +92,8 @@ Record institution and sampling decisions in the private collection log. The exe
 Check that MIME decoding preserved Vietnamese characters, quoted replies and signatures were removed, and table header/value lines retained the action/date relationship. The parser falls back to HTML for blank plain-text alternatives, respects multipart/related roots, and excludes MIME attachments. It separates English/Vietnamese reply boundaries and HTML quotes while preserving the outer author's inline replies. Institution-specific forwarding and merged table headers still require review. Check `parser_warnings` when fallback codecs or replacement characters were used.
 
 Automatic privacy filtering masks email addresses according to the selected policy, supplied/recognized student and staff names, student IDs, phone numbers, labeled birthdates, identity/account numbers, home addresses, and credentials. URL query filtering handles sensitive parameter names and private email values after URL decoding. URLs stay in both the text and `attachments`; no link is fetched. Academic dates, class codes, and BMP symbols remain available for annotation; the [data contract](interface.md#keep-offsets-stable) explains why emoji outside the BMP are removed. Every prepared document retains `privacy_review_required=true`; automated matching does not establish anonymity. Review body names, unlabeled IDs, URL paths/fragments, and free-form personal details before exporting tasks. Fix privacy defects in the source preparation settings and regenerate offsets before annotation.
+
+The tracker and the mail agent set `PrivacyRules.personal_mail` for email. This also masks a greeting by the recipient's given name, a short name after the closing, the account name of a private address, passcodes, and passwords after labels such as `Mật khẩu đăng nhập`. Codes are masked only after a label, as in `Mã xác nhận: 482913` or `Your verification code is 482913`. A code written before its label or split by a space, as in `482913 is your code` or `482 913`, stays visible. `smartnotice prepare` leaves it off, because different text would invalidate the offsets of existing annotations. Search corpus text for passwords and personal greetings during privacy review.
 
 ## Review email retention
 

@@ -1,11 +1,11 @@
-import { campus, logo, profileFields } from './ui.js';
+import { btn, campus, el, logo, profileFields } from './ui.js';
+import { esc } from './model.js';
 
-function render() {
-  const register = location.hash === '#register';
+export function signIn(service, register, submit, message = '') {
   const action = register ? 'Đăng ký' : 'Đăng nhập';
   document.title = action + ' · SmartNotice';
-  const root = document.querySelector('#auth');
-  root.innerHTML = `<div class="authCard card">
+  const root = el('#app');
+  root.innerHTML = `<main class="auth"><div class="authCard card">
       <div class="authScene">
         <div class="brand">${logo}SmartNotice</div>
         <div class="authIntro"><p>Lịch sinh viên</p>
@@ -13,36 +13,38 @@ function render() {
         ${campus}
       </div>
       <section class="authPanel">
-        <div class="spread"><h1 tabindex="-1">${action}</h1><small class="previewNote">Bản xem trước</small></div>
-        <p class="sub">${register ? 'Tất cả các trường đều bắt buộc.' : 'Nhập thông tin tài khoản sinh viên của bạn.'}</p>
+        <div class="spread"><h1 tabindex="-1">${action}</h1></div>
+        <p class="sub">${register ? 'Chọn tên không tiết lộ danh tính. Tài khoản mới sẽ bị xóa khi phiên đăng nhập đầu tiên kết thúc nếu bạn chưa đồng ý lưu dữ liệu.' : 'Nhập thông tin tài khoản sinh viên của bạn.'}</p>
         <form id="${register ? 'register' : 'login'}" class="stack" method="dialog">
           <div class="${register ? 'fields' : 'stack'}">
             <label class="field">Tên đăng nhập
               <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required
-                maxlength="32" pattern="[a-zA-Z0-9._\\-]{3,32}" title="3–32 ký tự gồm chữ cái không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang">
+                maxlength="${register ? 32 : 64}" ${register ? `pattern="[a-zA-Z0-9._\\-]{3,32}" title="3–32 ký tự gồm chữ cái không dấu, số, dấu chấm, gạch dưới hoặc gạch ngang"` : ''}>
               ${register ? '<small>3–32 ký tự gồm a–z, 0–9, dấu chấm, _ hoặc -</small>' : ''}
             </label>
             <div class="field"><label for="password">Mật khẩu</label>
               <span class="passwordField"><input id="password" name="password" type="password" required maxlength="128"
                 autocomplete="${register ? 'new-password' : 'current-password'}"
-                pattern=".*\\S.*" ${register ? 'minlength="12"' : ''}>
+                ${register ? 'minlength="12"' : ''}>
                 <button type="button" class="link" aria-label="Hiện mật khẩu">Hiện</button></span>
               ${register ? '<small>Từ 12 đến 128 ký tự</small>' : ''}
             </div>
           </div>
           ${register ? `<h2>Hồ sơ sinh viên</h2>
             <div class="fields">
-              <label class="field">Họ và tên<input name="full_name" autocomplete="name" maxlength="60" required pattern=".*\\S.*"></label>
-              ${profileFields()}
+              ${profileFields(service.options)}
             </div>` : ''}
-          <p role="status" class="authStatus"></p>
+          <p role="status" class="authStatus">${esc(message)}</p>
           <button class="primary">${action}</button>
         </form>
-        <div class="authSwitch">${register
-          ? 'Đã có tài khoản? <a href="#login">Đăng nhập</a>'
-          : 'Chưa có tài khoản? <a href="#register">Đăng ký</a>'}</div>
+        <div class="authSwitch">
+          ${service.registration ? (register
+            ? 'Đã có tài khoản? ' + btn('login', 'Đăng nhập', 'link')
+            : 'Chưa có tài khoản? ' + btn('register', 'Đăng ký', 'link')) : 'Máy chủ đã đóng đăng ký.'}
+          <br>${btn('restart', 'Dùng thử với dữ liệu mẫu', 'link')}
+        </div>
       </section>
-    </div>`;
+    </div></main>`;
   const form = root.querySelector('form');
   const password = form.elements.password;
   const toggle = form.querySelector('.passwordField button');
@@ -56,14 +58,22 @@ function render() {
   form.oninput = () => { status.textContent = ''; };
   form.onsubmit = (event) => {
     event.preventDefault();
+    const { username, password: secret, ...profile } = Object.fromEntries(new FormData(form));
     password.value = '';
     if (password.type === 'text') toggle.click();
-    status.textContent = register
-      ? 'Thông tin hợp lệ. Bản xem trước chưa tạo tài khoản.'
-      : 'Đã kiểm tra định dạng. Bản xem trước chưa xác thực tài khoản.';
+    if (register) profile.cohort = Number(profile.cohort);
+    submit(form.id, username, secret, register ? profile : null);
   };
   window.scrollTo(0, 0);
 }
 
-window.addEventListener('hashchange', render);
-render();
+export function storageNotice(username) {
+  el('#app').innerHTML = `<main class="wide"><section class="card panelBox stack">
+    <h1>Lưu lịch của ${esc(username)}</h1>
+    <p>SmartNotice lưu lịch trên máy chủ để bạn mở lại từ các thiết bị khác. Dữ liệu gồm nội dung thông báo đã tự động lọc thông tin cá nhân, công việc, lịch sử, câu trả lời, hồ sơ sinh viên và liên kết lịch.</p>
+    <p>Dữ liệu trên đĩa được mã hóa nhưng người vận hành có thể đọc được. Bộ lọc có thể bỏ sót thông tin cá nhân. Hãy kiểm tra thông báo trước khi thêm.</p>
+    <p>Mỗi việc cùng lịch sử được xóa sau 90 ngày kể từ mốc ngày hoặc thay đổi cuối cùng. Dữ liệu lịch được xóa sau 180 ngày kể từ lần đăng nhập cuối hoặc khi bạn yêu cầu xóa. Bản sao lưu có thể tồn tại lâu hơn. Tên đăng nhập và thời điểm đăng nhập được giữ đến khi xóa tài khoản.</p>
+    <p class="authStatus" role="status"></p>
+    <div class="actions">${btn('accept', 'Đồng ý và tiếp tục', 'primary')}${btn('signOut', 'Đăng xuất', 'box')}${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div>
+  </section></main>`;
+}
