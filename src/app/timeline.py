@@ -274,6 +274,12 @@ def _remote_dates(
     return dates, review
 
 
+def _carries_dates(task: Evidence) -> bool:
+    """Return whether cancellation preserves prior dates without a new reading."""
+    cancelled = task.source_status == "cancelled" or task.cancellation_cue
+    return cancelled and not any(stated.date for stated in task.source_dates.values())
+
+
 def _states_new_date(task: Evidence) -> bool:
     """Return whether the only date follows a postponement word, as in `dời sang 27/12`."""
     if set(task.source_dates) != {"event_date"}:
@@ -620,6 +626,13 @@ class Timeline:
         if match and score >= MATCH_RATIO:
             suggestion = Suggestion(event_id=match.id, action=match.action)
             evidence = evidence.model_copy(update={"suggestion": suggestion})
+        if not _carries_dates(evidence):
+            readings = {}
+            for name in DATE_FIELDS:
+                if name not in evidence.review_dates:
+                    stated = evidence.source_dates.get(name)
+                    readings[name] = {evidence.extractor: stated.date if stated else None}
+            evidence = evidence.model_copy(update={"date_baselines": readings})
         return _Update(assess(evidence, self.profile, self.predict), "created")
 
     def _known_dates(self, task: Task) -> list[DateField]:
@@ -677,9 +690,25 @@ class Timeline:
             and old.extractor == new.extractor
             and not new.edited
             and same_evidence
-            and old.checklist is None
         ):
-            return None
+            # A quote outside this event can disappear. Check it against the new
+            # page without repeating decisions on evidence already reviewed.
+            if old.checklist is None or old.checklist.outdated:
+                return None
+            refreshed = old.model_copy(
+                update={
+                    "doc_id": new.doc_id,
+                    "text": new.text,
+                    "spans": new.spans,
+                    "arguments": new.arguments,
+                    "version": new.version,
+                }
+            )
+            checklist = carry_over(refreshed, old.checklist, same=True)
+            if not checklist.outdated:
+                return None
+            refreshed = refreshed.model_copy(update={"checklist": checklist})
+            return _Update(assess(refreshed, self.profile, self.predict), "revised")
         # Extractors can disagree about spans and unlinked cues on the same line.
         repeated_text = (
             old.extractor != new.extractor
@@ -765,24 +794,34 @@ class Timeline:
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.
         edited = set(new.edited)
-        preserve_dates = new.source_status == "cancelled" or (remote and new.cancellation_cue)
-        if preserve_dates and not any(s.date for s in after.values()):
+        carried = _carries_dates(new)
+        if carried:
             after = dict(before)
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
-        baselines = dict(new.date_baselines)
-        for name in set(old.edited) - edited:
-            was, now = before.get(name), after.get(name)
+        baselines = dict(old.date_baselines)
+        for name in DATE_FIELDS:
+            if name in edited:
+                baselines[name] = new.date_baselines.get(name, {})
+                continue
+            if carried:
+                if name in old.edited:
+                    edited.add(name)
+                continue
+            was, now = before.get(name), new.source_dates.get(name)
             previous = was.date if was else None
             reading = now.date if now else None
-            # Missing dates are readings too. A switch records a second baseline
-            # without replacing the school date against which the user edited.
             readings = dict(old.date_baselines.get(name, {}))
-            readings.setdefault(old.extractor, previous)
+            if not old.date_baselines:
+                # Snapshots from before per-extractor readings were recorded.
+                readings.setdefault(old.extractor, previous)
+            prior = readings.get(new.extractor, previous)
             disputed = name in new.review_dates
-            if switching or disputed or readings.get(new.extractor, previous) == reading:
-                if not disputed:
-                    readings[new.extractor] = reading
-                baselines[name] = readings
+            if not disputed:
+                readings[new.extractor] = reading
+            baselines[name] = readings
+            if name not in old.edited:
+                continue
+            if switching or disputed or prior == reading:
                 if was is None:
                     after.pop(name, None)
                 else:

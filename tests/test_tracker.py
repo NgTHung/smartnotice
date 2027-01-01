@@ -1285,3 +1285,52 @@ def test_second_import_with_new_extractor_keeps_date(client, remote_import, case
     (task,) = board["events"]
     assert task["due"] == "2026-12-28" and not task["edited"]
     assert "edit_overridden" in board["changes"][-1]["alerts"]
+
+
+@pytest.mark.parametrize("first", ["local", "remote", "undated"])
+def test_undated_cancellation_preserves_edit_and_readings(client, remote_import, first):
+    action = "Nộp hồ sơ"
+    page = action + (
+        " | trước 20/12/2026" if first == "undated" else " | Hạn 20/12/2026 | Mã 25/12/2026"
+    )
+
+    def remote(text):
+        day = "20" if first == "undated" else "25"
+        dates = [] if "hủy" in text else [(day + "/12/2026", "2026-12-" + day)]
+        return remote_import(text, [(action, dates)])
+
+    def local(text):
+        return _post(client, text)
+
+    initial, other = (remote, local) if first == "remote" else (local, remote)
+    task = initial(page)["events"][0]
+    assert (
+        client.patch("/v1/events/" + task["id"], json=dict(version=1, due="2026-12-24")).status_code
+        == 200
+    )
+    switched = other(page)["events"][0]
+    cancelled = action + (" | Hủy" if first == "remote" else " đã bị hủy.")
+    for text in (cancelled, page + " | Moodle"):
+        board = other(text)
+        (current,) = board["events"]
+        assert current["edited"] == ["due"] and current["due"] == "2026-12-24"
+        assert current["date_baselines"] == switched["date_baselines"]
+        assert "edit_overridden" not in board["changes"][-1]["alerts"]
+
+
+@pytest.mark.parametrize("local_date", [True, False])
+def test_edit_after_switch_remembers_first_reading(client, remote_import, local_date):
+    page = "Nộp hồ sơ | " + ("Hạn " if local_date else "trước ") + "20/12/2026 | Mã 25/12/2026"
+    _post(client, page)
+    task = remote_import(page, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])])["events"][0]
+    assert (
+        client.patch(
+            "/v1/events/" + task["id"], json=dict(version=task["version"], due="2026-12-24")
+        ).status_code
+        == 200
+    )
+    board = _post(client, page + " | Moodle")
+    assert board["events"][0]["due"] == "2026-12-24"
+    assert "edit_overridden" not in board["changes"][-1]["alerts"]
+    changed = _post(client, "Nộp hồ sơ | Hạn 28/12/2026")
+    assert changed["events"][0]["due"] == "2026-12-28"

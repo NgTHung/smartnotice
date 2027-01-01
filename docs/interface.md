@@ -167,7 +167,10 @@ Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
 A switch preserves both a corrected date and the prior school date used for
 comparison, even if the other extractor suggests a different date.
-For a corrected field, `date_baselines` keeps each extractor's reading separately.
+`date_baselines` keeps each extractor's reading separately from the first import,
+even before a user edits a field. A date carried over from a cancellation that
+states no date is not a new reading. The tracker preserves both the correction
+and the existing readings. A disputed field waits for an unambiguous reading.
 A missing reading counts as a value. Repeating the same reading after a switch
 keeps the correction. A later change in that extractor's reading can replace it.
 For example, if the local extractor reads 20 December and BamiBERT reads
@@ -187,6 +190,9 @@ A null date outside the disputed fields returns 422. A status-only edit leaves
 date conflicts open.
 An omitted field keeps its review flag until confirmation or a clear replacement.
 A carried school status does not copy a quotation from another document.
+If only another part of the page changes, confirmed dates and status remain
+settled. The tracker still checks checklist quotes against the new page and
+marks the checklist outdated if a quote disappears.
 
 BamiBERT does not determine school status. The tracker keeps the last known status
 or uses `unknown` for new tasks. Calendar exports mark unknown or postponed tasks
