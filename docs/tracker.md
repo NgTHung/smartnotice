@@ -69,7 +69,8 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `GET /v1/profile-options` | Return the values and Vietnamese labels for each profile field except the admission year. Needs no token. |
 | `PUT /v1/profile` | Replace the whole profile and reassess all events. Known major and program names become codes, such as `CNTT`. Send `{}` to clear it. |
 | `POST /v1/calendar` | Create the calendar link of an account and return its path. A demo gets a `conflict`. |
-| `POST /v1/calendar/rotate` | Replace the calendar path. The previous URL returns 404. |
+| `PUT /v1/calendar` | Send `{"name":"lich-hoc-cua-toi"}` to choose the calendar path, with or without an existing link. The service adds three random letters and returns the path. The previous URL returns 404. Repeating the current name returns the current path, so a client can safely retry. |
+| `POST /v1/calendar/rotate` | Replace the calendar path with a random one. The previous URL returns 404. |
 | `DELETE /v1/calendar` | Disable the calendar link. The timeline stays. |
 | `GET /calendar/{token}.ics` | Serve the calendar to calendar apps without a bearer token. |
 | `GET /v1/sources` | List the followed school listings with the result of their last check. Needs no token. |
@@ -271,7 +272,9 @@ Log in, open the `Account` menu and choose `Create link`. A demo has no calendar
 
 The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
 
-Anyone with the calendar URL can read the task names and dates. `New link` disables the old URL, and `Remove link` disables it without a replacement. Both keep the timeline.
+A new link ends in a random code of 16 lowercase letters and digits, such as `/calendar/k7mq2x9fhatw4bnr.ics`. `Change link` replaces the code with a name of 12 to 40 lowercase letters, digits or hyphens, followed by three random letters, as in `/calendar/lich-hoc-cua-toi-xqk.ics`. Saving the current name again keeps the link, so use `New link` to disable a link that others know. Links from earlier versions keep working.
+
+Anyone with the calendar URL can read the task names and dates, and the service does not limit guesses. The three letters have 13,824 combinations, which a program can try, so choose a name that others cannot guess, without a username or student ID. `New link` and a changed name disable the old URL, and `Remove link` disables it without a replacement. All three keep the timeline.
 
 The [course proposal](assignment.md) asks that user content and profiles not be stored after a session. The demo follows that rule. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to store a timeline after the user accepts the storage notice. It holds prepared, redacted notice text, the change history and the profile, but no raw MIME bytes or consent references. Automatic redaction leaves human privacy review outstanding.
 

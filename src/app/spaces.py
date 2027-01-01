@@ -29,7 +29,17 @@ from .workspaces import AccountWorkspaces
 IDLE_SECONDS = 1800
 CACHE_SECONDS = 300  # An idle account timeline is read from storage again after this time.
 DEMO_PREFIX = "demo-"  # Distinguishes an ended demo from an ended login.
+# Lowercase letters and digits without 0, 1, l and o, which are easy to confuse.
+CODE_ALPHABET = "abcdefghijkmnpqrstuvwxyz23456789"
+CODE_LENGTH = 16  # 80 random bits, because the calendar path is its only protection.
+SUFFIX_ALPHABET = "abcdefghijkmnpqrstuvwxyz"
+SUFFIX_LENGTH = 3  # Separates equal names. It does not make a guessable name safe.
 logger = logging.getLogger(__name__)
+
+
+def random_code(alphabet: str, length: int) -> str:
+    """Return random characters from the alphabet."""
+    return "".join(secrets.choice(alphabet) for _ in range(length))
 
 
 def calendar_path(token: str) -> str:
@@ -277,15 +287,34 @@ class Spaces:
         Raise Conflict for a demo, for a second link and for a replacement without one.
         """
         with space.use():
-            if space.account is None:
-                raise Conflict("Log in to get a calendar link")
-            if bool(space.calendar) != replace:
+            if space.account and bool(space.calendar) != replace:
                 raise Conflict("Create a link first" if replace else "A calendar link exists")
-            token = secrets.token_urlsafe(24)
-            if not self.storage.set_calendar(space.account, token):
-                self._lost(space)
-            space.calendar = token
-            return calendar_path(token)
+            return self._store_calendar(space, random_code(CODE_ALPHABET, CODE_LENGTH))
+
+    def name_calendar(self, space: Workspace, name: str) -> str:
+        """Create or replace the calendar token with a chosen name and return its path.
+
+        Three random letters follow the name. The current name keeps its letters, so a
+        repeated request cannot disable the link that the first one created. Raise Conflict
+        for a demo, or if another account has the same name and letters.
+        """
+        with space.use():
+            if space.calendar and space.calendar[:-SUFFIX_LENGTH] == f"{name}-":
+                return calendar_path(space.calendar)
+            suffix = random_code(SUFFIX_ALPHABET, SUFFIX_LENGTH)
+            return self._store_calendar(space, f"{name}-{suffix}")
+
+    def _store_calendar(self, space: Workspace, token: str) -> str:
+        if space.account is None:
+            raise Conflict("Log in to get a calendar link")
+        try:
+            stored = self.storage.set_calendar(space.account, token)
+        except sqlite3.IntegrityError:  # The token hash is unique in the database.
+            raise Conflict("This link is taken. Try again or choose another name.") from None
+        if not stored:
+            self._lost(space)
+        space.calendar = token
+        return calendar_path(token)
 
     def remove_calendar(self, space: Workspace) -> None:
         """Disable the calendar link. Raise Conflict without one."""
