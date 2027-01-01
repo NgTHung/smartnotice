@@ -253,6 +253,39 @@ def test_oversized_worker_response_falls_back(client, upstreams, monkeypatch):
     assert len(worker) == 1 and [request.method for request in space] == ["POST", "GET"]
 
 
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("date", "2099-01-01"),
+        ("date", None),
+        ("inferred_year", True),
+        ("inferred_year", 0),
+        ("inferred_year", "false"),
+    ],
+)
+def test_wrong_time_metadata_is_not_retried(client, upstreams, field, value):
+    configure, worker, space, _ = upstreams
+    text = TEXT.replace("25/12", "25/12/2026")
+    events = _events(text)
+    argument = events[0]["arguments"][0]
+    argument.update(text="25/12/2026", end=argument["end"] + 5, inferred_year=False)
+    argument[field] = value
+    configure(lambda request: httpx.Response(200, json={"events": events}))
+    response = _post(client, text=text)
+    assert response.status_code == 502 and response.json()["code"] == "model_invalid_output"
+    assert len(worker) == 1 and not space
+
+
+def test_non_list_arguments_are_not_retried(client, upstreams):
+    configure, worker, space, _ = upstreams
+    events = _events(TEXT)
+    events[0]["arguments"] = {}
+    configure(lambda request: httpx.Response(200, json={"events": events}))
+    response = _post(client)
+    assert response.status_code == 502 and response.json()["code"] == "model_invalid_output"
+    assert len(worker) == 1 and not space
+
+
 def test_wrong_offsets_are_not_retried(client, upstreams):
     configure, worker, space, _ = upstreams
     events = _events(TEXT)

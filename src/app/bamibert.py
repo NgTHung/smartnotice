@@ -5,11 +5,11 @@ import json
 import logging
 import os
 import re
-from datetime import date
 from time import monotonic
 from urllib.parse import urlsplit
 
 import httpx
+from smartnotice.preprocessing.dates import normalize_time_evidence
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .errors import InvalidInput, ModelUnavailable, WorkerUnavailable
@@ -82,7 +82,10 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
         evidence = set()
         arguments = []
         linked = set()
-        for index, item in enumerate([row["action"], *row["arguments"]]):
+        items = row["arguments"]
+        if not isinstance(items, list):
+            raise ValueError("Invalid BamiBERT evidence")
+        for index, item in enumerate([row["action"], *items]):
             start, end, label = item["start"], item["end"], item["label"]
             if (
                 type(start) is not int
@@ -99,9 +102,13 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
                 raise ValueError("Invalid BamiBERT evidence")
             evidence.add(sentence.sentence_id)
             # Distinct time interpretations need separate links for validation.
-            interpretation = (
-                (item["role"], item["date"], item["inferred_year"]) if label == "TIME" else None
-            )
+            interpretation = None
+            if label == "TIME":
+                normalized, inferred = normalize_time_evidence(item["text"], notice.reference_date)
+                expected_date = normalized.isoformat() if normalized is not None else None
+                if item["date"] != expected_date or item["inferred_year"] is not inferred:
+                    raise ValueError("Invalid BamiBERT evidence")
+                interpretation = item["role"], normalized, inferred
             key = start, end, label, interpretation
             if key not in spans:
                 spans[key] = Span(
@@ -115,15 +122,10 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
             linked.add(sid)
             if index == 0:
                 action = sid
-            elif label == "TIME":
-                value = item["date"]
+            elif interpretation is not None:
+                role, normalized, inferred = interpretation
                 arguments.append(
-                    Argument(
-                        span_id=sid,
-                        role=item["role"],
-                        normalized_date=date.fromisoformat(value) if value else None,
-                        inferred=item["inferred_year"],
-                    )
+                    Argument(span_id=sid, role=role, normalized_date=normalized, inferred=inferred)
                 )
             else:
                 arguments.append(Argument(span_id=sid))
