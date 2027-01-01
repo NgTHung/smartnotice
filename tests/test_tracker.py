@@ -1334,3 +1334,33 @@ def test_edit_after_switch_remembers_first_reading(client, remote_import, local_
     assert "edit_overridden" not in board["changes"][-1]["alerts"]
     changed = _post(client, "Nộp hồ sơ | Hạn 28/12/2026")
     assert changed["events"][0]["due"] == "2026-12-28"
+
+
+@pytest.mark.parametrize("remote_first", [False, True])
+@pytest.mark.parametrize("last_day", [28, 20])
+def test_new_deadline_retires_previous_extractor_reading(
+    client, remote_import, remote_first, last_day
+):
+    def ingest(day, remote, suffix=""):
+        value = f"{day}/12/2026"
+        page = f"Nộp hồ sơ | Hạn {value}{suffix}"
+        if remote:
+            return remote_import(page, [("Nộp hồ sơ", [(value, f"2026-12-{day}")])])
+        return _post(client, page)
+
+    ingest(20, remote_first)
+    task = ingest(28, not remote_first)["events"][0]
+    path = "/v1/events/" + task["id"]
+    assert (
+        client.patch(path, json=dict(version=task["version"], due="2026-12-27")).status_code == 200
+    )
+    board = ingest(last_day, remote_first, " | Moodle")
+    (updated,) = board["events"]
+    alerts = board["changes"][-1]["alerts"]
+    if last_day == 28:
+        assert updated["due"] == "2026-12-27" and updated["edited"] == ["due"]
+        assert not {"edit_overridden", "later", "earlier"}.intersection(alerts)
+    else:
+        assert updated["due"] == "2026-12-20" and not updated["edited"]
+        assert {"edit_overridden", "earlier"} <= set(alerts)
+    assert updated["due"].replace("-", "") in client.get(path + "/calendar").text

@@ -173,6 +173,8 @@ states no date is not a new reading. The tracker preserves both the correction
 and the existing readings. A disputed field waits for an unambiguous reading.
 A missing reading counts as a value. Repeating the same reading after a switch
 keeps the correction. A later change in that extractor's reading can replace it.
+When a revised page changes a date, the tracker discards earlier readings for
+that field. Switching extractors on the same page keeps both readings.
 For example, if the local extractor reads 20 December and BamiBERT reads
 25 December, a correction to 24 December survives either repeated reading.
 A later BamiBERT reading of 28 December updates the task and raises

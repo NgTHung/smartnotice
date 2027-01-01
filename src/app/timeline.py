@@ -817,6 +817,9 @@ class Timeline:
             prior = readings.get(new.extractor, previous)
             disputed = name in new.review_dates
             if not disputed:
+                if not switching and prior != reading:
+                    # A revised date invalidates other readings of the previous page.
+                    readings.clear()
                 readings[new.extractor] = reading
             baselines[name] = readings
             if name not in old.edited:
