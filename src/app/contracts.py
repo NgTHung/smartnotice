@@ -13,6 +13,9 @@ ErrorCode = Literal[
     "registration_closed",
     "invalid_credentials",
     "workspace_required",
+    "terms_outdated",
+    "agent_revoked",
+    "agent_outdated",
     "too_many_attempts",
     "not_found",
     "method_not_allowed",
@@ -98,6 +101,35 @@ class StorageConsent(Record):
     """Accept the version of the storage notice that the user has read."""
 
     terms_version: int = Field(ge=1)
+
+
+class PairingCode(Record):
+    """Return a one-time code and its remaining lifetime in seconds."""
+
+    code: str = Field(max_length=20, repr=False)
+    expires_in: int
+
+
+class PairRequest(Record):
+    """Submit a one-time code and a computer name without control characters."""
+
+    code: str = Field(max_length=20, repr=False)
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+
+
+class AgentToken(Record):
+    """Return the paired computer's bearer token once."""
+
+    token: str = Field(repr=False)
+
+
+class PairedComputer(Record):
+    """Show a paired computer's name and UTC times, with no upload time before its first."""
+
+    id: str
+    name: str
+    paired: datetime
+    last_upload: datetime | None
 
 
 class WorkspaceKey(Record):

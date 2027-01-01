@@ -203,7 +203,7 @@ class Spaces:
     def create(self, account: str, terms_version: int) -> Workspace:
         """Store an empty workspace after the user accepted the storage notice.
 
-        An account that already has one keeps it.
+        An existing workspace records the new acceptance and keeps its contents.
         """
         with self._loading:
             if self.storage.load(account) is None:
@@ -212,6 +212,8 @@ class Spaces:
                     self.storage.create(account, state, terms_version)
                 except ValueError:  # The operator deleted the account in the meantime.
                     raise LoginRequired("Log in first") from None
+            else:
+                self.storage.accept_terms(account, terms_version)
         return self.owned(account)
 
     def delete(self, account: str) -> None:

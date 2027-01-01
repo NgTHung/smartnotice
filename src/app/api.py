@@ -23,6 +23,8 @@ from starlette.exceptions import HTTPException
 
 from .account_routes import Credentials, account_router, address, login_checker
 from .accounts import Accounts
+from .agent_routes import agent_router
+from .agents import Agents
 from .bamibert import (
     SPACE_TEXT,
     check_worker_settings,
@@ -166,6 +168,7 @@ def create_app(
     if (accounts is None) != (workspaces is None):
         raise ValueError("Configure accounts and workspaces together")
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
+    agents = Agents(workspaces.path, clock=workspaces.clock) if workspaces else None
     remote_slots = BoundedSemaphore(max_extractions)
     remote_demo = BoundedSemaphore(1)
     remote_calls: deque[tuple[float, str, bool]] = deque()
@@ -384,6 +387,8 @@ def create_app(
             checklists=checklists is not None,
         )
     )
+
+    app.include_router(agent_router(agents, spaces, logged_in))
 
     @app.get("/health", tags=["service"])
     async def health() -> dict[str, str]:
