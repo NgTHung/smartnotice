@@ -108,9 +108,8 @@ class ClientLimit:
         if not self.unfinished[client]:
             del self.unfinished[client]
 
-    def submit(self, client: str) -> None:
-        """Count one extracted demo notice, or raise RateLimited without counting it."""
-        detail = "Too many demo notices from this network"
+    def submit(self, client: str, detail: str = "Too many demo notices from this network") -> None:
+        """Count one notice for this key, or raise RateLimited without counting it."""
         self._count(self.submitted, client, self.submissions, detail)
 
     def refund_submission(self, client: str) -> None:

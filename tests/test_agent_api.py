@@ -9,10 +9,14 @@ from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
-from smartnotice.app import api
+from smartnotice.app import agent_routes, api
+from smartnotice.app import agents as agent_storage
 from smartnotice.app.account_routes import ADDRESS_ATTEMPTS
 from smartnotice.app.accounts import Accounts
 from smartnotice.app.agents import MAX_AGENTS, Agents
+from smartnotice.app.clients import ClientLimit
+from smartnotice.app.database import RETENTION_SECONDS
+from smartnotice.app.errors import WorkerUnavailable
 from smartnotice.app.extraction import extract_demo
 from smartnotice.app.spaces import Workspace
 from smartnotice.app.store import Store
@@ -165,9 +169,9 @@ def test_a_workspace_deleted_during_code_issuance_returns_workspace_required(cli
     workspaces = client.app.state.files["workspaces"]
     new_code = Agents.new_code
 
-    def delete_then_issue(agents, account):
+    def delete_then_issue(agents, account, login):
         workspaces.delete(account)
-        return new_code(agents, account)
+        return new_code(agents, account, login)
 
     monkeypatch.setattr(Agents, "new_code", delete_then_issue)
     refused(client.post("/v1/agents/pairing-codes", headers=owner), 409, "workspace_required")
@@ -204,7 +208,8 @@ def test_an_agent_token_does_not_grant_account_access(client):
 def reads(monkeypatch):
     notices = []
 
-    def read(notice):
+    def read(notice, *, authorize):
+        authorize()
         notices.append(notice)
         return extract_demo(notice)
 
@@ -328,7 +333,8 @@ def test_a_computer_revoked_during_extraction_adds_nothing(client, monkeypatch):
     owner = join(client)
     agent = pair(client, owner)
 
-    def revoke_first(notice):
+    def revoke_first(notice, *, authorize):
+        authorize()
         (computer,) = client.get("/v1/agents", headers=owner).json()
         client.delete("/v1/agents/" + computer["id"], headers=owner).raise_for_status()
         return extract_demo(notice)
@@ -390,15 +396,14 @@ def test_a_workspace_deleted_during_mail_extraction_stays_empty(client, monkeypa
     owner = join(client)
     agent = pair(client, owner)
 
-    def delete_workspace(notice):
+    def delete_workspace(notice, *, authorize):
+        authorize()
         assert client.delete("/v1/workspace", headers=owner).status_code == 204
         assert accept(client, owner).json()["events"] == []
         return extract_demo(notice)
 
     monkeypatch.setattr(api, "extract_worker", delete_workspace)
-    refused(
-        client.post("/v1/agent/notices", json=upload(), headers=agent), 409, "workspace_required"
-    )
+    refused(client.post("/v1/agent/notices", json=upload(), headers=agent), 401, "agent_revoked")
     assert board(client, owner)["events"] == []
     refused(client.get("/v1/agent/status", headers=agent), 401, "agent_revoked")
 
@@ -454,7 +459,8 @@ def test_invalid_mail_is_refused_without_echoing_values(client, reads, changes):
 
 
 def test_mail_without_a_task_gets_no_events(client, monkeypatch):
-    def no_tasks(notice):
+    def no_tasks(notice, *, authorize):
+        authorize()
         assert notice.reference_date is None and notice.reference_date_origin == "missing"
         return Annotation(doc_id=notice.doc_id, annotator_id="bamibert-space", spans=[], events=[])
 
@@ -464,3 +470,200 @@ def test_mail_without_a_task_gets_no_events(client, monkeypatch):
         "/v1/agent/notices", json=upload(text="Cảm ơn.", reference_date=None), headers=agent
     )
     refused(answer, 422, "no_events")
+
+
+@pytest.mark.parametrize("operation", ["password", "disable"])
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_operator_revocation_cannot_persist_tasks_or_stream_links(
+    client, monkeypatch, operation, duplicate
+):
+    owner = join(client)
+    agent = pair(client, owner)
+    account = account_id(client, ANN)
+    files = client.app.state.files
+    if duplicate:
+        client.post("/v1/agent/notices", json=upload(), headers=agent).raise_for_status()
+    old_state = files["workspaces"].load(account)
+    accounts = files["accounts"]
+    change = (
+        (lambda: accounts.set_password(ANN, "another invented password"))
+        if operation == "password"
+        else lambda: accounts.set_disabled(ANN, True)
+    )
+    method = "mail_stream" if duplicate else "commit"
+    original = getattr(Timeline, method)
+    trackers = []
+    use = Workspace.use
+
+    @contextmanager
+    def capture(space):
+        with use(space) as tracker:
+            if space.account == account:
+                trackers.append(space)
+            yield tracker
+
+    def revoke_before_change(tracker, *args, **kwargs):
+        change()
+        return original(tracker, *args, **kwargs)
+
+    monkeypatch.setattr(Workspace, "use", capture)
+    monkeypatch.setattr(Timeline, method, revoke_before_change)
+    data = upload(stream="b" * 32) if duplicate else upload()
+    response = client.post("/v1/agent/notices", json=data, headers=agent)
+    refused(response, 401, "agent_revoked")
+    assert files["workspaces"].load(account) == old_state
+    assert trackers[-1].tracker.snapshot().model_dump_json() == old_state
+
+
+def test_code_issuance_rechecks_the_issuing_login(client, monkeypatch):
+    owner = join(client)
+    accounts = client.app.state.files["accounts"]
+    new_code = Agents.new_code
+
+    def password_changed(agents, *args):
+        accounts.set_password(ANN, "another invented password")
+        return new_code(agents, *args)
+
+    monkeypatch.setattr(Agents, "new_code", password_changed)
+    refused(client.post("/v1/agents/pairing-codes", headers=owner), 401, "login_required")
+    with closing(sqlite3.connect(accounts.path)) as db:
+        assert db.execute("SELECT count(*) FROM pairing_codes").fetchone() == (0,)
+
+
+def test_expired_cached_timeline_does_not_return_after_acceptance(client):
+    owner = join(client)
+    agent = pair(client, owner)
+    clock = client.app.state.clock
+    clock.now += RETENTION_SECONDS - 30
+    client.post("/v1/agent/notices", json=upload(), headers=agent).raise_for_status()
+    clock.now += 31
+    owner = bearer(login(client))
+    assert client.get("/v1/me", headers=owner).json()["workspace"] is False
+    refused(client.get("/v1/timeline", headers=owner), 409, "workspace_required")
+    assert accept(client, owner).json()["events"] == []
+    new_agent = pair(client, owner)
+    client.post(
+        "/v1/agent/notices", json=upload(text=LATER, stream="b" * 32), headers=new_agent
+    ).raise_for_status()
+    assert [task["due"] for task in board(client, owner)["events"]] == ["2026-12-22"]
+
+
+def test_an_expired_workspace_cannot_store_an_inflight_account_import(client, monkeypatch):
+    owner = join(client)
+    clock = client.app.state.clock
+    clock.now += RETENTION_SECONDS - 30
+    owner = bearer(login(client))
+    # A still-valid login can be issued without changing workspace activity in this fixture.
+    account = account_id(client, ANN)
+    with sqlite3.connect(client.app.state.files["accounts"].path) as db:
+        db.execute(
+            "UPDATE accounts SET last_login = ? WHERE id = ?",
+            (clock.now - RETENTION_SECONDS + 30, account),
+        )
+    db.close()
+
+    def replace_while_extracting(notice):
+        clock.now += 31
+        assert accept(client, owner).json()["events"] == []
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "extract_worker", replace_while_extracting)
+    refused(
+        client.post(
+            "/v1/notices",
+            headers=owner,
+            json={
+                "kind": "web",
+                "text": TEXT,
+                "stream": "public",
+                "use_bamibert": True,
+            },
+        ),
+        409,
+        "workspace_required",
+    )
+    assert board(client, owner)["events"] == []
+
+
+@pytest.mark.parametrize("operation", ["revoke", "password", "workspace"])
+def test_worker_failure_never_routes_revoked_mail_to_the_space(client, monkeypatch, operation):
+    owner = join(client)
+    agent = pair(client, owner)
+    (computer,) = client.get("/v1/agents", headers=owner).json()
+    accounts = client.app.state.files["accounts"]
+    space_calls = []
+
+    def fail_worker(notice, *, authorize):
+        authorize()
+        if operation == "password":
+            accounts.set_password(ANN, "another invented password")
+        else:
+            path = "/v1/workspace" if operation == "workspace" else "/v1/agents/" + computer["id"]
+            client.delete(path, headers=owner).raise_for_status()
+        raise WorkerUnavailable("Test worker failure")
+
+    def space(notice, *, authorize):
+        authorize()
+        space_calls.append(notice)
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "extract_worker", fail_worker)
+    monkeypatch.setattr(api, "space_configured", lambda: True)
+    monkeypatch.setattr(api, "extract_bamibert", space)
+    response = client.post("/v1/agent/notices", json=upload(), headers=agent)
+    assert not space_calls
+    refused(response, 401, "agent_revoked")
+
+
+def test_upload_limit_is_rolling_per_account_and_precedes_preparation(build, monkeypatch, reads):
+    clock = Clock()
+    original = agent_routes.prepare_mail
+    preparations = []
+
+    def prepare(data):
+        preparations.append(data)
+        return original(data)
+
+    monkeypatch.setattr(agent_routes, "prepare_mail", prepare)
+    with TestClient(build(clients=ClientLimit(clock=clock))) as client:
+        owner = join(client)
+        agents = [pair(client, owner), pair(client, owner, "Desktop")]
+        other = pair(client, join(client, BINH))
+        for attempt in range(120):
+            client.post(
+                "/v1/agent/notices", json=upload(), headers=agents[attempt % 2]
+            ).raise_for_status()
+            if attempt == 0:
+                clock.now += 60
+        answer = client.post("/v1/agent/notices", json=upload(), headers=agents[1])
+        refused(answer, 429, "rate_limited")
+        assert answer.headers["Retry-After"] == "3540"
+        assert len(preparations) == 120 and len(reads) == 1
+        client.post("/v1/agent/notices", json=upload(), headers=other).raise_for_status()
+        clock.now += 3540
+        client.post("/v1/agent/notices", json=upload(), headers=agents[0]).raise_for_status()
+        refused(
+            client.post("/v1/agent/notices", json=upload(), headers=agents[0]), 429, "rate_limited"
+        )
+        assert len(preparations) == 122
+
+
+def test_agent_lookup_is_read_only_and_refuses_expired_workspace(client, monkeypatch):
+    token = pair(client, join(client))["Authorization"].split()[1]
+    files = client.app.state.files
+    clock = client.app.state.clock
+    store = Agents(files["accounts"].path, clock=clock)
+    traced = []
+    original = agent_storage.connect
+
+    @contextmanager
+    def trace(path):
+        with original(path) as db:
+            db.set_trace_callback(traced.append)
+            yield db
+
+    monkeypatch.setattr(agent_storage, "connect", trace)
+    assert store.owner(token)
+    clock.now += RETENTION_SECONDS
+    assert store.owner(token) is None
+    assert not any(sql.startswith(("BEGIN", "DELETE", "INSERT", "UPDATE")) for sql in traced)

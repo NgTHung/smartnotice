@@ -89,6 +89,14 @@ def agents(path, clock, owners):
     return Agents(path, clock=clock)
 
 
+def new_code(agents, account):
+    with connect(agents.path) as db:
+        (login,) = db.execute(
+            "SELECT token_hash FROM logins WHERE account_id = ?", (account,)
+        ).fetchone()
+    return agents.new_code(account, login)
+
+
 def rows(path, table):
     with connect(path) as db:
         return db.execute(f"SELECT * FROM {table}").fetchall()
@@ -145,8 +153,8 @@ def test_a_new_calendar_token_disables_the_old_one(workspaces, owners):
 def test_deleting_an_account_removes_every_private_row(path, accounts, workspaces, owners, agents):
     ann, binh = owners
     for account in owners:
-        assert agents.pair(agents.new_code(account), "Laptop")
-        agents.new_code(account)
+        assert agents.pair(new_code(agents, account), "Laptop")
+        new_code(agents, account)
     accounts.delete(ANN)
     with connect(path) as db:
         tables = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
@@ -158,7 +166,7 @@ def test_deleting_an_account_removes_every_private_row(path, accounts, workspace
 
 
 def test_a_code_pairs_one_computer_once(path, agents, owners):
-    code = agents.new_code(owners[0])
+    code = new_code(agents, owners[0])
     assert re.fullmatch("[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}", code)
     (account, code_hash, _) = rows(path, "pairing_codes")[0]
     assert account == owners[0]
@@ -172,7 +180,7 @@ def test_a_code_pairs_one_computer_once(path, agents, owners):
 
 
 def test_codes_expire_and_replace_each_other(agents, owners, clock):
-    first, second = agents.new_code(owners[0]), agents.new_code(owners[0])
+    first, second = new_code(agents, owners[0]), new_code(agents, owners[0])
     assert agents.pair(first, "Laptop") is None
     clock.now += 600
     assert agents.pair(second, "Laptop") is None
@@ -180,18 +188,18 @@ def test_codes_expire_and_replace_each_other(agents, owners, clock):
 
 def test_an_account_pairs_five_computers(agents, owners):
     for number in range(5):
-        agents.pair(agents.new_code(owners[0]), f"PC {number}")
+        agents.pair(new_code(agents, owners[0]), f"PC {number}")
     with pytest.raises(AgentsFull):
-        agents.new_code(owners[0])
-    assert agents.new_code(owners[1])
+        new_code(agents, owners[0])
+    assert new_code(agents, owners[1])
     paired = agents.list(owners[0])
     assert [agent["name"] for agent in paired] == [f"PC {number}" for number in range(5)]
     assert agents.revoke(owners[0], paired[0]["id"])
-    assert agents.new_code(owners[0])
+    assert new_code(agents, owners[0])
 
 
 def test_an_account_cannot_revoke_the_computer_of_another(agents, owners):
-    token = agents.pair(agents.new_code(owners[0]), "Laptop")
+    token = agents.pair(new_code(agents, owners[0]), "Laptop")
     assert not agents.revoke(owners[1], agents.owner(token).id)
     assert agents.list(owners[1]) == [] and agents.owner(token)
 
@@ -200,8 +208,8 @@ def test_an_account_cannot_revoke_the_computer_of_another(agents, owners):
     "event", ["revoke", "workspace", "password", "disable", "delete", "expiry"]
 )
 def test_a_token_ends_with_its_pairing(agents, accounts, workspaces, owners, clock, event):
-    token, code = agents.pair(agents.new_code(owners[0]), "Laptop"), agents.new_code(owners[0])
-    other = agents.pair(agents.new_code(owners[1]), "Desktop")
+    token, code = agents.pair(new_code(agents, owners[0]), "Laptop"), new_code(agents, owners[0])
+    other = agents.pair(new_code(agents, owners[1]), "Desktop")
     if event == "expiry":
         clock.now += 180 * 24 * 3600
     else:
@@ -220,7 +228,7 @@ def test_a_token_ends_with_its_pairing(agents, accounts, workspaces, owners, clo
 
 def test_uploads_do_not_extend_the_workspace(agents, workspaces, owners, clock):
     end = workspaces.ends(owners[0])
-    token = agents.pair(agents.new_code(owners[0]), "Laptop")
+    token = agents.pair(new_code(agents, owners[0]), "Laptop")
     agent = agents.owner(token)
     assert agents.list(owners[0]) == [
         {"id": agent.id, "name": "Laptop", "paired": clock.now, "last_upload": None}
@@ -254,7 +262,7 @@ def test_an_older_database_gains_the_agent_tables(
         db.execute(f"PRAGMA user_version = {version}")
     db.close()
     agents = Agents(path, clock=clock)
-    assert agents.owner(agents.pair(agents.new_code(owners[0]), "Laptop"))
+    assert agents.owner(agents.pair(new_code(agents, owners[0]), "Laptop"))
     assert workspaces.load(owners[0]) == STATE
     accounts.add("student-03", PASSWORD, lifetime=60)
 

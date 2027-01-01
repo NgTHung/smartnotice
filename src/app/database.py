@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_PATH = Path("data/tracker/smartnotice.sqlite3")
 RETENTION_SECONDS = 180 * 24 * 3600
 WORKSPACE_ACTIVITY = (
-    "max(accepted, coalesce((SELECT last_login FROM accounts WHERE id = account_id), 0))"
+    "max(accepted, coalesce((SELECT last_login FROM accounts WHERE id = workspaces.account_id), 0))"
 )
 APPLICATION_ID = 0x536D4E6F  # Stored in the file, so other programs' databases are refused.
 SCHEMA_VERSION = 3  # Stored as user_version. Raise it with every change to SCHEMA.

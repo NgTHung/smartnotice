@@ -9,7 +9,8 @@ from sqlite3 import Connection
 from typing import NamedTuple
 
 from .accounts import token_hash
-from .database import connect, purge
+from .database import RETENTION_SECONDS, WORKSPACE_ACTIVITY, connect, purge
+from .errors import LoginRequired
 from .spaces import random_code
 
 MAX_AGENTS = 5
@@ -44,12 +45,20 @@ class Agents:
             purge(db, now)
             yield db, now
 
-    def new_code(self, account: str) -> str:
+    def new_code(self, account: str, login: str) -> str:
         """Replace the account's code with one valid for CODE_SECONDS.
 
-        Raise AgentsFull at capacity or ValueError without an active workspace.
+        The issuing login must still be valid. Raise LoginRequired if it ended,
+        AgentsFull at capacity, or ValueError without an active workspace.
         """
         with self._db() as (db, now):
+            authorized = db.execute(
+                "SELECT 1 FROM logins JOIN accounts ON id = account_id"
+                " WHERE token_hash = ? AND account_id = ? AND logins.expires > ? AND disabled = 0",
+                (login, account, now),
+            ).fetchone()
+            if authorized is None:
+                raise LoginRequired("Log in first")
             active = db.execute(
                 "SELECT 1 FROM workspaces JOIN accounts ON id = account_id"
                 " WHERE account_id = ? AND disabled = 0",
@@ -96,9 +105,18 @@ class Agents:
 
     def owner(self, token: str) -> Agent | None:
         """Return the computer for a valid token, or None if the pairing has ended."""
-        with self._db() as (db, _):
-            query = "SELECT id, account_id, name FROM agents WHERE token_hash = ?"
-            row = db.execute(query, (token_hash(token),)).fetchone()
+        if not self.path.exists():
+            return None
+        with connect(self.path) as db:
+            query = (
+                "SELECT agents.id, agents.account_id, agents.name FROM workspaces"
+                " JOIN accounts ON accounts.id = workspaces.account_id"
+                " JOIN agents USING (account_id)"
+                f" WHERE agents.token_hash = ? AND disabled = 0 AND {WORKSPACE_ACTIVITY} > ?"
+            )
+            row = db.execute(
+                query, (token_hash(token), self.clock() - RETENTION_SECONDS)
+            ).fetchone()
         return Agent(*row) if row else None
 
     def list(self, account: str) -> list[dict]:
@@ -119,8 +137,8 @@ class Agents:
 
     def uploaded(self, agent_id: str) -> None:
         """Record the upload time in epoch seconds if the computer is paired."""
-        with self._db() as (db, now):
-            db.execute("UPDATE agents SET last_upload = ? WHERE id = ?", (now, agent_id))
+        with connect(self.path) as db:
+            db.execute("UPDATE agents SET last_upload = ? WHERE id = ?", (self.clock(), agent_id))
 
     def revoke(self, account: str, agent_id: str) -> bool:
         """Revoke the account's computer and report whether it was paired."""

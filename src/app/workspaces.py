@@ -68,34 +68,52 @@ class AccountWorkspaces:
 
     def terms(self, account: str) -> int | None:
         """Return the workspace's accepted terms version, or None without a workspace."""
-        with self._db() as db:
-            query = "SELECT terms_version FROM workspaces WHERE account_id = ?"
-            row = db.execute(query, (account,)).fetchone()
-        return row[0] if row else None
+        return self._active_value(account, "terms_version")
 
-    def accept_terms(self, account: str, version: int) -> None:
-        """Record the terms version and current acceptance time for an existing workspace."""
+    def accept_terms(self, account: str, version: int) -> bool:
+        """Record the acceptance time and terms version, or return False without a workspace."""
         with self._db() as db:
             query = "UPDATE workspaces SET terms_version = ?, accepted = ? WHERE account_id = ?"
-            db.execute(query, (version, self.clock(), account))
+            return db.execute(query, (version, self.clock(), account)).rowcount == 1
 
     def ends(self, account: str) -> float | None:
         """Return workspace expiry in epoch seconds, or None without a workspace."""
-        with self._db() as db:
-            query = f"SELECT {WORKSPACE_ACTIVITY} + ? FROM workspaces WHERE account_id = ?"
-            row = db.execute(query, (RETENTION_SECONDS, account)).fetchone()
+        last_activity = self._active_value(account, WORKSPACE_ACTIVITY)
+        return last_activity + RETENTION_SECONDS if last_activity is not None else None
+
+    def _active_value(self, account: str, column: str) -> str | float | bytes | None:
+        with connect(self.path) as db:
+            query = (
+                f"SELECT {column} FROM workspaces WHERE account_id = ? AND {WORKSPACE_ACTIVITY} > ?"
+            )
+            row = db.execute(query, (account, self.clock() - RETENTION_SECONDS)).fetchone()
         return row[0] if row else None
 
     def load(self, account: str) -> str | None:
         """Return the account's snapshot, or None without a workspace."""
-        with self._db() as db:
-            query = "SELECT state FROM workspaces WHERE account_id = ?"
-            row = db.execute(query, (account,)).fetchone()
-        return self.vault.open(row[0], _state(account)) if row else None
+        sealed = self._active_value(account, "state")
+        return self.vault.open(sealed, _state(account)) if sealed is not None else None
 
-    def save(self, account: str, state: str) -> bool:
-        """Replace the account's snapshot; return False if it has no workspace."""
+    def save(self, account: str, state: str, agent_id: str | None = None) -> bool:
+        """Replace the snapshot if the workspace exists and any specified agent is authorized."""
         sealed = self.vault.seal(state, _state(account))
+        if agent_id is not None:
+            with connect(self.path) as db:
+                db.execute("BEGIN IMMEDIATE")
+                query = (
+                    "UPDATE workspaces SET state = ? WHERE account_id = ?"
+                    f" AND {WORKSPACE_ACTIVITY} > ?"
+                    " AND EXISTS (SELECT 1 FROM agents JOIN accounts"
+                    " ON accounts.id = agents.account_id"
+                    " WHERE agents.account_id = workspaces.account_id"
+                    " AND agents.id = ? AND disabled = 0)"
+                )
+                return (
+                    db.execute(
+                        query, (sealed, account, self.clock() - RETENTION_SECONDS, agent_id)
+                    ).rowcount
+                    == 1
+                )
         with self._db() as db:
             query = "UPDATE workspaces SET state = ? WHERE account_id = ?"
             return db.execute(query, (sealed, account)).rowcount == 1
@@ -127,10 +145,8 @@ class AccountWorkspaces:
 
     def calendar(self, account: str) -> str | None:
         """Return the account's calendar token, or None."""
-        with self._db() as db:
-            query = "SELECT calendar FROM workspaces WHERE account_id = ?"
-            row = db.execute(query, (account,)).fetchone()
-        return self.vault.open(row[0], _calendar(account)) if row and row[0] else None
+        sealed = self._active_value(account, "calendar")
+        return self.vault.open(sealed, _calendar(account)) if sealed is not None else None
 
     def by_calendar(self, token: str) -> str | None:
         """Return the snapshot behind a calendar token, which needs no login.

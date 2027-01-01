@@ -52,7 +52,7 @@ def agent_router(
     agents: Agents | None,
     spaces: Spaces,
     logged_in: Callable[..., tuple[str, str]],
-    import_mail: Callable[[Workspace, Notice, str, str, Callable[[], None]], int],
+    import_mail: Callable[[Workspace, Notice, str, str, str, Callable[[], None]], int],
 ) -> APIRouter:
     """Build the computer management and agent upload and status routes."""
     router = APIRouter(prefix="/v1", tags=["agents"])
@@ -77,10 +77,10 @@ def agent_router(
     @router.post("/agents/pairing-codes", status_code=201)
     def issue_code(owner: Owner, storage: Storage) -> PairingCode:
         """Replace the account's pending code and return its lifetime in seconds."""
-        account = owner[1]
+        login, account = owner
         check_terms(spaces, account)
         try:
-            code = storage.new_code(account)
+            code = storage.new_code(account, login)
         except AgentsFull:
             raise Conflict("This workspace already has five paired computers") from None
         except ValueError:
@@ -150,17 +150,24 @@ def agent_router(
         storage: Storage,
     ) -> MailReceipt:
         """Prepare and import redacted mail, returning the number of tasks changed."""
-        check_terms(spaces, computer.account)
-        if data.filter_version < MIN_FILTER_VERSION:
-            raise AgentOutdated("Update the agent before uploading mail")
-        storage.uploaded(computer.id)
-        space = spaces.owned(computer.account)
 
         def recheck() -> None:
             paired(credentials)
 
-        with spaces.one_import(space):
-            changed = import_mail(space, prepare_mail(data), data.stream, address(request), recheck)
+        try:
+            check_terms(spaces, computer.account)
+            if data.filter_version < MIN_FILTER_VERSION:
+                raise AgentOutdated("Update the agent before uploading mail")
+            spaces.admit_mail(computer.account)
+            space = spaces.owned(computer.account)
+            with spaces.one_import(space):
+                storage.uploaded(computer.id)
+                changed = import_mail(
+                    space, prepare_mail(data), data.stream, address(request), computer.id, recheck
+                )
+        except WorkspaceRequired:
+            recheck()
+            raise
         return MailReceipt(changed=changed)
 
     return router

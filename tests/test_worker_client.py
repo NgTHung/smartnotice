@@ -15,6 +15,7 @@ from smartnotice.app import api as service
 from smartnotice.app import bamibert
 from smartnotice.app.clients import ClientLimit
 from smartnotice.app.contracts import MailUpload
+from smartnotice.app.errors import AgentRevoked
 from smartnotice.app.extraction import prepare_mail
 
 WORKER = "http://100.64.0.1:8100"
@@ -472,3 +473,28 @@ def test_startup_rejects_invalid_worker_settings(monkeypatch, url, token, variab
     with pytest.raises(ValueError, match=variable) as invalid:
         service.__getattr__("app")
     assert all(value.strip() not in str(invalid.value) for value in (url, token) if value.strip())
+
+
+@pytest.mark.parametrize("phase", ["worker", "space", "space_result"])
+def test_agent_authorization_is_checked_at_each_provider_request(upstreams, phase):
+    _, worker, space, _ = upstreams
+    notice = prepare_mail(
+        MailUpload(
+            text=TEXT,
+            redaction_count=0,
+            reference_date=date(2026, 12, 1),
+            stream="mail",
+            parser_warnings=[],
+            filter_version=4,
+        )
+    )
+
+    def authorize():
+        if phase != "space_result" or space:
+            raise AgentRevoked("Pair this computer again")
+
+    extract = bamibert.extract_worker if phase == "worker" else bamibert.extract_bamibert
+    with pytest.raises(AgentRevoked):
+        extract(notice, authorize=authorize)
+    assert not worker
+    assert [item.method for item in space] == (["POST"] if phase == "space_result" else [])
