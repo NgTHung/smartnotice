@@ -56,7 +56,7 @@ Two tables, `agents` and `pairing_codes`, hold hashes of the tokens and codes. B
 
 Every connection has a random ID. A Gmail state must match the ID in the credential store for preview or delivery. Disconnect clears the state and only its matching Gmail credential, including a legacy credential paired with a legacy Gmail state. An operating system lock serializes state changes across processes. Network calls run outside the lock, and a finished-message save for a removed or replaced connection fails.
 
-The agent checks the MIME envelope locally and discards attachments. Both the agent and service use personal mail filter version 4, including extended address matching and a final address-like check. The service extracts tasks with a configured BamiBERT provider. It checks authorization before each provider request and in the same transaction as a snapshot update. A deleted or expired workspace starts empty when the student accepts the notice again. Work from the old workspace cannot update the replacement.
+The agent refuses mail whose headers were cut off, because its text could contain headers and attachments. It discards attachments of complete mail. Both the agent and service use personal mail filter version 4, including extended address matching and a final address-like check. The service extracts tasks with a configured BamiBERT provider. It checks authorization before each provider request and in the same transaction as a snapshot update. A deleted or expired workspace starts empty when the student accepts the notice again. Work from the old workspace cannot update the replacement.
 
 | Answer | Agent |
 |---|---|

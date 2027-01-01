@@ -94,24 +94,9 @@ def test_upload_holds_redacted_text_and_no_header_or_attachment(prefix):
     }
 
 
-@pytest.mark.parametrize(
-    "raw",
-    [
-        b"Nop ho so. This file has no headers.",
-        mail(body="Nop ho so.\n--mixed\nContent-Type: text/plain\n\nAttached secret\n--mixed--"),
-        mail(body="MIME-Version: 1.0\nContent-Type: text/plain\n\nAttached secret"),
-    ],
-)
-def test_upload_rejects_headerless_mail_or_a_retained_mime_envelope(raw):
+def test_upload_rejects_a_file_without_headers():
     with pytest.raises(MailRejected, match="unreadable"):
-        prepare_upload(raw, KEY)
-
-
-def test_a_notice_can_mention_a_content_type_in_prose():
-    raw = mail(body="Gõ Content-Type: text/plain vào phần trả lời.\nContent-Type: text/plain")
-    assert prepare_upload(raw, KEY).text == (
-        "Gõ Content-Type: text/plain vào phần trả lời.\nContent-Type: text/plain"
-    )
+        prepare_upload(b"Nop ho so. This file has no headers.", KEY)
 
 
 def test_upload_preserves_the_mime_defect_code():
