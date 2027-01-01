@@ -1,14 +1,16 @@
-"""Connect one mail folder and preview the text that would leave the computer."""
+"""Connect a mail source, preview redacted mail and pair with the tracker."""
 
 import argparse
 import getpass
 import re
+import socket
 from datetime import date, timedelta
 from pathlib import Path
 
-from .errors import AgentError, MailRejected
+from .errors import AgentError, MailRejected, PassEnded, Unpaired
 from .messages import prepare_upload
 from .secrets import SecretStore, system_backend
+from .service import Service, check_address
 from .sources import FolderSource, GmailSource, MailSource
 from .state import AgentState, default_path
 
@@ -18,6 +20,11 @@ FIRST_DAYS = 30
 def open_store() -> SecretStore:
     """Open the credential store of the operating system."""
     return SecretStore(system_backend())
+
+
+def open_service(url: str, token: str = "") -> Service:
+    """Open a tracker client for this service address and optional token."""
+    return Service(url, token)
 
 
 def add_parser(commands: argparse._SubParsersAction) -> None:
@@ -35,7 +42,10 @@ def add_parser(commands: argparse._SubParsersAction) -> None:
     preview.add_argument("--limit", type=int, default=10, help="Messages to print, oldest first")
     since = actions.add_parser("since", help="Change the start date and keep the connection")
     since.add_argument("date", type=date.fromisoformat, help="First day to read, YYYY-MM-DD")
-    actions.add_parser("status", help="Show the connected mail")
+    pair = actions.add_parser("pair", help="Pair this computer with the tracker")
+    pair.add_argument("address", help="Tracker service address")
+    pair.add_argument("--name", help="Computer name shown in the dashboard")
+    actions.add_parser("status", help="Show the mail and tracker connections")
     actions.add_parser("disconnect", help="Delete the mailbox credential and the state")
 
 
@@ -106,10 +116,39 @@ def _since(args: argparse.Namespace) -> None:
     print(f"The agent reads mail since {state.since}.")
 
 
+def _pair(args: argparse.Namespace) -> None:
+    url = check_address(args.address)
+    name = args.name if args.name is not None else socket.gethostname()[:40] or "Computer"
+    store = open_store()
+    code = getpass.getpass("Pairing code: ").strip()
+    token = open_service(url).pair(code, name)
+    store.save_service(url, token)
+    print(f"Paired {name} with {url}.")
+
+
 def _status(args: argparse.Namespace) -> None:
-    state = AgentState.load(args.state)
-    print(f"Connector: {state.connector}\nFolder or label: {state.target}")
-    print(f"Mail since: {state.since}\nFinished messages: {len(state.finished)}")
+    if args.state.exists():
+        state = AgentState.load(args.state)
+        print(f"Connector: {state.connector}\nFolder or label: {state.target}")
+        print(f"Mail since: {state.since}\nFinished messages: {len(state.finished)}")
+    store = open_store()
+    try:
+        url, token = store.service()
+    except AgentError as exc:
+        print(exc)
+        return
+    url = check_address(url)
+    print(f"Service: {url}")
+    try:
+        status = open_service(url, token).status()
+    except Unpaired:
+        store.delete_service()
+        raise
+    except PassEnded as exc:
+        raise AgentError(f"Service connection failed ({exc.code})") from None
+    print("Service connected.")
+    if status.deletes_on is not None:
+        print(f"Workspace deletion date: {status.deletes_on}")
 
 
 def _disconnect(args: argparse.Namespace) -> None:
@@ -124,6 +163,7 @@ def run(args: argparse.Namespace) -> None:
         "connect": _connect,
         "preview": _preview,
         "since": _since,
+        "pair": _pair,
         "status": _status,
         "disconnect": _disconnect,
     }[args.action](args)

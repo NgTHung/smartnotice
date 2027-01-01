@@ -1,4 +1,4 @@
-"""Keep the mailbox credential and stream key in the operating system's store."""
+"""Keep the mailbox credential, stream key and pairing in the operating system's store."""
 
 import json
 import secrets
@@ -77,3 +77,30 @@ class SecretStore:
         with _store_errors():
             if self._backend.get_password(SERVICE, "mailbox") is not None:
                 self._backend.delete_password(SERVICE, "mailbox")
+
+    def service(self) -> tuple[str, str]:
+        """Return the paired service address and token, or raise AgentError."""
+        with _store_errors():
+            saved = self._backend.get_password(SERVICE, "service")
+        if saved is None:
+            raise AgentError("No service is paired. Run `smartnotice agent pair`")
+        try:
+            values = json.loads(saved)
+            url, token = values["url"], values["token"]
+            if isinstance(url, str) and url and isinstance(token, str) and token:
+                return url, token
+        except (ValueError, TypeError, KeyError):
+            pass
+        raise AgentError("The service pairing is damaged. Run `smartnotice agent pair`")
+
+    def save_service(self, url: str, token: str) -> None:
+        """Replace the service address and token in one credential entry."""
+        with _store_errors():
+            value = json.dumps({"url": url, "token": token})
+            self._backend.set_password(SERVICE, "service", value)
+
+    def delete_service(self) -> None:
+        """Remove the service pairing if it exists."""
+        with _store_errors():
+            if self._backend.get_password(SERVICE, "service") is not None:
+                self._backend.delete_password(SERVICE, "service")
