@@ -38,13 +38,19 @@ Use `Thêm` for manual or weekly activities and previews from pasted text or pla
 
 Select `Kiểm tra` to review a school event. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
+## Share a dashboard view
+
+Copy the address bar to share a view. For example, `#demo/inbox` opens the sample inbox and `#calendar?date=2027-01-05&view=day` opens the selected day in the student's own calendar. Back and Forward restore the page, calendar view and selected school task. A demo starts with fresh sample data when opened in another tab.
+
+An account link asks the visitor to sign in if needed. The visitor can open a linked task only if it exists in their own timeline. A link contains the task ID when a school task is open. Personal entries, filters and unsaved forms stay in the current tab. A localhost address works only on the computer running the app.
+
 ## Check for timeline updates
 
 Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
 
 `Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline when it finds changes or the server reports discarded history. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
 
-Run `uv run node --test tests/frontend.test.mjs tests/dashboard.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, calendar and inbox review counts, and refresh behavior. The app itself runs directly from FastAPI.
+Run `uv run node --test tests/frontend.test.mjs tests/dashboard.test.mjs tests/routes.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, calendar and inbox review counts, and refresh behavior. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 

@@ -1,3 +1,4 @@
+import { parseRoute, updateHistory, viewHash } from './routes.js';
 import { monitorChanges } from './sync.js';
 import { workspace } from './workspace.js';
 import { signIn, storageNotice } from './auth.js';
@@ -25,7 +26,7 @@ import {
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus, profileFields } from './ui.js';
 
 const PROFILE = 3;
-let service, username, pendingProfile;
+let service, username, pendingProfile, pendingNavigation = false;
 let board,
   events = [],
   personal = [],
@@ -99,13 +100,78 @@ function updatePreferences(cmd, b) {
   el('#account .recover').hidden = !deleted.length;
   if (cmd === 'removePref') el('[data-act=restorePref]').focus();
 }
-function leaveAccount(destination) {
-  const back = destination === previousPage;
-  page = destination;
+function currentHash(event = null, destination = page) {
+  return viewHash({page: destination, demo: !loggedIn(), view, cursor, browsedMonth, reviewOpen, event});
+}
 
+function navigate(replace = false) {
+  if (!pendingNavigation) updateHistory(currentHash(), replace);
+  render();
+}
+
+function leaveDemo(hash, push = false) {
+  return run(async () => {
+    await closeDemo();
+    if (push) updateHistory(loggedIn() ? '#calendar' : hash);
+    if (loggedIn()) return openAccount();
+    entry(hash === '#register', '', !push);
+  }, opened);
+}
+
+function restoreRoute() {
+  const route = parseRoute(location.hash, now);
+  if (!board) {
+    if (loggedIn() || !service) return;
+    if (route?.demo || !service.accounts) return run(() => openDemo(false), opened);
+    return entry(location.hash === '#register', '', true);
+  }
+  const toAccount = !loggedIn() && service.accounts &&
+    (route ? !route.demo : ['#login', '#register'].includes(location.hash));
+  const toDemo = loggedIn() && route?.demo;
+  const unsaved = dirty || el('dialog[open] form[data-edited]') ||
+    ((toAccount || toDemo) && (personal.length || preferences.length || overrides.size));
+  if (unsaved && !confirm('Bỏ thay đổi chưa lưu để chuyển trang?')) {
+    updateHistory(currentHash(dialog.open ? dialog.dataset.event : null));
+    return;
+  }
+  el('.wheelPicker')?.close();
+  dialog.close();
+  if (toAccount) return leaveDemo(location.hash);
+  if (toDemo) return run(async () => {
+    const next = await openDemo(false);
+    clearSession();
+    username = null;
+    return next;
+  }, opened);
+  if (route?.page === PROFILE && page !== PROFILE) {
+    previousPage = page;
+    previousScroll = window.scrollY;
+  }
+  page = route?.page ?? 0;
+  dirty = false;
+  deleted.length = 0;
+  if (route?.page === 0) ({ view, cursor, browsedMonth, reviewOpen } = route);
+  render();
+  const event = route?.event && events.find(
+    e => e.task && (e.id === route.event || e.task.merged.includes(route.event))
+  );
+  updateHistory(currentHash(event?.id), true);
+  if (event) openDetail(event, undefined, true);
+  else if (route?.event) notify('Không tìm thấy sự kiện trong lịch này.');
+}
+
+window.addEventListener('popstate', () => {
+  if (busy) pendingNavigation = true;
+  else restoreRoute();
+});
+
+function leaveAccount(destination, backButton = false) {
+  const back = destination === previousPage;
   deleted.length = 0;
   dirty = false;
-  render();
+  if (backButton && history.state?.previous === currentHash(null, destination)) return history.back();
+  page = destination;
+  navigate(backButton);
   window.scrollTo(0, back ? previousScroll : 0);
   if (back) el('[data-act=account]').focus({ preventScroll: true });
 }
@@ -118,6 +184,7 @@ function selectDay(day) {
 }
 function render() {
   if (!board) return;
+  document.title = (names[page] || 'Tài khoản') + ' · SmartNotice';
   events = board.events
     .map((task) => schoolEvent(task, overrides.get(task.id), board.events))
     .concat(personal);
@@ -172,17 +239,21 @@ function clearSession(message = '') {
     ${loggedIn() ? btn('signOut', 'Đăng xuất', 'box') : ''}</div></section></main>`;
 }
 
-function entry(register = false, message = '') {
+function entry(register = false, message = '', keepTarget = false) {
   clearSession(message);
   username = pendingProfile = null;
-  if (service?.accounts) signIn(service, register && service.registration, authenticate, message);
+  if (!service?.accounts) return;
+  register = register && service.registration;
+  const target = keepTarget && parseRoute(location.hash, now);
+  updateHistory(target ? viewHash(target) : register ? '#register' : '#login', true);
+  signIn(service, register, authenticate, message);
 }
 
 function expired(error) {
   if (error.code === 'workspace_required') {
     clearSession();
     storageNotice(username);
-  } else entry(false, 'Phiên đã hết hạn. Vui lòng mở lại lịch.');
+  } else entry(false, 'Phiên đã hết hạn. Vui lòng mở lại lịch.', true);
 }
 
 async function run(action, success) {
@@ -282,6 +353,10 @@ async function run(action, success) {
     root.inert = false;
     root.removeAttribute('aria-busy');
     busy = false;
+    if (pendingNavigation) {
+      pendingNavigation = false;
+      restoreRoute();
+    }
   }
 }
 function opened(next) {
@@ -289,7 +364,7 @@ function opened(next) {
   checked();
   now = todayInVietnam();
   selectDay(now);
-  render();
+  if (!pendingNavigation) restoreRoute();
   window.scrollTo(0, 0);
 }
 
@@ -313,12 +388,10 @@ function boot() {
   run(async () => {
     const [auth, options] = await Promise.all([request('auth'), request('profile-options')]);
     service = {...auth, options};
-    if (!service.accounts) {
-      forgetLogin();
-      return openDemo(false);
-    }
+    if (!service.accounts) forgetLogin();
+    if (!service.accounts || parseRoute(location.hash, now)?.demo) return openDemo(false);
     if (loggedIn()) return openAccount();
-    entry(location.hash === '#register');
+    entry(location.hash === '#register', '', true);
   }, opened);
 }
 
@@ -351,7 +424,7 @@ function showDay(day) {
   page = 0;
   if (innerWidth <= 760) view = 2;
   dialog.close();
-  render();
+  navigate(!!parseRoute(location.hash, now)?.event);
   window.scrollTo(0, 0);
 }
 function saveEdit(e, fields) {
@@ -385,9 +458,11 @@ function resolveMerge(e, into) {
     }
   );
 }
-function openDetail(e, seq) {
+function openDetail(e, seq, restoring = false) {
   if (!e) return;
-  if (e.task?.attention.length && !busy) {
+  if (e.task && !restoring && !pendingNavigation)
+    updateHistory(currentHash(e.id), !!parseRoute(location.hash, now)?.event);
+  if (!restoring && e.task?.attention.length && !busy) {
     run(() => request('events/' + e.id + '/seen', 'POST', { version: e.task.version }), render);
   }
   detail(e, board.changes, (route, method, values) =>
@@ -416,7 +491,7 @@ function receive(next) {
   dialog.close();
   if (task && anchor(task)) selectDay(anchor(task) + 'T00:00:00');
   page = 1;
-  render();
+  navigate();
   notify(task ? 'Đã cập nhật Hộp tin' : 'Không có thay đổi mới');
 }
 function search() {
@@ -451,11 +526,13 @@ document.addEventListener('click', (ev) => {
   if (cmd === 'retry') return boot();
   if (cmd === 'login' || cmd === 'register' || cmd === 'restart' || cmd === 'start') {
     if (board && !confirm('Rời phiên này và bỏ dữ liệu mẫu, sự kiện cá nhân và ghi chú trong thẻ?')) return;
-    if (cmd === 'login' || cmd === 'register')
-      return run(closeDemo, () => entry(cmd === 'register'));
+    if (cmd === 'login' || cmd === 'register') return leaveDemo('#' + cmd, true);
+    const restart = !!board;
     return run(async () => {
+      const next = await openDemo(cmd === 'start');
       clearSession('Đang mở lịch mẫu…');
-      return openDemo(cmd === 'start');
+      if (!pendingNavigation) updateHistory(viewHash({page: 0, demo: true, cursor: todayInVietnam()}), restart);
+      return next;
     }, opened);
   }
   if (cmd === 'accept') return run(async () => {
@@ -530,7 +607,7 @@ document.addEventListener('click', (ev) => {
     previousPage = page;
     previousScroll = window.scrollY;
     page = PROFILE;
-    render();
+    navigate();
     window.scrollTo(0, 0);
     el('#account h1').focus({ preventScroll: true });
     return;
@@ -542,7 +619,7 @@ document.addEventListener('click', (ev) => {
   }
   if (page === PROFILE && (cmd === 'back' || cmd === 'page')) {
     const destination = cmd === 'back' ? previousPage : i;
-    if (!dirty) return leaveAccount(destination);
+    if (!dirty) return leaveAccount(destination, cmd === 'back');
     return show(
       'Bỏ thay đổi chưa lưu?',
       `<p>Hồ sơ và yêu cầu đã lưu sẽ được giữ nguyên.</p><div class="actions">${btn('discard:' + destination, 'Bỏ thay đổi', 'box')}${btn('close', 'Tiếp tục sửa', 'primary')}</div>`
@@ -617,12 +694,14 @@ document.addEventListener('click', (ev) => {
       reset();
       break;
   }
-  render();
+  navigate();
   if (cmd === 'page') window.scrollTo(0, 0);
   if (cmd === 'day' && view === 2) window.scrollTo(0, 0);
   else el('[data-act="' + b.dataset.act + '"]')?.focus({ preventScroll: true });
 });
 document.addEventListener('input', (ev) => {
+  const draft = ev.target.closest('dialog form');
+  if (draft) draft.dataset.edited = 'true';
   if (!ev.target.closest('#account')) return;
   dirty = true;
   const row = ev.target.closest('.pref');
@@ -652,14 +731,19 @@ document.addEventListener('submit', (ev) => {
   );
   const save = () => {
     preferences = inputs.map((v) => v.value.trim());
-    leaveAccount(previousPage);
+    leaveAccount(previousPage, true);
     notify(loggedIn() ? 'Đã lưu hồ sơ. Ghi chú chỉ ở thẻ này.' : 'Đã lưu hồ sơ và ghi chú trong phiên');
   };
   if (Object.keys(profile).every((key) => profile[key] === board.profile[key])) save();
   else run(() => request('profile', 'PUT', profile), save);
 });
 dialog.addEventListener('close', () => {
-  if (!dialog.open) dialog.replaceChildren();
+  if (dialog.open) return;
+  dialog.replaceChildren();
+  if (board && !pendingNavigation && parseRoute(location.hash, now)?.event) {
+    if (history.state?.previous === currentHash()) history.back();
+    else updateHistory(currentHash(), true);
+  }
 });
 document.addEventListener('keydown', (ev) => {
   if (!board || busy || ev.defaultPrevented) return;
@@ -670,7 +754,7 @@ document.addEventListener('keydown', (ev) => {
       const day = new Date(Number(ev.target.dataset.act.split(':')[1]));
       selectDay(delta ? plus(day, delta) : day);
       if (!delta) view = 2;
-      render();
+      navigate();
       el(delta ? '.grid .pick .date' : '[data-act="view:2"]')?.focus();
       return;
     }
@@ -782,7 +866,10 @@ setInterval(() => {
   if (+today !== +now) {
     if (+cursor === +now) cursor = new Date(today);
     now = today;
-    if (board && page === 0) render();
+    if (board && page === 0) {
+      updateHistory(currentHash(dialog.open ? dialog.dataset.event : null), true);
+      render();
+    }
   }
 }, 15000);
 boot();
