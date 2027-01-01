@@ -5,7 +5,7 @@ from email.message import EmailMessage
 import pytest
 from smartnotice.parsers.email import parse_email
 from smartnotice.parsers.html import parse_html
-from smartnotice.preprocessing.dates import normalize_date
+from smartnotice.preprocessing.dates import normalize_date, normalize_time_evidence
 from smartnotice.preprocessing.text import normalize_and_redact, segment_sentences
 
 
@@ -101,3 +101,17 @@ def test_html_excludes_view_counter_inside_article():
         "<div class='post-views'><span>Views:</span><span>728</span></div></article>"
     )
     assert parse_html(raw, "article") == "Sinh viên đăng ký trước 30/10."
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("trước ngày 25/12/2026", (date(2026, 12, 25), False)),
+        ("25.12.2026", (date(2026, 12, 25), False)),
+        ("đến hết ngày 25/12", (date(2026, 12, 25), True)),
+        ("10/12 đến 12/12", (None, False)),
+        ("trong 3 ngày", (None, False)),
+    ],
+)
+def test_a_date_with_a_cue_is_normalized(value, expected):
+    assert normalize_time_evidence(value, date(2026, 12, 1)) == expected
