@@ -170,7 +170,11 @@ An account can have 200 private notices waiting. Further uploads receive `queue_
 
 Extraction and applicability stay separate. The annotation of a school notice contains no profile data and can be shared. Each profile change reassesses that account's tasks without another extraction. Changing the extractor leaves private notices, successful results and user corrections alone.
 
-The extractor for private notices runs on the service machine. Sending private notices to an external model provider is outside this design, because the storage notice does not cover it.
+The extractor for private notices can run on the service machine or in the team's private Hugging Face Space, which [#41](https://github.com/NgTHung/smartnotice/pull/41) connects for pasted web text. The project owner confirmed on 2027-01-01 that mail may go to this Space for task extraction. This replaces the earlier rule that kept private notices on the service machine.
+
+The service sends only the prepared, redacted text and the reference date. It does not send raw MIME bytes, header identities, attachments, consent references, profiles, answers or usernames. Redaction can miss a personal detail, and Hugging Face then receives it.
+
+The storage notice in the dashboard does not name Hugging Face. The change that sends mail there must add this to the notice and raise `TERMS_VERSION` in [`workspaces.py`](../src/app/workspaces.py). A higher version alone does not ask users who already have a timeline, so that change must also show them the new notice before it sends their mail.
 
 ## Connect school sources
 
@@ -301,6 +305,7 @@ The dashboard asks for new changes every 30 seconds while it is visible. A task 
 | Compromised service or dishonest operator | Agent redaction limits what arrives | Redacted text and profiles are readable |
 | Stolen agent token | Access limited to uploads and connection status, revocation on password reset | False notices can appear until revocation |
 | Missed identifiers | Two filter passes and a preview | Unusual names and personal circumstances can pass |
+| Exposure at the extraction provider | [Only redacted text and the reference date are sent](#process-notices-in-the-queue) | Hugging Face can read that text, including identifiers that the filter missed |
 | Malicious notice text | Escaped output and validated model results | A false notice can still state a false deadline |
 | Login guessing | Limits per username and client address, and proxy limits | Someone who knows a username can pause its login |
 
@@ -352,6 +357,7 @@ On 2026-12-23 the team agreed to follow the solutions proposed in this design. T
 | Does the public deployment need a login? | Require it for stored data and keep the demo open. | None |
 | How long does an unused workspace or account stay? | Delete the workspace 180 days after the last login. Keep the account until its user or the operator deletes it. Delete a registration after 12 hours if it never accepts the storage notice. | None |
 | May school notices without human review reach the extractor? | Allow it for an extractor on the service machine, and label the tasks as unreviewed. | None |
+| May mail go to the extraction model on Hugging Face? | Yes, as [redacted text with its reference date](#process-notices-in-the-queue). Confirmed by the project owner on 2027-01-01. | Name Hugging Face in the storage notice and ask existing users to accept it in the change that sends mail |
 | Will each school allow Google app passwords or delegated `Mail.Read`? | Check each school's policy. Offer the `.eml` folder in the meantime. | The mail watcher's owner settles this before steps 6 and 7 |
 
 The team assigns the new components. The [integration table](tracker.md#divide-integration-work) lists the owners of the existing ones.
