@@ -7,6 +7,8 @@ from pathlib import Path
 from threading import Event
 
 import pytest
+from anyio import fail_after, sleep
+from anyio.to_thread import current_default_thread_limiter
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from smartnotice import worker
@@ -135,9 +137,8 @@ def test_a_failure_reveals_no_text(caplog):
     assert caplog.records[0].exc_info is None
 
 
-def test_a_busy_worker_serializes_extraction_and_answers_health():
+def test_health_answers_when_extractions_fill_the_sync_pool():
     extracting = Event()
-    second_body_read = Event()
     second_extracting = Event()
     release = Event()
 
@@ -149,27 +150,29 @@ def test_a_busy_worker_serializes_extraction_and_answers_health():
             second_extracting.set()
         return {"events": []}
 
-    def second_body():
-        second_body_read.set()
-        yield b'{"text": "second"}'
-
     with (
         TestClient(create_worker(extract, token="secret", checkpoint="abc")) as client,
         ThreadPoolExecutor(max_workers=3) as pool,
     ):
+        limiter = client.portal.call(current_default_thread_limiter)
+        client.portal.call(setattr, limiter, "total_tokens", 2)
+
+        async def wait_for_full_pool():
+            with fail_after(2):
+                while limiter.borrowed_tokens < limiter.total_tokens:
+                    await sleep(0.01)
+
         first = pool.submit(client.post, "/v1/extract", json={"text": "first"}, headers=AUTH)
         try:
-            assert extracting.wait(5)
-            second = pool.submit(
-                client.post,
-                "/v1/extract",
-                content=second_body(),
-                headers={**AUTH, "Content-Type": "application/json"},
-            )
-            assert second_body_read.wait(5)
-            health = pool.submit(client.get, "/health", headers=AUTH)
-            assert health.result(timeout=2).status_code == 200
-            assert not second_extracting.wait(0.2)
+            assert extracting.wait(2)
+            second = pool.submit(client.post, "/v1/extract", json={"text": "second"}, headers=AUTH)
+            client.portal.call(wait_for_full_pool)
+            health = pool.submit(client.get, "/health", headers=AUTH).result(timeout=1)
+            assert health.status_code == 200
+            assert health.json() == {"checkpoint": "abc"}
+            refused = pool.submit(client.get, "/health").result(timeout=1)
+            assert refused.status_code == 401
+            assert not second_extracting.is_set()
         finally:
             release.set()
         assert first.result(timeout=5).status_code == second.result(timeout=5).status_code == 200
@@ -182,8 +185,9 @@ def test_worker_has_no_api_documentation_routes(worker_client, path):
     assert client.get(path, headers=AUTH).status_code == 404
 
 
-@pytest.mark.parametrize("token", [None, "", " \t "])
+@pytest.mark.parametrize("token", [None, "", " \t ", "sécure"])
 def test_serve_needs_a_token_before_loading_the_model(monkeypatch, tmp_path, token):
+    monkeypatch.setattr(worker, "find_spec", lambda _: pytest.fail("Model dependency checked"))
     if token is None:
         monkeypatch.delenv("SMARTNOTICE_WORKER_TOKEN", raising=False)
     else:
@@ -192,8 +196,8 @@ def test_serve_needs_a_token_before_loading_the_model(monkeypatch, tmp_path, tok
         serve(tmp_path, "127.0.0.1", 8100)
 
 
-@pytest.mark.parametrize("token", ["", " \t "])
-def test_create_worker_rejects_a_blank_token(token):
+@pytest.mark.parametrize("token", ["", " \t ", "sécure"])
+def test_create_worker_rejects_an_invalid_token(token):
     with pytest.raises(ValueError, match="token"):
         create_worker(lambda *_: {"events": []}, token=token, checkpoint="abc")
 

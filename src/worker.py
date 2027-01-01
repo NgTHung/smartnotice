@@ -44,18 +44,27 @@ def _invalid_request() -> JSONResponse:
     return JSONResponse({"detail": "Invalid extraction request"}, status_code=422)
 
 
+def _token_bytes(token: str) -> bytes:
+    if not token.strip() or not token.isascii():
+        raise ValueError("SMARTNOTICE_WORKER_TOKEN must be a nonempty ASCII bearer token")
+    return token.encode("ascii")
+
+
 def create_worker(
     extract: Callable[[str, date | None], dict], *, token: str, checkpoint: str
 ) -> FastAPI:
     """Build the worker with one extraction at a time and a shared bearer token.
 
-    Pass an extractor that returns offsets into its input as supplied and accepts
-    a missing reference date as None. A blank or non-ASCII token raises ValueError.
+    Pass an extractor that returns zero-based, half-open Python character offsets
+    into the text as supplied and accepts a missing reference date as None.
+    A blank or non-ASCII token raises ValueError.
     """
-    if not token.strip() or not token.isascii():
-        raise ValueError("The worker needs a nonempty ASCII bearer token")
+    return _create_worker(extract, token_bytes=_token_bytes(token), checkpoint=checkpoint)
 
-    token_bytes = token.encode("ascii")
+
+def _create_worker(
+    extract: Callable[[str, date | None], dict], *, token_bytes: bytes, checkpoint: str
+) -> FastAPI:
     lock = Lock()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False)
 
@@ -86,7 +95,7 @@ def create_worker(
         return await http_exception_handler(request, exc)
 
     @app.get("/health")
-    def health() -> dict[str, str]:
+    async def health() -> dict[str, str]:
         return {"checkpoint": checkpoint}
 
     @app.post("/v1/extract")
@@ -104,11 +113,9 @@ def create_worker(
 def serve(model: Path, host: str, port: int) -> None:
     """Load the checkpoint on CUDA and serve it on the given address and TCP port.
 
-    Raise ValueError when SMARTNOTICE_WORKER_TOKEN is blank or model loading fails.
+    Raise ValueError for a blank or non-ASCII SMARTNOTICE_WORKER_TOKEN or a model loading failure.
     """
-    token = os.environ.get("SMARTNOTICE_WORKER_TOKEN", "").strip()
-    if not token:
-        raise ValueError("Set SMARTNOTICE_WORKER_TOKEN before starting the worker")
+    token_bytes = _token_bytes(os.environ.get("SMARTNOTICE_WORKER_TOKEN", "").strip())
     if find_spec("torch") is None:
         raise ValueError(_EXTRA_REQUIRED)
 
@@ -121,6 +128,6 @@ def serve(model: Path, host: str, port: int) -> None:
     except Exception as exc:
         raise ValueError(f"Could not load the BamiBERT checkpoint ({origin(exc)})") from None
 
-    app = create_worker(extractor, token=token, checkpoint=extractor.checkpoint)
+    app = _create_worker(extractor, token_bytes=token_bytes, checkpoint=extractor.checkpoint)
     print(f"SmartNotice worker on {host}:{port}, checkpoint {extractor.checkpoint}", flush=True)
     uvicorn.run(app, host=host, port=port, workers=1, access_log=False, server_header=False)
