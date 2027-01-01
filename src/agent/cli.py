@@ -12,6 +12,8 @@ from functools import partial
 from hashlib import sha256
 from pathlib import Path
 
+from smartnotice.app.contracts import MailUpload
+
 from .delivery import deliver
 from .errors import AgentError, MailRejected, NotPaired, PassEnded, SourceUnavailable, Unpaired
 from .messages import prepare_upload
@@ -103,25 +105,46 @@ def _preview(args: argparse.Namespace) -> None:
     _show_preview(_source(state, store), state, store.stream_key(), args.limit)
 
 
-def _show_preview(source: MailSource, state: AgentState, key: bytes, limit: int) -> None:
+def _show_preview(
+    source: MailSource, state: AgentState, key: bytes, limit: int, *, for_confirmation: bool = False
+) -> bool:
+    readable = False
+    rejected = []
     with source:
         listed = list(source.items())
         older = source.total() - len(listed)
         waiting = [item for item in listed if item.key not in state.finished]
-        for number, item in enumerate(waiting[:limit], 1):
-            print(f"--- Message {number} of {len(waiting)}")
+        for number, item in enumerate(waiting, 1):
+            show_header = readable or not for_confirmation
+            if number > limit and show_header:
+                break
+            header = f"--- Message {number} of {len(waiting)}"
+            if show_header:
+                print(header)
             try:
                 upload = prepare_upload(item.read(), key)
             except MailRejected as exc:
-                print(f"Not sent: {exc.code}")
+                reason = f"Not sent: {exc.code}"
+                if show_header:
+                    print(reason)
+                elif number <= limit:
+                    rejected.extend((header, reason))
                 continue
+            if not show_header:
+                for line in rejected:
+                    print(line)
+                print(header)
+            readable = True
             print(f"Date: {upload.reference_date or 'missing'}")
             print(f"Replaced identifiers: {upload.redaction_count}\n")
             print(upload.text)
+    if for_confirmation and not readable:
+        return False
     print(f"--- {len(waiting)} waiting. The filter can miss names, so check the text above.")
     if older > 0:
         print(f"Skipped {older} older messages that arrived before {state.since}.")
         print("Run `smartnotice agent since YYYY-MM-DD` to include them.")
+    return readable
 
 
 def _since(args: argparse.Namespace) -> None:
@@ -191,6 +214,24 @@ def _current_connection(path: Path, state: AgentState) -> AgentState:
     return current
 
 
+def _require_pairing(store: SecretStore, credentials: tuple[str, str]) -> None:
+    if store.service() != credentials:
+        raise AgentError("The pairing changed. Run `smartnotice agent run` again")
+
+
+def _send_current(
+    path: Path,
+    state: AgentState,
+    store: SecretStore,
+    credentials: tuple[str, str],
+    service: Service,
+    upload: MailUpload,
+) -> None:
+    _current_connection(path, state)
+    _require_pairing(store, credentials)
+    service.send(upload)
+
+
 def _save_finished(path: Path, state: AgentState) -> None:
     # A separate `agent since` can change the start date while the service reads a message.
     current = _current_connection(path, state)
@@ -216,6 +257,7 @@ def _upload_loop(path: Path, once: bool) -> None:
     store = open_store()
     previous_line = ""
     previous_deletion = None
+    waiting_notice_shown = False
     while True:
         state = AgentState.load(path)
         credentials = store.service()
@@ -229,10 +271,19 @@ def _upload_loop(path: Path, once: bool) -> None:
             source = _source(state, store)
             key = store.stream_key()
             if state.confirmed != pairing:
-                _show_preview(source, state, key, PREVIEW_LIMIT)
+                if not _show_preview(source, state, key, PREVIEW_LIMIT, for_confirmation=True):
+                    if not waiting_notice_shown:
+                        print(
+                            "No readable mail is waiting. "
+                            "The agent asks for confirmation when mail arrives."
+                        )
+                        waiting_notice_shown = True
+                    if once:
+                        return
+                    time.sleep(WAIT_SECONDS)
+                    continue
                 _ask_to_send(state.target, address)
-                if store.service() != credentials:
-                    raise AgentError("The pairing changed. Run `smartnotice agent run` again")
+                _require_pairing(store, credentials)
                 state = _current_connection(path, state)
                 state.confirmed = pairing
                 state.save(path)
@@ -243,10 +294,10 @@ def _upload_loop(path: Path, once: bool) -> None:
             previous_deletion = status.deletes_on
             reading_mail = True
             _current_connection(path, state)
+            send = partial(_send_current, path, state, store, credentials, service)
+            save = partial(_save_finished, path, state)
             with source:
-                deliver(
-                    source, state, key, service.send, partial(_save_finished, path, state), outcomes
-                )
+                deliver(source, state, key, send, save, outcomes)
         except PassEnded as exc:
             details.append(_pass_ended(exc, reading_mail))
         except SourceUnavailable as exc:

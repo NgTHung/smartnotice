@@ -18,6 +18,7 @@ GMAIL_HOST = "imap.gmail.com"
 TIMEOUT_SECONDS = 30
 # strftime would translate the month names that IMAP expects in English.
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_GMAIL_BUSY = re.compile(r"\[(?:UNAVAILABLE|THROTTLED|INUSE|SERVERBUG|LIMIT)\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,11 @@ def encode_label(label: str) -> str:
     return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _check_gmail_busy(*responses: object) -> None:
+    if any(_GMAIL_BUSY.search(str(response)) for response in responses):
+        raise SourceUnavailable("Gmail is busy. Try again later") from None
+
+
 class GmailSource:
     """Read one Gmail label over IMAP with an app password.
 
@@ -144,14 +150,20 @@ class GmailSource:
             self._client = self._open()
             try:
                 self._client.login(self._address, self._password)
-            except imaplib.IMAP4.abort:
-                raise
-            except imaplib.IMAP4.error:
+            except imaplib.IMAP4.error as exc:
+                _check_gmail_busy(exc)
+                if isinstance(exc, imaplib.IMAP4.abort):
+                    raise
                 raise AgentError(
                     "Gmail refused the login. Check the address and the app password"
                 ) from None
-            status, data = self._client.select(mailbox, readonly=True)
+            try:
+                status, data = self._client.select(mailbox, readonly=True)
+            except imaplib.IMAP4.error as exc:
+                _check_gmail_busy(exc)
+                raise
             if status != "OK":
+                _check_gmail_busy(*data)
                 raise AgentError("Gmail has no such label, or it is hidden from IMAP")
             self._total = int(data[0] or 0)
         except (OSError, imaplib.IMAP4.error):

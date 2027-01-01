@@ -269,15 +269,28 @@ def test_gmail_login_errors_hide_the_server_text_and_password():
             gmail(server, password="wrong").__enter__()
     assert "app password" in str(caught.value)
     assert "Invalid credentials" not in str(caught.value)
+    assert not isinstance(caught.value, errors.SourceUnavailable)
     assert "wrong" not in repr(gmail(server, password="wrong"))
 
 
 def test_gmail_reports_a_missing_label_and_a_lost_connection():
     with FakeImap({"INBOX": []}) as server:
-        with pytest.raises(AgentError, match="label"):
+        with pytest.raises(AgentError, match="label") as caught:
             gmail(server).__enter__()
+        assert not isinstance(caught.value, errors.SourceUnavailable)
     with pytest.raises(AgentError, match="reach"):
         gmail(server).__enter__()
+
+
+@pytest.mark.parametrize("command", ["LOGIN", "EXAMINE"])
+@pytest.mark.parametrize("code", ["unavailable", "Throttled", "INUSE", "SERVERBUG", "LIMIT"])
+def test_gmail_retries_temporary_login_and_label_refusals(command, code):
+    with FakeImap({"SmartNotice": []}) as server:
+        server.refusals[command] = f"NO [{code}] Private server detail for {USER}".encode()
+        with pytest.raises(errors.SourceUnavailable) as caught:
+            with gmail(server):
+                pytest.fail("The server refused the connection")
+    assert str(caught.value) == "Gmail is busy. Try again later"
 
 
 @pytest.mark.parametrize(
@@ -673,7 +686,7 @@ def test_mail_is_sent_only_after_confirmation(agent, fake, tmp_path, answers, ca
 
 @pytest.mark.parametrize("change", ["folder", "pairing"])
 def test_a_new_folder_or_pairing_asks_again(agent, fake, tmp_path, answers, change):
-    connect_and_pair(agent, tmp_path, mail(1))
+    location = connect_and_pair(agent, tmp_path, mail(1))
     answers("yes")
     agent("run", "--once")
     if change == "folder":
@@ -681,8 +694,12 @@ def test_a_new_folder_or_pairing_asks_again(agent, fake, tmp_path, answers, chan
         another = tmp_path / "another"
         another.mkdir()
         agent("connect", "folder", str(folder(another, mail(2))))
+        agent("since", START.isoformat())
     else:
         agent("pair", TRACKER, "--name", "Test computer")
+        incoming = location / "new.eml"
+        incoming.write_bytes(mail(2))
+        os.utime(incoming, (1_798_000_001, 1_798_000_001))
     prompts = answers("no")
     with pytest.raises(SystemExit) as caught:
         agent("run", "--once")
@@ -805,8 +822,8 @@ def test_run_reports_the_deletion_date_without_printing_mail(
 def test_running_agent_deduplicates_repeated_failures_and_reloads_the_start(
     agent, fake, tmp_path, answers, monkeypatch, capsys
 ):
-    location = connect_and_pair(agent, tmp_path, mail(1))
-    os.utime(location / "1.eml", (1_600_000_000, 1_600_000_000))
+    location = connect_and_pair(agent, tmp_path, mail(1), mail(2))
+    os.utime(location / "2.eml", (1_600_000_000, 1_600_000_000))
     answers("yes")
     fake.status_failures = [PassEnded("unavailable"), PassEnded("unavailable")]
     waits = []
@@ -821,9 +838,9 @@ def test_running_agent_deduplicates_repeated_failures_and_reloads_the_start(
     monkeypatch.setattr(time, "sleep", sleep)
     agent("run")
     shown = capsys.readouterr()
-    assert shown.out.count("unavailable") == 1 and "1 sent" in shown.out
+    assert shown.out.count("unavailable") == 1 and "2 sent" in shown.out
     assert not shown.err
-    assert waits == [300, 300, 300] and fake.checks == 3 and len(fake.sent) == 1
+    assert waits == [300, 300, 300] and fake.checks == 3 and len(fake.sent) == 2
 
 
 def test_agent_keeps_a_start_date_changed_during_an_upload(
@@ -879,3 +896,100 @@ def test_gmail_uses_a_retryable_error_for_outages(failure, message):
         with GmailSource(USER, PASSWORD, "SmartNotice", START, connect=connect) as source:
             list(source.items())
     assert "Try again later" in str(caught.value) and USER not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("action", "error"), [("pair", "The pairing changed"), ("disconnect", "No mail is connected")]
+)
+def test_agent_stops_when_the_connection_changes_between_messages(
+    agent, fake, tmp_path, answers, monkeypatch, capsys, action, error
+):
+    connect_and_pair(agent, tmp_path, mail(1), mail(2))
+    answers("yes")
+    read = FolderSource._read
+
+    def change_connection(path):
+        if len(fake.sent) == 1:
+            assert len(AgentState.load(agent.path).finished) == 1
+            if action == "pair":
+                agent("pair", TRACKER, "--name", "Second pairing")
+            else:
+                agent("disconnect")
+        return read(path)
+
+    monkeypatch.setattr(FolderSource, "_read", staticmethod(change_connection))
+    with pytest.raises(SystemExit) as caught:
+        agent("run", "--once")
+    assert caught.value.code == 1 and len(fake.sent) == 1
+    assert error in capsys.readouterr().err
+    assert agent.path.exists() == (action == "pair")
+
+
+NO_READABLE_MAIL = "No readable mail is waiting. The agent asks for confirmation when mail arrives."
+
+
+@pytest.mark.parametrize("contents", ["empty", "unreadable", "finished"])
+def test_run_without_readable_mail_exits_without_prompt(
+    agent, fake, tmp_path, answers, capsys, contents
+):
+    bodies = {"empty": (), "unreadable": (b"\r\n",), "finished": (mail(1),)}
+    connect_and_pair(agent, tmp_path, *bodies[contents])
+    if contents == "finished":
+        answers("yes")
+        agent("run", "--once")
+        agent("pair", TRACKER, "--name", "Second pairing")
+        fake.sent.clear()
+    capsys.readouterr()
+    prompts = answers()
+    agent("run", "--once")
+    shown = capsys.readouterr()
+    assert shown.out.count(NO_READABLE_MAIL) == 1
+    assert not prompts and not fake.sent and not shown.err
+
+
+@pytest.mark.parametrize("arrival", [1, 2])
+def test_agent_previews_new_mail_and_then_asks_for_confirmation(
+    agent, fake, tmp_path, monkeypatch, capsys, arrival
+):
+    location = connect_and_pair(agent, tmp_path)
+    waits = []
+
+    def confirm(prompt):
+        assert prompt == "Type yes to send: "
+        shown = capsys.readouterr().out
+        assert shown.count(NO_READABLE_MAIL) == 1
+        assert "Nộp đơn mới." in shown and not fake.sent
+        return "yes"
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == arrival:
+            path = location / "arrived.eml"
+            path.write_bytes(mail(body="Nộp đơn mới."))
+            os.utime(path, (1_798_000_000, 1_798_000_000))
+        if len(waits) == arrival + 1:
+            raise KeyboardInterrupt
+
+    capsys.readouterr()
+    monkeypatch.setattr("builtins.input", confirm)
+    monkeypatch.setattr(time, "sleep", wait)
+    agent("run")
+    assert waits == [300] * (arrival + 1) and len(fake.sent) == 1
+
+
+def test_confirmation_finds_readable_mail_after_the_default_preview_limit(
+    agent, fake, tmp_path, monkeypatch, capsys
+):
+    connect_and_pair(agent, tmp_path, *([b"\r\n"] * 11), mail(body="Nộp đơn mới."))
+    agent("preview", "--limit", "11")
+    assert "Nộp đơn mới." not in capsys.readouterr().out
+
+    def confirm(prompt):
+        assert prompt == "Type yes to send: "
+        assert "Nộp đơn mới." in capsys.readouterr().out
+        assert not fake.sent
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    agent("run", "--once")
+    assert len(fake.sent) == 1
