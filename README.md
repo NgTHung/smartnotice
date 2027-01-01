@@ -108,6 +108,7 @@ Add `--tune-thresholds-on-validation` to `train` to select the thresholds that m
 | `data/interim/` | Redacted notices, reference dates, and sentence offsets |
 | `data/processed/` | Grouped split assignments and silver applicability pairs |
 | `data/annotations/` | Label Studio configuration and canonical annotation examples |
+| `src/agent/` | Read-only mail connectors, local redaction, and preview on the student's computer |
 | `src/collectors/` | Consented local email import, robots-aware HTML collection, and university page adapters |
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |

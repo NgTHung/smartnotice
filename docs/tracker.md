@@ -380,9 +380,40 @@ uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-0
 uv run python tools/watch.py --url https://example.invalid/notice --selector article --once
 ```
 
-Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. Any other failed poll stops it. A login token ends after 12 hours, and the CLI then asks for a new one at the next start.
+Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. A mail message that cannot be read, or whose content the service rejects, does not stop the poll: the client prints a count for each reason and continues with the next message. It skips rejected messages until it restarts. Any other failed poll stops it. A login token ends after 12 hours, and the CLI then asks for a new one at the next start.
 
 Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
+
+## Preview mail on your computer
+
+The mail agent reads one folder or Gmail label and shows the redacted text that an upload would contain. It has no upload command, because the service has no route that accepts agent mail. The [application design](system-design-2026-12-22.md#read-mail-on-the-students-computer) describes the complete agent.
+
+```powershell
+uv run smartnotice agent connect folder path/to/school-mail
+uv run smartnotice agent preview
+uv run smartnotice agent status
+uv run smartnotice agent disconnect
+```
+
+For Gmail, create a label such as `SmartNotice` and a filter that applies it to school mail. Turn on 2-Step Verification and create an [app password](https://support.google.com/accounts/answer/185833?hl=en). Then connect the label. The command prompts for the address and the app password.
+
+```powershell
+uv run smartnotice agent connect gmail --label SmartNotice
+```
+
+An app password opens the whole mailbox, and only the agent limits access to the label. The agent opens the label read-only and does not mark, move or delete messages. Revoke the app password in the Google account after `disconnect`.
+
+`connect` selects mail from the last 30 days. Gmail uses the date when the message arrived, not when it received the label, and a folder uses the modification time of each `.eml` file. `preview` reports how many older messages it skipped. Run `smartnotice agent since 2026-10-01` to choose an earlier start without connecting again. `preview` prints ten messages, oldest first, or the number set by `--limit`. Check the text for names and personal details, because the filter does not find every identifier.
+
+| Message result | Meaning |
+|---|---|
+| `unreadable` | The message has no usable text, or a header is malformed. |
+| `too_long` | The prepared text exceeds 16,000 code points. |
+| `too_large` | The message exceeds 25 MiB. |
+| `gone` | Gmail did not return the message, usually because it left the label. The agent tries again while the label lists it. |
+| `file_unavailable` | Another program holds the file. |
+
+The address, the app password and the key for stream IDs are kept in the credential store of the operating system. The agent stops when that store is missing. The state file holds the folder or label, the start date and hashes of finished messages. It is `smartnotice/agent.json` under `%LOCALAPPDATA%` on Windows, or under `XDG_STATE_HOME` or `~/.local/state` elsewhere. Use `agent --state <path>` to choose another file. `disconnect` deletes the credential and the state but keeps the stream key, so threads keep their IDs after you connect again.
 
 ## Run with Docker
 

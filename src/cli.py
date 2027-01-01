@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 from pydantic import ValidationError
+from smartnotice.agent import cli as agent_cli
 from smartnotice.app.accounts import Accounts
 from smartnotice.app.vault import create_key_file
 from smartnotice.collectors.local import collect_emails, save_source
@@ -181,6 +182,7 @@ def main(argv: list[str] | None = None) -> None:
             action.add_argument(
                 "--password-stdin", action="store_true", help="Read one line instead of prompting"
             )
+    agent_cli.add_parser(commands)
     for name in [
         "split",
         "quality",
@@ -236,6 +238,8 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps(run_demo(args.root), ensure_ascii=False, indent=2))
         elif args.command == "account":
             _account(args)
+        elif args.command == "agent":
+            agent_cli.run(args)
         elif args.command == "collect-email":
             rows = collect_emails([args.path], args.raw_dir, args.consent_ref, args.group_id)
             print(rows[0]["path"] if len(rows) == 1 else f"Imported {len(rows)} email sources")
