@@ -974,12 +974,15 @@ function showMail({currentTarget: opener}) {
   const current = (owner = body) => modal.open && owner.isConnected && session === bearer();
   const send = (action, owner = body) => run(async () => {
     if (!current(owner)) return;
+    const timeline = board;
     const message = $('#modal .error');
     message.textContent = '';
     try {
       await action();
     } catch (error) {
-      if (current(owner)) message.textContent = error.message;
+      // The API clears an ended login before throwing. Check that its timeline is still shown.
+      if (error.code === 'login_required' && !bearer() && board === timeline) fail(error);
+      else if (current(owner)) message.textContent = error.message;
     }
   });
 
@@ -1033,7 +1036,7 @@ function showMail({currentTarget: opener}) {
     });
     body.replaceChildren(el('div', 'actions', newCode), pairing,
       el('div', 'block', el('h3', '', 'Paired computers'),
-        rows.length ? el('ul', '', ...rows) : el('p', 'muted', 'No paired computers.')));
+        rows.length ? el('ul', 'paired-computers', ...rows) : el('p', 'muted', 'No paired computers.')));
     dialog('Connect mail', body);
     newCode.focus();
   }
