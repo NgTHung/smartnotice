@@ -105,7 +105,9 @@ def test_an_account_cannot_revoke_the_computer_of_another(agents, owners):
     assert agents.list(owners[1]) == [] and agents.owner(token)
 
 
-@pytest.mark.parametrize("event", ["revoke", "workspace", "password", "disable", "delete", "expiry"])
+@pytest.mark.parametrize(
+    "event", ["revoke", "workspace", "password", "disable", "delete", "expiry"]
+)
 def test_a_token_ends_with_its_pairing(agents, accounts, workspaces, owners, clock, event):
     token, code = agents.pair(agents.new_code(owners[0]), "Laptop"), agents.new_code(owners[0])
     other = agents.pair(agents.new_code(owners[1]), "Desktop")
@@ -135,7 +137,9 @@ def test_uploads_do_not_extend_the_workspace(agents, workspaces, owners, clock):
 
 
 @pytest.mark.parametrize("version", [1, 2])
-def test_an_older_database_gains_the_agent_tables(path, accounts, workspaces, owners, clock, version):
+def test_an_older_database_gains_the_agent_tables(
+    path, accounts, workspaces, owners, clock, version
+):
     with sqlite3.connect(path) as db:
         db.execute("DROP TABLE agents")
         db.execute("DROP TABLE pairing_codes")
@@ -227,7 +231,11 @@ def test_a_demo_and_a_service_without_accounts_cannot_pair(client):
     demo = bearer(client.post("/v1/demo", json={}))
     refused(client.post("/v1/agents/pairing-codes", headers=demo), 401, "login_required")
     with TestClient(create_app()) as plain:
-        refused(plain.post("/v1/agents", json={"code": "2222-2222", "name": "PC"}), 503, "storage_unavailable")
+        refused(
+            plain.post("/v1/agents", json={"code": "2222-2222", "name": "PC"}),
+            503,
+            "storage_unavailable",
+        )
 ```
 
 Add `account_id(client, username)` as a helper that reads `accounts` in the test database. Also test that a sixth computer gets 409 `conflict`, that an account without a workspace gets `workspace_required`, and that names with 0 or 41 characters or a line break get `invalid_input`.
@@ -352,16 +360,31 @@ In `tests/test_worker_client.py`, use the `upstreams` fixture to check that `ext
 - [ ] **Step 1: Write the failing tests** in `tests/test_agent_service.py` with `httpx.MockTransport`
 
 ```python
-@pytest.mark.parametrize("url", ["https://tracker.example.invalid/", "http://127.0.0.1:8000", "http://localhost:8000", "http://[::1]:8000"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://tracker.example.invalid/",
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://[::1]:8000",
+    ],
+)
 def test_safe_addresses_are_accepted(url):
     assert check_address(url) == url.rstrip("/")
 
 
 @pytest.mark.parametrize(
     "url",
-    ["http://tracker.example.invalid", "http://localhost.example.invalid", "ftp://127.0.0.1",
-     "https://user:pw@tracker.example.invalid", "https://tracker.example.invalid/app",
-     "https://tracker.example.invalid?x=1", "https://tracker.example.invalid:0", "tracker"],
+    [
+        "http://tracker.example.invalid",
+        "http://localhost.example.invalid",
+        "ftp://127.0.0.1",
+        "https://user:pw@tracker.example.invalid",
+        "https://tracker.example.invalid/app",
+        "https://tracker.example.invalid?x=1",
+        "https://tracker.example.invalid:0",
+        "tracker",
+    ],
 )
 def test_other_addresses_are_refused(url):
     with pytest.raises(AgentError):
@@ -376,7 +399,9 @@ def test_a_request_holds_only_the_upload(upload):
     assert request.headers["Authorization"] == "Bearer token"
 
 
-@pytest.mark.parametrize("code", ["no_events", "invalid_input", "model_invalid_output", "conflict", "too_large"])
+@pytest.mark.parametrize(
+    "code", ["no_events", "invalid_input", "model_invalid_output", "conflict", "too_large"]
+)
 def test_rejected_mail_is_finished(upload, code):
     with pytest.raises(ServiceRefused) as caught:
         answering([], 422, {"code": code, "detail": "x"}).send(upload)
@@ -385,11 +410,17 @@ def test_rejected_mail_is_finished(upload, code):
 
 @pytest.mark.parametrize(
     "status,body,code",
-    [(503, {"code": "busy"}, "busy"), (503, {"code": "model_unavailable"}, "model_unavailable"),
-     (429, {"code": "rate_limited"}, "rate_limited"), (409, {"code": "session_full"}, "session_full"),
-     (500, {"code": "a_later_code"}, "a_later_code"), (502, "<html>", "unavailable"),
-     (200, "<html>Log in</html>", "unavailable"), (200, {"ok": True}, "unavailable"),
-     (307, "", "unavailable")],
+    [
+        (503, {"code": "busy"}, "busy"),
+        (503, {"code": "model_unavailable"}, "model_unavailable"),
+        (429, {"code": "rate_limited"}, "rate_limited"),
+        (409, {"code": "session_full"}, "session_full"),
+        (500, {"code": "a_later_code"}, "a_later_code"),
+        (502, "<html>", "unavailable"),
+        (200, "<html>Log in</html>", "unavailable"),
+        (200, {"ok": True}, "unavailable"),
+        (307, "", "unavailable"),
+    ],
 )
 def test_other_failures_end_the_pass(upload, status, body, code):
     requests = []
@@ -399,7 +430,9 @@ def test_other_failures_end_the_pass(upload, status, body, code):
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("code,text", [("agent_outdated", "Update"), ("terms_outdated", "dashboard")])
+@pytest.mark.parametrize(
+    "code,text", [("agent_outdated", "Update"), ("terms_outdated", "dashboard")]
+)
 def test_some_answers_stop_the_agent(upload, code, text):
     with pytest.raises(AgentError, match=text):
         answering([], 409, {"code": code}).send(upload)
@@ -475,7 +508,9 @@ def test_an_outage_keeps_the_order(agent, fake, tmp_path, answers, capsys):
     assert second == again and len({first, second, third}) == 3
 
 
-def test_a_lost_mail_server_does_not_stop_the_agent(agent, fake, tmp_path, answers, monkeypatch): ...
+def test_a_lost_mail_server_does_not_stop_the_agent(
+    agent, fake, tmp_path, answers, monkeypatch
+): ...
 ```
 
 Write the two tests marked `...` as follows. The first confirms, then disconnects and connects another folder, or pairs again, and asserts that the next `run` prompts again and sends nothing after `no`. The second makes the first listing raise `SourceUnavailable`, replaces `time.sleep` with a recorder that raises `KeyboardInterrupt` at its second call, and asserts one upload, `[300, 300]` and exit without a traceback.
@@ -534,16 +569,18 @@ Build names with `el`, which creates text nodes, never with HTML strings.
 
 - [ ] **Step 3: Commit** `docs: explain how to connect mail`
 
-### Task 8: Test a local service with both BamiBERT hosts
+### Task 8: Test the hosted instance
 
-The coordinator runs this task, not a subagent, because it uses credentials. The project owner decided on 2027-01-02 to keep accounts off on the hosted instance. Agents need an account, so this test uses a service on the laptop, and the hosted instance cannot receive agent mail until the owner enables accounts there.
+The coordinator runs this task, not a subagent, because it uses credentials and the live host. The project owner enabled accounts there on 2027-01-02 and closed registration, so an operator command creates the test account.
 
-- [ ] **Step 1: Start a service** on `127.0.0.1` with a temporary database and data key, the worker settings and the Space credential. Register an invented account.
+- [ ] **Step 1: Deploy the branch** with the accounts file and closed registration kept. Check `/health`, `/v1/auth`, the upgraded schema, and that the request log shows the address of the calling computer, not that of the proxy.
 
-- [ ] **Step 2: Send one invented `.eml`** with `--state` in a temporary folder: pair, connect, run `--once` and confirm. Expected: one task in the timeline and `bamibert: worker answered` in the log.
+- [ ] **Step 2: Create an invented account** with `smartnotice account add` in the container. Log in and accept the storage notice.
 
-- [ ] **Step 3: Point the service to an unused worker port** and send a second invented `.eml`. Expected: one more task and `bamibert: space answered`. This leaves the worker running for the hosted instance.
+- [ ] **Step 3: Send one invented `.eml`** from the Windows laptop with `--state` in a temporary folder: pair, connect, run `--once` and confirm. Expected: one task in the timeline and `bamibert: worker answered` in the log.
 
-- [ ] **Step 4: Revoke the computer** and run the agent again. Expected: it asks to pair again, and the credential store holds no token. Check that the service log contains no mail text. Then delete the temporary files.
+- [ ] **Step 4: Stop the worker** and send a second invented `.eml`. Expected: one more task and `bamibert: space answered`. Start the worker again.
 
-- [ ] **Step 5: Record the result** in `reports/validation-<date>-agent-upload.md` without host names. State that the hosted instance, its certificate and the client addresses behind its proxy were not tested. Commit `test: record the mail agent with both BamiBERT hosts`.
+- [ ] **Step 5: Revoke the computer** and run the agent again. Expected: it asks to pair again, and the credential store holds no token. Check that neither log contains mail text. Then delete the invented account.
+
+- [ ] **Step 6: Record the result** in `reports/validation-<date>-agent-upload.md` without host names, and commit `test: record the mail agent on the hosted instance`.
