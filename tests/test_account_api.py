@@ -585,3 +585,27 @@ def test_an_unexpected_failure_does_not_end_the_cleanup(monkeypatch, caplog):
     with TestClient(create_app()):
         assert again.wait(10)
     assert "RuntimeError at" in caplog.text and "private-detail" not in caplog.text
+
+
+def test_remote_quota_reserves_capacity_for_accounts(client, monkeypatch):
+    from smartnotice.app import api
+
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    monkeypatch.setattr(api, "extract_bamibert", extract_demo)
+    account = join(client)
+    data = dict(kind="web", stream="course", text=TEXT, use_bamibert=True)
+
+    def submit(headers):
+        return client.post("/v1/notices", headers=headers, json=data)
+
+    for i in range(9):
+        monkeypatch.setattr(api, "address", lambda request, i=i: f"demo-{i}")
+        demo = bearer(client.post("/v1/demo", json={"empty": True}))
+        response = submit(demo)
+        if i < 8:
+            assert response.status_code == 200
+        else:
+            assert response.status_code == 429 and int(response.headers["Retry-After"]) > 0
+        client.delete("/v1/demo", headers=demo)
+    monkeypatch.setattr(api, "address", lambda request: "account")
+    assert submit(account).status_code == 200

@@ -329,3 +329,55 @@ def test_unclear_mail_from_an_older_snapshot_applies(tracker):
         old["decision"] = {"label": "NOT_APPLIES", "provider": provider}
         restored = Timeline.restore(Snapshot.model_validate(saved), fail)
         assert restored.events[task.id].decision.label == "NOT_APPLIES"
+
+
+@pytest.mark.parametrize("status", [True, False])
+def test_same_remote_evidence_keeps_confirmations_with_checklist(tracker, status):
+    from smartnotice.app.bamibert import _annotation
+    from smartnotice.app.contracts import Seen
+
+    line = "Nộp đơn | Sinh viên Khoa CNTT | " + (
+        "đã bị hủy" if status else "Hạn 20/12/2026 hoặc 25/12/2026"
+    )
+
+    def ingest(text):
+        notice = prepare_input(WebInput(kind="web", stream="course", text=text))
+
+        def span(value, label):
+            i = notice.text.index(value)
+            return dict(start=i, end=i + len(value), text=value, label=label)
+
+        args = (
+            []
+            if status
+            else [
+                dict(
+                    **span(day + "/12/2026", "TIME"),
+                    role="DEADLINE",
+                    date="2026-12-" + day,
+                    inferred_year=False,
+                )
+                for day in ("20", "25")
+            ]
+        )
+        args.append(dict(**span(FACULTY["quote"], "AUDIENCE"), role="AUDIENCE"))
+        event = dict(action=span("Nộp đơn", "ACTION"), arguments=args)
+        tracker.commit("course", notice, _annotation(notice, {"events": [event]}), remote=True)
+        return next(iter(tracker.events.values()))
+
+    extra = "Nếu đủ 90 tín chỉ"
+    task = ingest(line + "\n" + extra)
+    if status:
+        assert task.status_review
+        tracker.acknowledge(task.id, Seen(version=1, confirm_status_review=True))
+    else:
+        assert task.review_dates == ["due"]
+        tracker.edit(task.id, Edit(version=1, due=date(2026, 12, 25)))
+    checked = store(tracker, tracker.events[task.id], FACULTY, CREDITS)
+    repeated = ingest(line + "\n" + extra + "\nLiên hệ phòng đào tạo.")
+    assert not repeated.status_review and not repeated.review_dates
+    assert repeated == checked
+    expired = ingest(line)
+    assert expired.checklist.outdated and expired.version == checked.version + 1
+    assert not expired.status_review and not expired.review_dates
+    assert expired.due == checked.due

@@ -10,6 +10,7 @@ from datetime import date
 from threading import Lock
 from time import monotonic
 
+from .bamibert import configured
 from .clients import MAX_SESSIONS, ClientLimit
 from .contracts import Board, Snapshot
 from .decisions import Predictor
@@ -74,7 +75,9 @@ class Workspace:
         Callers hold the lock.
         """
         path = calendar_path(self.calendar) if self.calendar else None
-        return self.tracker.board().model_copy(update={"calendar": path, "changed": list(changed)})
+        return self.tracker.board().model_copy(
+            update={"bamibert_available": configured(), "calendar": path, "changed": list(changed)}
+        )
 
     def idle(self, seconds: float) -> bool:
         """Report idleness. A workspace with a claim is in use."""

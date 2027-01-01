@@ -6,11 +6,11 @@ const $ = selector => document.querySelector(selector);
 const modal = $('#modal');
 const labels = {APPLIES: 'Applies', UNCLEAR: 'Check eligibility', NOT_APPLIES: 'Doesn’t apply'};
 const sources = {web: 'Web', email: 'Mail'};
-const schoolStatus = {scheduled: 'On schedule', postponed: 'Postponed', cancelled: 'Cancelled by school'};
-const alerts = {earlier: 'Moved earlier', later: 'Rescheduled', postponed: 'Postponed',
+const schoolStatus = {unknown: 'School status unconfirmed', scheduled: 'On schedule', postponed: 'Postponed', cancelled: 'Cancelled by school'};
+const alerts = {date_added: 'Date added', earlier: 'Moved earlier', later: 'Rescheduled', postponed: 'Postponed',
   cancelled: 'Cancelled', resumed: 'Back on schedule', removed: 'Date removed', edit_overridden: 'School changed your date'};
 const dateNames = {due: 'Deadline', start: 'Starts', event_date: 'Takes place'};
-const titles = {created: 'Added', revised: 'Source updated', edited: 'Edited', reassessed: 'Reassessed',
+const titles = {created: 'Added', revised: 'Source updated', reextracted: 'Extractor changed', edited: 'Edited', reassessed: 'Reassessed',
   ignored: 'Older notice ignored', merged: 'Merged update'};
 const schoolStates = {starting: 'First check in progress', ok: 'Up to date', error: 'Unavailable',
   stale: 'Last check failed, earlier notices shown', blocked: 'The site does not allow automated reading'};
@@ -48,15 +48,42 @@ function notify(message) {
   timer = setTimeout(() => $('#toast').hidden = true, 4200);
 }
 
-// With keepDialog, the open dialog belongs to another action and stays.
+const importing = new Set();
+const pendingReads = new Map();
+
+function markSeen(task) {
+  pendingReads.set(task.id, {version: task.version, session: bearer()});
+  flushReads();
+}
+
+function flushReads() {
+  if (busy) return;
+  for (const [id, read] of pendingReads) {
+    pendingReads.delete(id);
+    if (!board || read.session !== bearer()) continue;
+    const task = board.events.find(t => t.id === id);
+    if (!task?.attention.length || task.version !== read.version) continue;
+    run(() => request('events/' + id + '/seen', 'POST', {version: read.version}), null, () => true);
+    return;
+  }
+}
+
+let refreshAfterImport = false;
+
 async function run(action, message, keepDialog = () => false) {
-  if (busy) return false;
+  const owner = modal.open ? $('#dialog-body').firstElementChild : null;
+  if (busy) {
+    const wait = 'Another request is still running. Wait for it to finish, then try again.';
+    if (modal.open) $('#modal .error').textContent = wait;
+    else notify(wait);
+    return false;
+  }
   busy = true;
   try {
     const next = await action();
     if (next) {
       board = next;
-      if (!keepDialog()) modal.close();
+      if (!keepDialog() && owner && owner === $('#dialog-body').firstElementChild) modal.close();
       show('workspace');
       render();
     }
@@ -67,6 +94,56 @@ async function run(action, message, keepDialog = () => false) {
     return false;
   } finally {
     busy = false;
+    flushReads();
+    if (refreshAfterImport) {
+      refreshAfterImport = false;
+      refreshTimeline();
+    }
+  }
+}
+
+// Refresh a background result without taking ownership of the current dialog.
+async function refreshTimeline() {
+  const previous = board;
+  try {
+    const next = await request('timeline');
+    if (busy) refreshAfterImport = true;
+    else if (previous === board) {
+      board = next;
+      render();
+    }
+  } catch (error) {
+    notify(error.message);
+  }
+}
+
+async function importNotice(submit, action) {
+  const started = bearer();
+  if (importing.has(started) || busy) {
+    $('#modal .error').textContent = 'Wait for the current request before importing another notice.';
+    return;
+  }
+  $('#modal .error').textContent = '';
+  importing.add(started);
+  try {
+    const next = await action();
+    if (started !== bearer()) return;
+    notify(next.changed.length ? 'Notice added' : 'Nothing changed. This notice was added before.');
+    if (modal.open && submit.isConnected) {
+      filter = 'All';
+      selected = next.changed.at(-1) ?? selected;
+      board = next;
+      modal.close();
+      render();
+    } else {
+      if (busy) refreshAfterImport = true;
+      else await refreshTimeline();
+    }
+  } catch (error) {
+    if (started !== bearer()) return;
+    fail(error, modal.open && submit.isConnected);
+  } finally {
+    importing.delete(started);
   }
 }
 
@@ -132,7 +209,7 @@ function alertsOf(task) {
 
 function badge(task) {
   if (task.status !== 'open') return el('span', 'badge', task.status);
-  if (task.source_status !== 'scheduled') {
+  if (['postponed', 'cancelled'].includes(task.source_status)) {
     return el('span', 'badge ' + task.source_status, schoolStatus[task.source_status]);
   }
   return el('span', 'badge ' + task.decision.label, labels[task.decision.label]);
@@ -177,9 +254,10 @@ function entry(change) {
     item.append(el('div', '', 'Date · ' + dateLabel(anchor(after))));
   } else {
     const fields = {due: 'Deadline', start: 'Starts', event_date: 'Takes place',
-      source_status: 'School status', audience: 'Audience', channel: 'Channel',
+      status_review: 'Status review', source_status: 'School status', audience: 'Audience', channel: 'Channel',
       conditions: 'Conditions', documents: 'Documents', status: 'Status', decision: 'Eligibility'};
     const show = (record, key) => {
+      if (key === 'status_review') return record.status_review ? 'Needs check' : 'Checked';
       if (key === 'decision') return labels[record.decision.label];
       if (key === 'source_status') return schoolStatus[record.source_status];
       if (key in dateNames) return record[key] ? dateLabel(record[key]) : '—';
@@ -190,7 +268,7 @@ function entry(change) {
       if (from !== to) item.append(el('div', '', label + ' · ', el('del', '', from), ' → ', el('ins', '', to)));
     }
   }
-  if (['created', 'revised', 'merged', 'ignored'].includes(change.kind) && after.event_text) {
+  if (['created', 'revised', 'reextracted', 'merged', 'ignored'].includes(change.kind) && after.event_text) {
     item.append(el('div', 'source', after.event_text));
   }
   return item;
@@ -416,10 +494,29 @@ function details(task, changes) {
     el('h2', '', task.action),
     el('div', 'dates', ...(dates.length ? dates : [el('div', 'muted', 'No date yet')])),
     el('p', 'muted', (task.inferred ? 'Inferred year · ' : '') + 'Your status · ' + task.status));
+  if (task.source_status === 'unknown') {
+    pane.append(el('p', 'muted', schoolStatus.unknown));
+  }
+  if (task.status_review) {
+    pane.append(el('div', 'notice',
+      el('p', '', 'Check the original notice for cancellation or postponement. BamiBERT cannot confirm school status.'),
+      el('p', '', 'What did the school confirm?'),
+      el('div', 'row', ...['scheduled', 'postponed', 'cancelled'].map(status =>
+        button(schoolStatus[status], () => run(() =>
+          request('events/' + task.id + '/seen', 'POST', {
+            version: task.version, confirm_status_review: true, verified_status: status
+          })))))));
+  }
+  if (task.extraction_review) {
+    const fields = task.review_dates.map(key => dateNames[key]).join(', ') || 'dates';
+    pane.append(el('p', 'notice', 'Conflicting dates. Use Edit task to confirm ' + fields + '.'));
+  }
   if (fresh(task).length) pane.append(chips(fresh(task)));
   const path = 'events/' + task.id;
-  if (task.source_status !== 'scheduled') {
-    const text = task.source_status === 'postponed'
+  if (['postponed', 'cancelled'].includes(task.source_status)) {
+    const text = task.extractor === 'bamibert-space' && !task.status_verified && anchor(task)
+      ? 'The previous school status was ' + task.source_status + '. Verify the date with the school before acting.'
+      : task.source_status === 'postponed'
       ? 'The school postponed this event. The old date no longer applies; wait for a new notice.'
       : 'The school cancelled this event.';
     pane.append(el('div', 'notice ' + task.source_status, text,
@@ -463,7 +560,7 @@ function render() {
   if (viewed && viewed.id !== selected) viewed = null;
   const open = events.filter(t => t.status === 'open');
   const filters = {All:events, 'For me':open.filter(t => t.decision.label === 'APPLIES'),
-    'To review':open.filter(t => t.decision.label === 'UNCLEAR' || t.suggestion),
+    'To review':open.filter(t => t.decision.label === 'UNCLEAR' || t.suggestion || t.status_review || t.extraction_review),
     Changed:events.filter(t => alertsOf(t).length),
     Closed:events.filter(t => t.status !== 'open')};
   const owned = loggedIn();
@@ -506,7 +603,7 @@ function render() {
       $('#detail').focus({preventScroll:true});
       if (matchMedia('(max-width:850px)').matches) $('#detail').scrollIntoView();
       // Opening a changed task counts as seeing its alerts.
-      if (task.attention.length) run(() => request('events/' + task.id + '/seen', 'POST', {version: task.version}));
+      if (task.attention.length) markSeen(task);
     },'card');
     card.setAttribute('aria-current', selected === task.id);
     card.append(el('div','card-head',el('small','',sources[task.source] + ' · v' + task.version), badge(task)));
@@ -527,12 +624,34 @@ function editTask(task) {
   const status = el('select','',...['open','done','cancelled'].map(s => new Option(s,s)));
   status.name = 'status';
   status.value = task.status;
+  const confirmations = [];
+  for (const input of inputs.filter(field => task.review_dates.includes(field.name))) {
+    const label = dateNames[input.name];
+    const keep = Object.assign(el('input', ''), {type:'checkbox', name:'confirm-' + input.name});
+    const absent = Object.assign(el('input', ''), {type:'checkbox', name:'absent-' + input.name});
+    if (input.value) {
+      confirmations.push(el('label', '', keep, ' Confirm current ' + label.toLowerCase() + ' (' + input.value + ')'));
+      input.oninput = () => { keep.checked = false; keep.disabled = input.value !== task[input.name]; };
+    }
+    absent.onchange = () => {
+      if (absent.checked) keep.checked = false;
+      keep.disabled = absent.checked || input.value !== task[input.name];
+      input.disabled = absent.checked;
+    };
+    confirmations.push(el('label', '', absent, ' Confirm no date for “' + label + '”'));
+  }
   dialog('Edit task', form(data => {
     const patch = {version:task.version, status:data.get('status')};
-    for (const input of inputs) if (input.value && input.value !== task[input.name]) patch[input.name] = input.value;
+    for (const input of inputs) {
+      if (data.has('absent-' + input.name)) {
+        patch[input.name] = null;
+      } else if (input.value && (input.value !== task[input.name] || data.has('confirm-' + input.name))) {
+        patch[input.name] = input.value;
+      }
+    }
     run(() => request('events/' + task.id,'PATCH',patch), 'Task saved');
   }, ...inputs.map(input => el('label', '', dateNames[input.name], input)),
-    el('label','','Status',status), el('button','primary','Save task')));
+    ...confirmations, el('label','','Status',status), el('button','primary','Save task')));
 }
 
 function confirmRemoval(task) {
@@ -581,25 +700,48 @@ $('#profile').onclick = () => run(async () => {
 });
 
 $('#import').onclick = () => {
-  let added;
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
+  const remote = Object.assign(el('input',''), {type:'checkbox', disabled:!board.bamibert_available});
+  const submit = el('button','primary','Import notice');
+  const progress = el('p','muted');
+  progress.setAttribute('role','status');
+  const consent = board.bamibert_available
+    ? ' Use BamiBERT. Send prepared text and date to Hugging Face only for synthetic examples or content reviewed for privacy and approved for this provider.'
+    : ' BamiBERT is not configured on this server.';
+  const published = Object.assign(el('input',''), {type:'date'});
+  const demoText = text.value;
+  const example = 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.';
+  remote.onchange = () => {
+    if (text.value === (remote.checked ? demoText : example)) text.value = remote.checked ? example : demoText;
+    text.maxLength = remote.checked ? 12000 : 16000;
+  };
   const allowed = loggedIn() && service.checklists
     ? 'Only add public web text. It can be sent to an AI service to prepare questions. Do not paste private mail. '
     : 'Use invented web text. ';
   dialog('Add notice',el('p','muted',allowed + 'Keep the stream and action identical to revise a task. ' +
     'Date fields start with Hạn, Bắt đầu or Diễn ra. A field such as Tạm hoãn or Hủy reports a change of plan.'),
-    form(() => run(async () => {
-      const next = await request('notices','POST',{kind:'web',stream:stream.value,text:text.value});
-      added = next.changed.at(-1);
-      if (added) {
-        filter = 'All';
-        selected = added;
+    form(() => importNotice(submit, async () => {
+      const fields = [submit, stream, remote, text, published];
+      fields.forEach(field => { field.disabled = true; });
+      progress.textContent = remote.checked ? 'Extracting with BamiBERT. This can take a few minutes…' : 'Importing…';
+      try {
+        const next = await request('notices','POST',{
+          kind:'web', stream:stream.value, text:text.value,
+          use_bamibert:remote.checked, reference_date:published.value || null
+        });
+        return next;
+      } finally {
+        fields.forEach(field => { field.disabled = false; });
+        remote.disabled = !board?.bamibert_available;
+        progress.textContent = '';
       }
-      return next;
-    }, () => added ? 'Notice added' : 'Nothing changed. This notice was added before.'), el('label','','Stream ID',stream),el('label','','Action | Audience | Hạn DD/MM/YYYY | Channel',text),
-      el('button','primary','Import notice')));
+    }), el('label','','Stream ID',stream),
+      el('label','',remote,consent),
+      el('label','','Publication date (optional)',published),
+      el('label','','Notice text (demo uses | between fields)',text),
+      progress, submit));
 };
 
 function schoolNotice(notice) {

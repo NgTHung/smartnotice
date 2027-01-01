@@ -237,6 +237,11 @@
         "additionalProperties": false,
         "description": "Return the current profile with the dated and then the undated tasks.\n\n`last_change` is the sequence of the newest change, from which a client can follow\n`/v1/changes`. `changed` names the tasks that the submitted notice created or\nchanged. `calendar` holds the subscription path after the user creates a link.",
         "properties": {
+          "bamibert_available": {
+            "default": false,
+            "title": "Bamibert Available",
+            "type": "boolean"
+          },
           "calendar": {
             "anyOf": [
               {
@@ -323,6 +328,7 @@
                 "cancelled",
                 "resumed",
                 "removed",
+                "date_added",
                 "edit_overridden"
               ],
               "type": "string"
@@ -353,6 +359,7 @@
             "enum": [
               "created",
               "revised",
+              "reextracted",
               "edited",
               "reassessed",
               "ignored",
@@ -646,7 +653,7 @@
       },
       "Edit": {
         "additionalProperties": false,
-        "description": "Edit the current task status or override displayed dates.\n\nA corrected date stays until the source changes that same date.",
+        "description": "Edit the current task status or override displayed dates.\n\nA corrected date stays until the source changes that same date.\nExplicit null confirms the absence of a date only for a disputed field.",
         "properties": {
           "due": {
             "anyOf": [
@@ -774,6 +781,7 @@
                 "cancelled",
                 "resumed",
                 "removed",
+                "date_added",
                 "edit_overridden"
               ],
               "type": "string"
@@ -836,6 +844,11 @@
             ],
             "title": "Event Date"
           },
+          "extraction_review": {
+            "default": false,
+            "title": "Extraction Review",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -867,6 +880,7 @@
           "source_status": {
             "default": "scheduled",
             "enum": [
+              "unknown",
               "scheduled",
               "postponed",
               "cancelled"
@@ -895,6 +909,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_review": {
+            "default": false,
+            "title": "Status Review",
+            "type": "boolean"
           },
           "suggestion": {
             "anyOf": [
@@ -1381,6 +1400,43 @@
         "title": "SchoolSource",
         "type": "object"
       },
+      "Seen": {
+        "additionalProperties": false,
+        "description": "Clear the status warning only on explicit acknowledgement.",
+        "properties": {
+          "confirm_status_review": {
+            "default": false,
+            "title": "Confirm Status Review",
+            "type": "boolean"
+          },
+          "verified_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "scheduled",
+                  "postponed",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified Status"
+          },
+          "version": {
+            "minimum": 1.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "Seen",
+        "type": "object"
+      },
       "SourceDate": {
         "additionalProperties": false,
         "description": "Keep the date a notice stated, or None when the wording stays unresolved.",
@@ -1682,6 +1738,7 @@
           "source_status": {
             "default": "scheduled",
             "enum": [
+              "unknown",
               "scheduled",
               "postponed",
               "cancelled"
@@ -1710,6 +1767,11 @@
             ],
             "title": "Status",
             "type": "string"
+          },
+          "status_review": {
+            "default": false,
+            "title": "Status Review",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1751,6 +1813,7 @@
                 "cancelled",
                 "resumed",
                 "removed",
+                "date_added",
                 "edit_overridden"
               ],
               "type": "string"
@@ -1772,6 +1835,11 @@
             },
             "title": "Basis",
             "type": "array"
+          },
+          "cancellation_cue": {
+            "default": false,
+            "title": "Cancellation Cue",
+            "type": "boolean"
           },
           "changed_at": {
             "anyOf": [
@@ -1824,6 +1892,32 @@
               }
             ],
             "title": "Confirmation"
+          },
+          "date_baselines": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "default": {},
+            "propertyNames": {
+              "enum": [
+                "due",
+                "start",
+                "event_date"
+              ]
+            },
+            "title": "Date Baselines",
+            "type": "object"
           },
           "decision": {
             "$ref": "#/components/schemas/Decision"
@@ -1880,6 +1974,11 @@
             "title": "Event Text",
             "type": "string"
           },
+          "extraction_review": {
+            "default": false,
+            "title": "Extraction Review",
+            "type": "boolean"
+          },
           "extractor": {
             "title": "Extractor",
             "type": "string"
@@ -1921,6 +2020,11 @@
             ],
             "title": "Notice Stream"
           },
+          "postponement_cue": {
+            "default": false,
+            "title": "Postponement Cue",
+            "type": "boolean"
+          },
           "prediction": {
             "anyOf": [
               {
@@ -1957,6 +2061,19 @@
             ],
             "title": "Reference Date"
           },
+          "review_dates": {
+            "default": [],
+            "items": {
+              "enum": [
+                "due",
+                "start",
+                "event_date"
+              ],
+              "type": "string"
+            },
+            "title": "Review Dates",
+            "type": "array"
+          },
           "source": {
             "enum": [
               "web",
@@ -1983,6 +2100,7 @@
           "source_status": {
             "default": "scheduled",
             "enum": [
+              "unknown",
               "scheduled",
               "postponed",
               "cancelled"
@@ -2019,6 +2137,19 @@
             "title": "Status",
             "type": "string"
           },
+          "status_cue_hashes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Status Cue Hashes",
+            "type": "array"
+          },
+          "status_review": {
+            "default": false,
+            "title": "Status Review",
+            "type": "boolean"
+          },
           "status_text": {
             "anyOf": [
               {
@@ -2029,6 +2160,11 @@
               }
             ],
             "title": "Status Text"
+          },
+          "status_verified": {
+            "default": false,
+            "title": "Status Verified",
+            "type": "boolean"
           },
           "stream": {
             "pattern": "^[a-z0-9_-]{1,64}$",
@@ -2155,6 +2291,11 @@
             "title": "Kind",
             "type": "string"
           },
+          "preserve_extractor": {
+            "default": false,
+            "title": "Preserve Extractor",
+            "type": "boolean"
+          },
           "reference_date": {
             "anyOf": [
               {
@@ -2177,6 +2318,11 @@
             "minLength": 1,
             "title": "Text",
             "type": "string"
+          },
+          "use_bamibert": {
+            "default": false,
+            "title": "Use Bamibert",
+            "type": "boolean"
           }
         },
         "required": [
@@ -5135,7 +5281,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Ack"
+                "$ref": "#/components/schemas/Seen"
               }
             }
           },

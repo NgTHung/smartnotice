@@ -102,3 +102,129 @@ Generated pairs retain `doc_id`, event/profile IDs, original evidence text, prof
 Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.
 
 Any group containing a reserved web notice is removed from the ordinary pool. Its web documents receive `domain_test`; related email receives `excluded`. The `split` command writes `doc_id`, `group_id`, `split`, `text_sha256`, `seed` and `similarity`. The hash binds each assignment to the exact UTF-8 prepared text. Candidate training and the development audit reject a missing or mismatched text hash. Rows with the same `text_sha256` must share one frozen group, including inside train, so duplicates cannot cross grouped folds. This check uses assignment metadata. When regenerating legacy assignments, use the original notices and grouping settings and verify that split membership agrees with the frozen record. Candidate readers also accept imported snapshots that omit grouping settings. Persist assignments and review group merges before training. Synthetic flags travel with every notice and derived pair.
+
+### Optional BamiBERT web imports
+
+Set `SMARTNOTICE_HF_TOKEN` on the backend to a read token scoped to the private
+`phattruong344/SmartNotice` Space. Restart the server or recreate the Compose service.
+Keep the token out of browser code and version control. Anyone with import access can
+consume the server account's GPU quota. The dashboard supports accounts and demos. Limit access to the service if the Space quota is intended only for a private group.
+
+In **Add notice**, select **Use BamiBERT** for synthetic text or reviewed web content
+approved for this provider. The equivalent `POST /v1/notices` request is
+
+```json
+{
+  "kind": "web",
+  "stream": "sample",
+  "text": "Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.",
+  "reference_date": "2026-12-01",
+  "use_bamibert": true
+}
+```
+
+Only prepared text (up to 12,000 characters) and the optional publication date go to
+the Space. The flag defaults to false. Email, background polling and demo feeds do
+not call the Space. The board exposes availability as `bamibert_available` without returning credentials.
+The task list includes both review flags. Fetch full evidence and history from `GET /v1/events/{event_id}`.
+Local and remote imports have independent concurrency limits. A process accepts up to
+12 remote attempts per rolling hour, with at most 4 per client across sessions.
+Demos collectively can use at most 8 of the 12 attempts. Signed-in accounts can use any remaining capacity.
+Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.
+Requests refused before extraction because of missing configuration, input length
+or a remote rate limit consume no demo extraction quota.
+Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
+The counter resets on restart. Use a shared proxy limit for multiple workers.
+
+Switching extractors on the same document and reference date records `reextracted`
+for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
+replace its newer revision by changing extractors. Newly detected actions create tasks.
+When switching on the same document, one unambiguous nested action span can match
+an existing task in either direction. Exact matches take precedence. Later notices
+in the same stream can use either matched wording to revise that task. If a later
+notice lists both actions separately, the tracker drops the inferred match.
+Saved workspaces keep these matches in `wording_aliases` and explicit merges in
+`aliases`. An unrelated notice or an ignored older notice in the same stream
+does not prevent switching extractors on a task's current page.
+A page that repeats a task unchanged updates the action offsets used for matching
+without adding a task version. Saved workspaces keep these offsets in
+`confirmed_actions`, keyed by task ID with the stream, document ID and action spans.
+Older workspaces without this field use the versioned task evidence.
+The workspace also stores `page_actions` with task IDs and half-open action offsets
+per stream, document and reference date. When switching on an older page, a shorter
+or longer span inside or around a superseded action cannot create a duplicate.
+Snapshots saved before this index existed use the change history to identify tasks
+that the page supplied. They recover import order from the saved sequence of seen notices. They lack historical offsets for nested matches.
+Switching extractors still runs when every known task on the page has moved on.
+A newly detected action can revise an existing task from another page subject
+to the reference-date check. When either publication date is missing or the dates
+match, the page first imported later takes precedence. Switching extractors does
+not change this order. After deletion the page retains only the removed action's
+offsets to block the same wording on replay. Distinct shorter actions inside a
+removed composite action can still be extracted. Merging an older notice leaves the current page's
+action offsets intact.
+Switching can add a `date_added`
+alert or signal a moved date, removed date or changed school status.
+A switch preserves both a corrected date and the prior school date used for
+comparison, even if the other extractor suggests a different date.
+`date_baselines` keeps each extractor's reading separately from the first import,
+even before a user edits a field. A date carried over from a cancellation that
+states no date is not a new reading. The tracker preserves both the correction
+and the existing readings. A disputed field waits for an unambiguous reading.
+A missing reading counts as a value. Repeating the same reading after a switch
+keeps the correction. A later change in that extractor's reading can replace it.
+When a revised page changes a date, the tracker discards earlier readings for
+that field. Switching extractors on the same page keeps both readings.
+For example, if the local extractor reads 20 December and BamiBERT reads
+25 December, a correction to 24 December survives either repeated reading.
+A later BamiBERT reading of 28 December updates the task and raises
+`edit_overridden`. Older snapshots without this field start with the stored source date.
+Automated web submissions can set `preserve_extractor: true` to skip a notice
+already processed by the other extractor. The default is false for manual imports.
+Repeated actions share one task. Identical arguments are deduplicated. When one
+time span has competing roles in a task, each affected field requires review. For each role, matching dates count once. Conflicting
+dates retain prior values if available and set `extraction_review`. The `review_dates`
+list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
+or a checked confirmation box. For a disputed date, explicitly sending JSON
+`null` for the field confirms that no date applies. The dashboard offers this
+choice separately for each disputed field. A blank input alone sends no change.
+A null date outside the disputed fields returns 422. A status-only edit leaves
+date conflicts open.
+An omitted field keeps its review flag until confirmation or a clear replacement.
+A carried school status does not copy a quotation from another document.
+If only another part of the page changes, confirmed dates and status remain
+settled. The tracker still checks checklist quotes against the new page and
+marks the checklist outdated if a quote disappears.
+
+BamiBERT does not determine school status. The tracker keeps the last known status
+or uses `unknown` for new tasks. Calendar exports mark unknown or postponed tasks
+and tasks awaiting status or date review as `TENTATIVE`. Cancelled tasks remain
+`CANCELLED`. Cancellation and postponement cues outside annotated spans set `status_review` without changing status or reassigning time roles.
+The fields `cancellation_cue` and `postponement_cue` record cues outside annotated
+spans. The remote extractor checks each event's evidence and sentences linked to
+no event. A warning in an unlinked sentence prompts review for every event on the
+page because the responsible event is uncertain.
+A cancellation cue without a date keeps prior dates, including during a merge.
+When switching extractors, a missing date for a corrected field preserves the
+school's earlier date for comparison with later notices. A new date after postponement
+or cancellation also needs a status check, even when the dates conflict. To record the school's verified status, POST the
+current `version`, `confirm_status_review: true` and `verified_status` to
+`/v1/events/{event_id}/seen`. Choose `scheduled`, `postponed` or `cancelled`.
+Sending a verdict without explicit confirmation returns 422. Sending one when
+there is no pending status review returns 409. A task with `status_verified`
+keeps the user's verdict when switching extractors or repeating the same evidence.
+Across extractors, the tracker compares the task's evidence text because the two
+extractors may return different spans. A change elsewhere on the page alone does
+not reverse a verified cancellation. The tracker stores SHA-256 hashes of prepared
+sentences with cancellation or postponement cues in `status_cue_hashes`. A new
+cue sentence reopens review of a previously verified schedule and makes the
+calendar entry tentative. A change in unrelated text alone does not reopen it.
+The calendar exports a verified cancellation as `CANCELLED` and a postponement as
+`TENTATIVE`. An older client that acknowledges a cancellation or postponement cue
+without specifying the result leaves a previously scheduled event unconfirmed.
+Clearing an active status warning adds an `edited` change and increments the task
+version used as the calendar sequence. Change summaries include `status_review`.
+Repeating the same evidence after a change elsewhere on the page keeps the
+confirmed status and dates. Opening the task alone only clears ordinary alerts. Invalid evidence returns 502. Missing credentials or an
+unavailable Space return 503. The tracker identifies predictions with
+`extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.
