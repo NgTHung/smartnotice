@@ -1,6 +1,6 @@
 import { request, oldKey, forgetOldKey, loggedIn } from './api.js';
 import { feedLinks } from './calendar.js';
-import { btn, dialog, el, show } from './ui.js';
+import { btn, dialog, el, icon, show } from './ui.js';
 import { esc } from './model.js';
 
 export function workspace(board, run, render) {
@@ -14,12 +14,22 @@ export function workspace(board, run, render) {
     : `<p class="hint">Lịch trường được lưu trong tài khoản. Lịch tự nhập chỉ ở trong thẻ này.</p>
       ${btn('saveCalendar', 'Tạo liên kết', 'primary')}`;
   show('Đồng bộ lịch', `${settings}
+    <details class="notice"><summary>Đặt tên liên kết${icon('down')}</summary>
+      <form class="stack" id="calendarName">
+        <label class="field">Tên liên kết<input name="name" required minlength="12" maxlength="40"
+          pattern="[a-z0-9\\-]{12,40}" autocapitalize="none" spellcheck="false" placeholder="lich-hoc-cua-toi"></label>
+        <small>Dùng 12–40 ký tự gồm chữ thường không dấu, chữ số hoặc dấu gạch nối. Hệ thống thêm ba chữ cái ngẫu nhiên.</small>
+        <p class="hint">Ai đoán được liên kết đều có thể đọc tên công việc và ngày. Hãy chọn tên khó đoán, tránh dùng họ tên hoặc mã sinh viên.</p>
+        ${links ? '<small>Đổi tên sẽ vô hiệu hóa liên kết cũ. Bạn cần đăng ký lại trong ứng dụng lịch. Lưu cùng tên giữ nguyên liên kết.</small>' : ''}
+        <button class="primary">Lưu liên kết</button>
+      </form>
+    </details>
     ${!links && !board.events.length ? `<form class="stack" id="move">
       <label class="field">Khóa lịch cũ<input type="password" name="key" required minlength="16"
         maxlength="64" autocomplete="off" value="${esc(oldKey() || '')}"></label>
       <small>Chuyển lịch và liên kết sang tài khoản này sẽ xóa bản lưu cũ. Khóa cũ sẽ hết hiệu lực.</small>
       <button class="box">Chuyển lịch vào tài khoản</button></form>` : ''}
-    <p class="alert" role="status"></p>`);
+    <p role="status"></p>`);
   const on = (action, fn) => {
     const button = el('dialog [data-act=' + action + ']');
     if (button) button.onclick = event => {
@@ -28,17 +38,26 @@ export function workspace(board, run, render) {
     };
   };
   on('copyLink', () => run(() => navigator.clipboard.writeText(links.http), () => {
-    el('dialog .alert').textContent = 'Đã sao chép';
+    el('dialog [role=status]').textContent = 'Đã sao chép';
   }));
-  function update(path, method) {
+  function update(path, method, body) {
+    el('dialog [role=status]').textContent = '';
     run(async () => {
-      const link = await request(path, method);
+      const link = await request(path, method, body).catch(error => {
+        if (method === 'PUT' && error.code === 'conflict') error.code = 'calendar_taken';
+        throw error;
+      });
       board.calendar = link?.path || null;
     }, () => {
       render();
       workspace(board, run, render);
+      if (method === 'PUT') el('dialog [role=status]').textContent = 'Đã lưu liên kết';
     });
   }
+  el('#calendarName').onsubmit = event => {
+    event.preventDefault();
+    update('calendar', 'PUT', {name: event.target.elements.name.value});
+  };
   on('saveCalendar', () => update('calendar', 'POST'));
   on('rotate', () => {
     if (confirm('Vô hiệu hóa liên kết cũ và tạo liên kết mới?')) update('calendar/rotate', 'POST');

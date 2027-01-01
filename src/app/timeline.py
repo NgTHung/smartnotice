@@ -1,5 +1,6 @@
 """Track task identity, revisions and user decisions inside one workspace."""
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -8,7 +9,7 @@ from hashlib import sha256
 
 from smartnotice.modeling.audience_cues import study_year_period
 from smartnotice.modeling.lexicon import fold_text
-from smartnotice.schemas import Annotation, Argument, Notice, Span
+from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .checklist import (
     ChecklistDraft,
@@ -34,6 +35,7 @@ from .contracts import (
     ListedTask,
     Merge,
     NoticeInput,
+    Seen,
     Snapshot,
     Source,
     SourceDate,
@@ -65,6 +67,7 @@ ALERT_ORDER: tuple[Alert, ...] = (
     "edit_overridden",
     "later",
     "removed",
+    "date_added",
     "resumed",
 )
 MATCH_RATIO = 0.75
@@ -83,8 +86,51 @@ class _Update:
     store: bool = True
 
 
-def _key(stream: str, notice: Notice) -> tuple:
+def _key(stream: str, notice: Notice, remote: bool) -> tuple:
+    # A colon cannot occur in a submitted stream. Keep existing local replay keys valid.
+    if remote:
+        stream = "bamibert:" + stream
     return (stream, notice.source_type, notice.raw_sha256, notice.reference_date)
+
+
+def _current_notice(task: Task, stream: str, notice: Notice) -> bool:
+    return (
+        (task.notice_stream or task.stream) == stream
+        and task.source == notice.source_type
+        and task.doc_id == notice.doc_id
+        and task.reference_date == notice.reference_date
+    )
+
+
+def _switch_matches(
+    groups: dict[str, list[Event]], spans: dict[str, Span], current: list[Task], existing: set[str]
+) -> dict[str, str]:
+    """Match nested action spans only when both directions are unambiguous.
+
+    Reserve exact identities first. Coordinates are comparable only within the
+    same prepared notice. Persist only one-to-one matches after a successful commit.
+    """
+    available = {task.id: task for task in current if task.id not in groups}
+    matches = {}
+    claims: Counter[str] = Counter()
+    for key, group in groups.items():
+        if key in existing:
+            continue
+        actions = [spans[event.action_span_id] for event in group]
+        candidates = {
+            task_id
+            for task_id, task in available.items()
+            if any(
+                (a.start <= b.start and b.end <= a.end) or (b.start <= a.start and a.end <= b.end)
+                for a in actions
+                for b in task.spans
+                if b.label == "ACTION"
+            )
+        }
+        if len(candidates) == 1:
+            matches[key] = next(iter(candidates))
+        claims.update(candidates)
+    return {key: candidate for key, candidate in matches.items() if claims[candidate] == 1}
 
 
 def _summary(task: Task) -> Summary:
@@ -203,6 +249,37 @@ def _stated_dates(arguments: list[Argument]) -> dict[DateField, SourceDate]:
     return found
 
 
+def _remote_dates(
+    arguments: list[Argument], spans: dict[str, Span]
+) -> tuple[dict[DateField, SourceDate], list[DateField]]:
+    """Retain one agreed date per role and expose conflicts for manual confirmation."""
+    dates = {}
+    review = []
+    roles_by_range: dict[tuple[int, int], set[str]] = {}
+    for argument in arguments:
+        if argument.role:
+            span = spans[argument.span_id]
+            roles_by_range.setdefault((span.start, span.end), set()).add(argument.role)
+    disputed = {role for roles in roles_by_range.values() if len(roles) > 1 for role in roles}
+    for role, name in DATE_ROLES.items():
+        matches = [a for a in arguments if a.role == role]
+        resolved = {a.normalized_date for a in matches if a.normalized_date is not None}
+        if role in disputed or len(resolved) > 1:
+            review.append(name)
+        elif matches:
+            dates[name] = SourceDate(
+                date=next(iter(resolved), None),
+                inferred=bool(resolved) and all(a.inferred for a in matches if a.normalized_date),
+            )
+    return dates, review
+
+
+def _carries_dates(task: Evidence) -> bool:
+    """Return whether cancellation preserves prior dates without a new reading."""
+    cancelled = task.source_status == "cancelled" or task.cancellation_cue
+    return cancelled and not any(stated.date for stated in task.source_dates.values())
+
+
 def _states_new_date(task: Evidence) -> bool:
     """Return whether the only date follows a postponement word, as in `dời sang 27/12`."""
     if set(task.source_dates) != {"event_date"}:
@@ -216,22 +293,28 @@ def _states_new_date(task: Evidence) -> bool:
     return False
 
 
-def _source_status(
-    notice: Notice, sentence_ids: list[str], spans: list[Span], dated: bool
-) -> tuple[SourceStatus, str | None]:
-    """Read cancellation or postponement words in the event's evidence sentences.
-
-    Only text outside annotated spans counts, so an action such as `Hủy học phần`,
-    an audience such as `Sinh viên hủy học phần` or a condition such as `nếu không
-    sẽ bị hủy` does not cancel the event. Postponement words count only when the
-    event has no resolved date; a notice such as `hoãn sang 27/12` is a reschedule.
-    """
+def _status_context(
+    notice: Notice, sentence_ids: set[str], spans: list[Span]
+) -> tuple[str, list[str]]:
+    """Return masked evidence and hashes of sentences with cues outside annotations."""
     chars = list(notice.text)
     for span in spans:
         chars[span.start : span.end] = " " * (span.end - span.start)
-    text = " ".join(
-        "".join(chars[s.start : s.end]) for s in notice.sentences if s.sentence_id in sentence_ids
-    ).casefold()
+    parts = []
+    cues = set()
+    for sentence in notice.sentences:
+        if sentence.sentence_id not in sentence_ids:
+            continue
+        masked = "".join(chars[sentence.start : sentence.end]).casefold()
+        parts.append(masked)
+        if CANCELLED.search(masked) or POSTPONED.search(masked):
+            # Compare the original sentence, independent of model spans or offsets.
+            cues.add(sha256(sentence.text.encode()).hexdigest())
+    return " ".join(parts), sorted(cues)
+
+
+def _source_status(text: str, dated: bool) -> tuple[SourceStatus, str | None]:
+    """Treat postponement with a resolved date as a reschedule."""
     if match := CANCELLED.search(text):
         return "cancelled", match.group()
     if not dated and (match := POSTPONED.search(text)):
@@ -249,9 +332,14 @@ def _alerts(before: Fields, after: Fields) -> list[Alert]:
     elif moves:
         alerts.append("later")
     dropped = any(getattr(before, n) and not getattr(after, n) for n in DATE_FIELDS)
-    if dropped and after.source_status == "scheduled":
+    if dropped and (
+        after.source_status in {"scheduled", "unknown"}
+        or before.source_status == after.source_status == "postponed"
+    ):
         alerts.append("removed")
-    if after.source_status != before.source_status:
+    if after.source_status != before.source_status and not (
+        before.source_status == "unknown" and after.source_status == "scheduled"
+    ):
         alerts.append("resumed" if after.source_status == "scheduled" else after.source_status)
     return alerts
 
@@ -297,7 +385,10 @@ class Timeline:
     seen: dict[tuple, None] = field(default_factory=dict)
     pending: list[Source] = field(default_factory=list)
     aliases: dict[str, str] = field(default_factory=dict)
+    wording_aliases: dict[str, str] = field(default_factory=dict)
+    page_actions: dict[str, list[tuple[str, int, int]]] = field(default_factory=dict)
     latest: dict[str, str] = field(default_factory=dict)
+    confirmed_actions: dict[str, tuple[str, str, list[Span]]] = field(default_factory=dict)
     last_change: int = 0
     removed_change: int = 0
 
@@ -325,7 +416,7 @@ class Timeline:
         owners = {merged: task.id for task in self.events.values() for merged in task.merged}
         moved = {}
         for change in self.changes:
-            if change.before and change.kind in ("revised", "merged"):
+            if change.before and change.kind in ("revised", "reextracted", "merged"):
                 was, now = _anchor(change.before), _anchor(change.after)
                 if was and was != now:
                     moved[owners.get(change.event_id, change.event_id)] = was
@@ -357,7 +448,10 @@ class Timeline:
             changes=self.changes,
             seen=list(self.seen),
             aliases=self.aliases,
+            wording_aliases=self.wording_aliases,
+            page_actions=self.page_actions,
             latest=self.latest,
+            confirmed_actions=self.confirmed_actions,
             last_change=self.last_change,
             removed_change=self.removed_change,
             pending=self.pending,
@@ -371,6 +465,10 @@ class Timeline:
         and `prediction` keeps the scorer's result. Every reader of a stored snapshot must
         use this method, so that all of them show the same decisions.
         """
+        # Earlier snapshots mixed inferred wording with explicit merges.
+        merged = {key for task in snapshot.events for key in task.merged}
+        aliases = {k: v for k, v in snapshot.aliases.items() if k in merged}
+        wording = {k: v for k, v in snapshot.aliases.items() if k not in merged}
         times = {change.event_id: change.at for change in snapshot.changes}
         events = {}
         for task in map(_with_streams, snapshot.events):
@@ -384,6 +482,12 @@ class Timeline:
                 update = {"decision": MAIL_RECIPIENT, "question": None, "prediction": scored}
                 task = task.model_copy(update=update)
             events[task.id] = task
+        pages = dict(snapshot.page_actions)
+        if not pages:
+            # The previous format stored the raw digest and insertion order in seen.
+            for stream, _, digest, reference in snapshot.seen:
+                owner = stream.removeprefix("bamibert:")
+                pages[f"{owner}:{digest[:20]}:{reference}"] = []
         return cls(
             predict,
             profile=snapshot.profile,
@@ -393,8 +497,11 @@ class Timeline:
             removed_change=snapshot.removed_change,
             seen=dict.fromkeys(tuple(key) for key in snapshot.seen),
             pending=list(snapshot.pending),
-            aliases=dict(snapshot.aliases),
+            aliases=aliases,
+            wording_aliases=wording | snapshot.wording_aliases,
+            page_actions=pages,
             latest=dict(snapshot.latest),
+            confirmed_actions=dict(snapshot.confirmed_actions),
         )
 
     def succeed(self, emptied: "Timeline") -> None:
@@ -476,6 +583,19 @@ class Timeline:
             for i, task in self.events.items()
             if i not in ids
         }
+        for key in ids | merged:
+            self.confirmed_actions.pop(key, None)
+        self.wording_aliases = {
+            k: v for k, v in self.wording_aliases.items() if v not in ids | merged
+        }
+        self.page_actions = {
+            # Retain only the removed range to suppress replay by another extractor.
+            page: [
+                ("", start, end) if owner in ids | merged else (owner, start, end)
+                for owner, start, end in rows
+            ]
+            for page, rows in self.page_actions.items()
+        }
         self.aliases = {i: into for i, into in self.aliases.items() if into not in ids}
         self.changes = [c for c in self.changes if c.event_id not in ids | merged]
         self.last_change += 1
@@ -506,6 +626,13 @@ class Timeline:
         if match and score >= MATCH_RATIO:
             suggestion = Suggestion(event_id=match.id, action=match.action)
             evidence = evidence.model_copy(update={"suggestion": suggestion})
+        if not _carries_dates(evidence):
+            readings = {}
+            for name in DATE_FIELDS:
+                if name not in evidence.review_dates:
+                    stated = evidence.source_dates.get(name)
+                    readings[name] = {evidence.extractor: stated.date if stated else None}
+            evidence = evidence.model_copy(update={"date_baselines": readings})
         return _Update(assess(evidence, self.profile, self.predict), "created")
 
     def _known_dates(self, task: Task) -> list[DateField]:
@@ -517,7 +644,7 @@ class Timeline:
         found = ([n for n in DATE_FIELDS if getattr(state, n)] for state in states)
         return next((names for names in found if names), [])
 
-    def _revise(self, old: Task, new: Evidence) -> _Update | None:
+    def _revise(self, old: Task, new: Evidence, *, same_page: bool = False) -> _Update | None:
         """Apply a newer source version to `old`, or return None when nothing changed.
 
         An older reference date than the current version produces an `ignored`
@@ -541,8 +668,100 @@ class Timeline:
             "merged": old.merged,
             "merged_streams": old.merged_streams,
         }
+        switching = (
+            (same_page or old.doc_id == new.doc_id)
+            and old.reference_date == new.reference_date
+            and old.source == new.source
+            and old.extractor != new.extractor
+            and not new.edited
+        )
+        remote = new.extractor == "bamibert-space"
+        added_cues = set(new.status_cue_hashes).difference(old.status_cue_hashes)
+        same_evidence = (
+            not added_cues
+            and old.notice_stream == new.notice_stream
+            and _source_values(old) == _source_values(new)
+            and old.cancellation_cue == new.cancellation_cue
+            and old.postponement_cue == new.postponement_cue
+        )
+        if (
+            remote
+            and not switching
+            and old.extractor == new.extractor
+            and not new.edited
+            and same_evidence
+        ):
+            # A quote outside this event can disappear. Check it against the new
+            # page without repeating decisions on evidence already reviewed.
+            if old.checklist is None or old.checklist.outdated:
+                return None
+            refreshed = old.model_copy(
+                update={
+                    "doc_id": new.doc_id,
+                    "text": new.text,
+                    "spans": new.spans,
+                    "arguments": new.arguments,
+                    "version": new.version,
+                }
+            )
+            checklist = carry_over(refreshed, old.checklist, same=True)
+            if not checklist.outdated:
+                return None
+            refreshed = refreshed.model_copy(update={"checklist": checklist})
+            return _Update(assess(refreshed, self.profile, self.predict), "revised")
+        # Extractors can disagree about spans and unlinked cues on the same line.
+        repeated_text = (
+            old.extractor != new.extractor
+            and old.notice_stream == new.notice_stream
+            and old.source == new.source
+            and bool(old.event_text)
+            and old.event_text == new.event_text
+        )
+        if (
+            old.status_verified
+            and (switching or same_evidence or repeated_text)
+            and (not added_cues or old.source_status == "cancelled")
+        ):
+            new = new.model_copy(
+                update={
+                    "source_status": old.source_status,
+                    "status_verified": True,
+                    "status_cue_hashes": old.status_cue_hashes,
+                    "status_review": False,
+                    "status_text": None,
+                }
+            )
+        if old.status_review and new.source_status in {"scheduled", "unknown"}:
+            values["status_review"] = True
+        if remote and new.source_status == "unknown":
+            dated_after_pause = old.source_status in {"cancelled", "postponed"} and (
+                bool(new.review_dates) or any(item.date for item in new.source_dates.values())
+            )
+            new = new.model_copy(
+                update={
+                    "source_status": old.source_status,
+                    "status_review": new.status_review or dated_after_pause,
+                    # The status can persist, but its quotation belongs to its source.
+                    "status_text": old.status_text if old.doc_id == new.doc_id else None,
+                }
+            )
         known = self._known_dates(old)
-        if _states_new_date(new) and len(known) == 1 and known[0] != "event_date":
+        # On the same rescheduling notice, reuse the established role of the
+        # same date without interpreting postponement words in remote prose.
+        same_date = (
+            switching
+            and remote
+            and set(new.source_dates) == {"event_date"}
+            and len(known) == 1
+            and known[0] in old.source_dates
+            and new.event_date is not None
+            and new.event_date == old.source_dates[known[0]].date
+        )
+        if (
+            (same_date or (not remote and _states_new_date(new)))
+            and len(known) == 1
+            and known[0] != "event_date"
+        ):
             (name,) = known
             new = new.model_copy(
                 update={
@@ -552,21 +771,69 @@ class Timeline:
                     "edited": [name] if "event_date" in new.edited else [],
                 }
             )
+        # Silence about a previously disputed field does not resolve it.
+        pending = set(new.review_dates)
+        for name in old.review_dates:
+            stated = new.source_dates.get(name)
+            if name not in new.edited and (stated is None or stated.date is None):
+                pending.add(name)
+        new = new.model_copy(
+            update={
+                "review_dates": [name for name in DATE_FIELDS if name in pending],
+                "extraction_review": bool(pending),
+            }
+        )
         values |= _earlier_details(old, new)
-        before, after = old.source_dates, new.source_dates
+        before, after = old.source_dates, dict(new.source_dates)
+        for name in new.review_dates:
+            if name in new.edited or getattr(old, name) is None:
+                continue
+            if name in before:
+                after[name] = before[name]
+            values[name] = getattr(old, name)
         alerts: list[Alert] = []
         # A merged follow-up can carry the user's own correction, which wins.
         edited = set(new.edited)
-        if new.source_status == "cancelled" and not any(s.date for s in after.values()):
-            after = before
+        carried = _carries_dates(new)
+        if carried:
+            after = dict(before)
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
-        for name in set(old.edited) - edited:
-            was, now = before.get(name), after.get(name)
-            if (was and was.date) == (now and now.date):
+        baselines = dict(old.date_baselines)
+        for name in DATE_FIELDS:
+            if name in edited:
+                baselines[name] = new.date_baselines.get(name, {})
+                continue
+            if carried:
+                if name in old.edited:
+                    edited.add(name)
+                continue
+            was, now = before.get(name), new.source_dates.get(name)
+            previous = was.date if was else None
+            reading = now.date if now else None
+            readings = dict(old.date_baselines.get(name, {}))
+            if not old.date_baselines:
+                # Snapshots from before per-extractor readings were recorded.
+                readings.setdefault(old.extractor, previous)
+            prior = readings.get(new.extractor, previous)
+            disputed = name in new.review_dates
+            if not disputed:
+                if not switching and prior != reading:
+                    # A revised date invalidates other readings of the previous page.
+                    readings.clear()
+                readings[new.extractor] = reading
+            baselines[name] = readings
+            if name not in old.edited:
+                continue
+            if switching or disputed or prior == reading:
+                if was is None:
+                    after.pop(name, None)
+                else:
+                    after[name] = was
                 values[name] = getattr(old, name)
                 edited.add(name)
-            else:
+            elif getattr(new, name) != getattr(old, name):
                 alerts.append("edit_overridden")
+        values["date_baselines"] = baselines
         values["source_dates"] = after
         values["edited"] = [name for name in DATE_FIELDS if name in edited]
         values["inferred"] = any(s.inferred for n, s in after.items() if n not in edited)
@@ -576,18 +843,59 @@ class Timeline:
         candidate = candidate.model_copy(
             update={"confirmation": old.confirmation if same else None, "checklist": checklist}
         )
-        unchanged = _source_values(candidate) == _source_values(old)
+        if switching and any(
+            not getattr(old, name) and getattr(candidate, name) for name in DATE_FIELDS
+        ):
+            alerts.append("date_added")
+        unchanged = (
+            _source_values(candidate) == _source_values(old)
+            and candidate.source_status == old.source_status
+            and candidate.status_review == old.status_review
+            and candidate.status_cue_hashes == old.status_cue_hashes
+            and candidate.review_dates == old.review_dates
+            and candidate.status_text == old.status_text
+        )
         # A quoted sentence can disappear without changing any value above.
         expired = checklist is not None and checklist.outdated and not old.checklist.outdated
-        if unchanged and candidate.basis == old.basis and not new.edited and not expired:
+        if (
+            not switching
+            and unchanged
+            and candidate.basis == old.basis
+            and not new.edited
+            and not expired
+        ):
             return None
         alerts = _attention([], _alerts(old, candidate) + alerts)
-        current = [a for a in old.attention if a != "removed" or _anchor(candidate) is None]
+        stale_alert = "removed" if _anchor(candidate) else "date_added"
+        current = [a for a in old.attention if a != stale_alert]
         candidate = candidate.model_copy(update={"attention": _attention(current, alerts)})
-        return _Update(assess(candidate, self.profile, self.predict), "revised", alerts)
+        kind = "reextracted" if switching else "revised"
+        return _Update(assess(candidate, self.profile, self.predict), kind, alerts)
 
-    def accepts(self, stream: str, notice: Notice, *, current: bool = False) -> bool:
-        """Return False for a replay. Raise Conflict for a reserved stream.
+    def _current_actions(self, stream: str, notice: Notice) -> dict[str, Task]:
+        """Locate actions on the latest page without rewriting a task's history."""
+        current = {}
+        for task in self.events.values():
+            confirmed = self.confirmed_actions.get(task.id)
+            if confirmed:
+                owner, doc_id, actions = confirmed
+                task = task.model_copy(
+                    update={"notice_stream": owner, "doc_id": doc_id, "spans": actions}
+                )
+            if _current_notice(task, stream, notice):
+                current[task.id] = task
+        return current
+
+    def accepts(
+        self,
+        stream: str,
+        notice: Notice,
+        *,
+        remote: bool = False,
+        current: bool = False,
+        preserve_extractor: bool = False,
+    ) -> bool:
+        """Return False for a replay. Raise if this session cannot take the notice.
 
         Any notice committed earlier in the stream is a replay. With current, the
         notice is known to state what the source says now, so only the latest one is,
@@ -595,21 +903,27 @@ class Timeline:
         """
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
-        known = _key(stream, notice) in self.seen
+        if preserve_extractor and _key(stream, notice, not remote) in self.seen:
+            return False
+        known = _key(stream, notice, remote) in self.seen
         return not known or (current and self.latest.get(stream) != notice.raw_sha256)
 
-    def _remember(self, stream: str, notice: Notice) -> None:
-        key = _key(stream, notice)
+    def _remember(self, stream: str, notice: Notice, remote: bool) -> None:
+        self.seen.pop(_key(stream, notice, not remote), None)
+        key = _key(stream, notice, remote)
         self.seen.pop(key, None)
         self.seen[key] = None
         self.latest[stream] = notice.raw_sha256
         while len(self.seen) > MAX_SEEN:
             oldest = next(iter(self.seen))
             del self.seen[oldest]
-            if self.latest.get(oldest[0]) == oldest[2]:
-                del self.latest[oldest[0]]
+            owner = oldest[0].removeprefix("bamibert:")
+            if self.latest.get(owner) == oldest[2]:
+                del self.latest[owner]
 
-    def commit(self, stream: str, notice: Notice, annotation: Annotation) -> list[str]:
+    def commit(
+        self, stream: str, notice: Notice, annotation: Annotation, *, remote: bool = False
+    ) -> list[str]:
         """Publish validated events from an accepted notice, or change nothing.
 
         Return the IDs of the tasks that got a history entry.
@@ -621,25 +935,111 @@ class Timeline:
         """
         spans = {s.span_id: s for s in annotation.spans}
         sentences = {s.sentence_id: s.text for s in notice.sentences}
-        matched: set[str] = set()
+        groups: dict[str, list[Event]] = {}
         updates: list[_Update] = []
+        raw_groups: dict[str, list[Event]] = {}
         for event in annotation.events:
             action = spans[event.action_span_id]
             identity = stream + "|" + action.text.casefold()
             event_id = sha256(identity.encode()).hexdigest()[:20]
-            event_id = self._resolve(event_id)
-            if event_id in matched:
-                raise Conflict("Ambiguous action. Split the notices into separate streams.")
-            matched.add(event_id)
+            raw_groups.setdefault(event_id, []).append(event)
+        # Separate mentions disprove an inferred match, never a user's merge.
+        wording = dict(self.wording_aliases)
+        owners = [wording.get(key, key) for key in raw_groups]
+        counts = Counter(owners)
+        for key, group in raw_groups.items():
+            if counts[wording.get(key, key)] > 1:
+                wording.pop(key, None)
+            owner = wording.get(key, key)
+            groups.setdefault(self.aliases.get(owner, owner), []).extend(group)
+        switching = _key(stream, notice, not remote) in self.seen
+        matches = {}
+        confirmed = dict(self.confirmed_actions)
+        current = {}
+        page = f"{stream}:{notice.doc_id}:{notice.reference_date}"
+        positions = set(self.page_actions.get(page, []))
+        # Switching never refreshes a page's place in first-import order.
+        order = {key: i for i, key in enumerate(self.page_actions)} if switching else {}
+        supplied = {self.aliases.get(owner, owner) for owner, _, _ in positions}
+        if switching:
+            current = self._current_actions(stream, notice)
+            if not positions:
+                # Older snapshots have version history but no action offsets.
+                supplied.update(
+                    self.aliases.get(c.event_id, c.event_id)
+                    for c in self.changes
+                    if c.kind != "ignored"
+                    and c.after.doc_id == notice.doc_id
+                    and c.after.reference_date == notice.reference_date
+                )
+            # Compare offsets only on this exact page. A nested phrase can name
+            # an action that has since moved to a different revision.
+            removed = {
+                notice.text[start:end].casefold() for owner, start, end in positions if not owner
+            }
+            stale = [
+                (start, end)
+                for owner, start, end in positions
+                if owner and self.aliases.get(owner, owner) not in current
+            ]
+            for key, group in list(groups.items()):
+                if key in current:
+                    continue
+                actions = [spans[e.action_span_id] for e in group]
+                if any(a.text.casefold() in removed for a in actions) or any(
+                    (start <= a.start and a.end <= end) or (a.start <= start and end <= a.end)
+                    for a in actions
+                    for start, end in stale
+                ):
+                    del groups[key]
+            matches = _switch_matches(groups, spans, list(current.values()), set(self.events))
+        linked_sentences = {
+            sid for event in annotation.events for sid in event.evidence_sentence_ids
+        }
+        unlinked = set(sentences) - linked_sentences if remote else set()
+        for key, group in groups.items():
+            event_id = matches.get(key, key)
+            # A multi-action document may still be current for only some tasks.
             old = self.events.get(event_id)
-            dates = _stated_dates(event.arguments)
-            status, status_text = _source_status(
-                notice,
-                event.evidence_sentence_ids,
-                annotation.spans,
-                any(stated.date for stated in dates.values()),
+            if switching and event_id not in current:
+                if event_id in supplied:
+                    continue
+                if old and (
+                    not old.reference_date
+                    or not notice.reference_date
+                    or old.reference_date == notice.reference_date
+                ):
+                    owner = old.notice_stream or old.stream
+                    doc_id = old.doc_id
+                    if event_id in confirmed:
+                        owner, doc_id, _ = confirmed[event_id]
+                    previous = f"{owner}:{doc_id}:{old.reference_date}"
+                    if order.get(page, -1) < order.get(previous, -1):
+                        continue
+            if len(group) > 1 and not remote:
+                raise Conflict("Ambiguous action. Split the notices into separate streams.")
+            actions = [spans[e.action_span_id] for e in group]
+            positions.update((event_id, a.start, a.end) for a in actions)
+            action = actions[0]
+            arguments = [arg for e in group for arg in e.arguments]
+            sentence_ids = {sid for e in group for sid in e.evidence_sentence_ids}
+            event_text = "\n".join(sentences[s] for s in sentences if s in sentence_ids)
+            context, cue_hashes = _status_context(notice, sentence_ids | unlinked, annotation.spans)
+            review_dates = []
+            status_review = False
+            if remote:
+                dates, review_dates = _remote_dates(arguments, spans)
+                status_review = bool(CANCELLED.search(context) or POSTPONED.search(context))
+                status, status_text = "unknown", None
+            else:
+                dates = _stated_dates(arguments)
+                status, status_text = _source_status(
+                    context,
+                    any(stated.date for stated in dates.values()),
+                )
+            linked = list(
+                {s.span_id: s for s in actions + [spans[a.span_id] for a in arguments]}.values()
             )
-            linked = [action] + [spans[a.span_id] for a in event.arguments]
             evidence = Evidence(
                 id=event_id,
                 version=old.version + 1 if old else 1,
@@ -650,9 +1050,15 @@ class Timeline:
                 doc_id=notice.doc_id,
                 reference_date=notice.reference_date,
                 text=notice.text,
-                event_text="\n".join(sentences[s] for s in event.evidence_sentence_ids),
+                event_text=event_text,
                 spans=linked,
-                arguments=event.arguments,
+                arguments=arguments,
+                extraction_review=bool(review_dates),
+                review_dates=review_dates,
+                status_review=status_review,
+                status_cue_hashes=cue_hashes if remote else [],
+                cancellation_cue=remote and bool(CANCELLED.search(context)),
+                postponement_cue=remote and bool(POSTPONED.search(context)),
                 audience=[s.text for s in linked if s.label == "AUDIENCE"],
                 channel=[s.text for s in linked if s.label == "CHANNEL"],
                 conditions=[s.text for s in linked if s.label == "CONDITION"],
@@ -666,11 +1072,28 @@ class Timeline:
                 privacy_review_required=notice.privacy_review_required,
                 extractor=annotation.annotator_id,
             )
-            update = self._revise(old, evidence) if old else self._create(evidence)
+            update = (
+                self._revise(
+                    old,
+                    evidence,
+                    same_page=event_id in current,
+                )
+                if old
+                else self._create(evidence)
+            )
             if update:
                 updates.append(update)
+                if update.store:
+                    confirmed.pop(event_id, None)
+            else:
+                confirmed[event_id] = (stream, notice.doc_id, actions)
         self._commit(updates)
-        self._remember(stream, notice)
+        self.page_actions[page] = sorted(positions)
+        while len(self.page_actions) > MAX_SEEN:
+            del self.page_actions[next(iter(self.page_actions))]
+        self.confirmed_actions = confirmed
+        self.wording_aliases = wording | matches
+        self._remember(stream, notice, remote)
         return [update.task.id for update in updates]
 
     def replay(self, data: NoticeInput) -> list[str]:
@@ -701,8 +1124,16 @@ class Timeline:
         """Record a user action without modifying the prepared source spans."""
         task = self._current(event_id, edit.version)
         changes = edit.model_dump(exclude_none=True, exclude={"version"})
+        for name in edit.model_fields_set.intersection(DATE_FIELDS):
+            if getattr(edit, name) is None:
+                if name not in task.review_dates:
+                    raise InvalidInput("Only a disputed date can be confirmed absent")
+                changes[name] = None
         if not changes:
             raise InvalidInput("Change the status or a date")
+        if task.extraction_review and any(name in changes for name in DATE_FIELDS):
+            pending = [name for name in task.review_dates if name not in changes]
+            changes.update(review_dates=pending, extraction_review=bool(pending))
         corrected = set(task.edited) | {name for name in DATE_FIELDS if name in changes}
         if corrected != set(task.edited):
             edited = [name for name in DATE_FIELDS if name in corrected]
@@ -712,10 +1143,32 @@ class Timeline:
             [_Update(task.model_copy(update=changes | {"version": task.version + 1}), "edited")]
         )
 
-    def acknowledge(self, event_id: str, ack: Ack) -> None:
-        """Clear unacknowledged alerts on the displayed version without a new version."""
+    def acknowledge(self, event_id: str, ack: Seen) -> None:
+        """Version a status confirmation because it can change calendar status."""
         task = self._current(event_id, ack.version)
-        self.events[event_id] = task.model_copy(update={"attention": []})
+        if ack.verified_status is not None and not task.status_review:
+            raise Conflict("No status review is pending")
+        if task.status_review and ack.confirm_status_review:
+            status = ack.verified_status or task.source_status
+            if (
+                not ack.verified_status
+                and status == "scheduled"
+                and (task.cancellation_cue or task.postponement_cue)
+            ):
+                status = "unknown"
+            confirmed = task.model_copy(
+                update={
+                    "attention": [],
+                    "status_review": False,
+                    "version": task.version + 1,
+                    "source_status": status,
+                    "status_verified": ack.verified_status is not None,
+                    "status_text": task.status_text if status == task.source_status else None,
+                }
+            )
+            self._commit([_Update(confirmed, "edited")])
+        else:
+            self.events[event_id] = task.model_copy(update={"attention": []})
 
     def separate(self, event_id: str, ack: Ack) -> None:
         """Dismiss a pending merge suggestion and keep both events."""
@@ -767,11 +1220,18 @@ class Timeline:
             }
         )
         update = self._revise(target, evidence)
-        if update is None or not update.store:
+        replaced = update is not None and update.store
+        if not replaced:
             update = _Update(target, "merged")
             update.task = target.model_copy(update={"version": target.version + 1})
         update.kind = "merged"
         self._commit([update], removed=(event_id,))
+        self.confirmed_actions.pop(event_id, None)
+        if replaced:
+            self.confirmed_actions.pop(target.id, None)
+        for alias, owner in self.aliases.items():
+            if owner == event_id:
+                self.aliases[alias] = target.id
         self.aliases |= dict.fromkeys([event_id] + source.merged, target.id)
 
     def answer(self, event_id: str, answer: Answer) -> None:

@@ -4,7 +4,7 @@ import { workspace } from './workspace.js';
 import { signIn, storageNotice } from './auth.js';
 import {
   request, loggedIn, logout, enter, closeDemo, openDemo, forgetLogin,
-  serviceAvailable, expandBoard, copyToken,
+  serviceAvailable, expandBoard, copyToken, bearer,
 } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
@@ -45,9 +45,11 @@ let automatic = true,
   lastActivity = Date.now(),
   lastCheck = '';
 const overrides = new Map();
+const importing = new Set();
+let refreshAfterImport = false;
 const find = (id) => events.find((e) => e.id === id);
 const revisions = () =>
-  board.changes.filter((c) => ['revised', 'merged', 'ignored'].includes(c.kind));
+  board.changes.filter((c) => ['revised', 'reextracted', 'merged', 'ignored'].includes(c.kind));
 let previousPage = 0,
   previousScroll = 0,
   dirty = false;
@@ -190,7 +192,7 @@ function render() {
     .concat(personal);
   if (page === 1) seen = board.changes.at(-1)?.seq || 0;
   unread = board.changes.filter(
-    (c) => c.seq > seen && ['created', 'revised', 'merged', 'ignored'].includes(c.kind)
+    (c) => c.seq > seen && ['created', 'revised', 'reextracted', 'merged', 'ignored'].includes(c.kind)
   ).length;
   const content = [
     () => calendar(events, browsedMonth ?? cursor, view, now, reviewOpen, cursor),
@@ -217,6 +219,7 @@ function render() {
 }
 function clearSession(message = '') {
   board = null;
+  refreshAfterImport = false;
   automatic = true;
   lastCheck = '';
   lastActivity = Date.now();
@@ -272,8 +275,9 @@ async function run(action, success) {
       {
         registration_closed: 'Máy chủ đã đóng đăng ký.',
         invalid_credentials: 'Tên đăng nhập hoặc mật khẩu không đúng.',
+        calendar_taken: 'Liên kết này đã được sử dụng. Hãy thử lại hoặc chọn tên khác.',
         too_many_attempts: 'Đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau.',
-        rate_limited: 'Đã mở quá nhiều phiên. Vui lòng thử lại sau.',
+        rate_limited: 'Đã đạt giới hạn yêu cầu. Vui lòng thử lại sau.',
         session_full: 'Lịch đã đầy. Hãy xóa bớt công việc.',
         page_rejected: 'Địa chỉ không thuộc nguồn được hỗ trợ hoặc trang không cho phép đọc.',
         page_unavailable: 'Chưa đọc được trang. Hãy thử lại sau.',
@@ -337,8 +341,6 @@ async function run(action, success) {
       }
     }
     if (dialog.open) {
-      const progress = el('#readPage [role=status]');
-      if (progress) progress.textContent = '';
       let alert = el('dialog .alert');
       if (!alert) {
         alert = document.createElement('p');
@@ -467,7 +469,8 @@ function openDetail(e, seq, restoring = false) {
   }
   detail(e, board.changes, (route, method, values) =>
     run(async () => {
-      const result = await request('events/' + e.id + '/' + route, method, {version:e.task.version, ...values});
+      const path = 'events/' + e.id + (route ? '/' + route : '');
+      const result = await request(path, method, {version:e.task.version, ...values});
       return result.task ? request('timeline') : result;
     }, () => {
       render();
@@ -482,8 +485,38 @@ function confirmLogout() {
     '<div class="actions">' + btn('close', 'Quay lại', 'box') + btn('signOut', 'Đăng xuất', 'primary') + '</div>'
   );
 }
-function importNotice(data) {
-  run(() => request('notices', 'POST', data), receive);
+async function importNotice(data, form) {
+  const token = bearer();
+  const progress = el('dialog [role=status]');
+  if (busy || importing.has(token)) {
+    progress.textContent = 'Đang xử lý yêu cầu trước. Vui lòng chờ.';
+    return;
+  }
+  importing.add(token);
+  const alert = el('dialog .alert');
+  if (alert) alert.textContent = '';
+  progress.textContent = data.use_bamibert
+    ? 'BamiBERT đang đọc thông báo. Bạn có thể đóng cửa sổ này và tiếp tục xem lịch.'
+    : data.kind === 'url' ? 'Đang đọc trang…' : 'Đang thêm thông báo…';
+  form.inert = true;
+  try {
+    const next = await request('notices', 'POST', data);
+    if (token !== bearer() || !board) return;
+    if (dialog.open && form.isConnected) return run(() => next, receive);
+    if (!next.changed.length) return notify('Không có thay đổi mới');
+    refreshAfterImport = true;
+    checkChanges();
+    notify('Đã nhập thông báo. Xem kết quả trong Hộp tin.');
+  } catch (error) {
+    if (!board || (token !== bearer() && bearer())) return;
+    if (dialog.open && form.isConnected) return run(() => Promise.reject(error));
+    if (error.status === 401 || error.code === 'workspace_required') return expired(error);
+    notify('Chưa thể nhập thông báo. Vui lòng thử lại.');
+  } finally {
+    importing.delete(token);
+    form.inert = false;
+    progress.textContent = '';
+  }
 }
 function receive(next) {
   const task = next.events.find((t) => t.id === next.changed.at(-1));
@@ -570,7 +603,7 @@ document.addEventListener('click', (ev) => {
   }
   if (cmd === 'source') return sourceEvents(events, i);
   if (cmd === 'schools') return run(() => schoolNotices(importNotice));
-  if (cmd === 'addNotice') return addNotice(importNotice);
+  if (cmd === 'addNotice') return addNotice(importNotice, board.bamibert_available);
   if (cmd === 'health') return checkService(b);
   if (cmd === 'refresh')
     return run(
@@ -740,6 +773,7 @@ document.addEventListener('submit', (ev) => {
 dialog.addEventListener('close', () => {
   if (dialog.open) return;
   dialog.replaceChildren();
+  if (refreshAfterImport) checkChanges();
   if (board && !pendingNavigation && parseRoute(location.hash, now)?.event) {
     if (history.state?.previous === currentHash()) history.back();
     else updateHistory(currentHash(), true);
@@ -789,12 +823,12 @@ function checked(error = false) {
 
 const checkChanges = monitorChanges({
   current: () =>
-    automatic &&
+    (automatic || refreshAfterImport) &&
     !document.hidden &&
     !busy &&
     !dialog.open &&
     page !== PROFILE &&
-    Date.now() - lastActivity < idleLimit
+    (refreshAfterImport || Date.now() - lastActivity < idleLimit)
       ? board
       : null,
   async read(path) {
@@ -803,6 +837,7 @@ const checkChanges = monitorChanges({
     return path === 'timeline' ? expandBoard(data, signal) : data;
   },
   update(next, after) {
+    refreshAfterImport = false;
     checked();
     if (!next) return;
     const focused = document.activeElement;

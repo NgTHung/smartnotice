@@ -3,11 +3,13 @@
 import asyncio
 import logging
 import sqlite3
+from collections import deque
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
+from math import ceil
 from pathlib import Path
-from threading import BoundedSemaphore
+from threading import BoundedSemaphore, Lock
 from time import monotonic
 from typing import Annotated
 
@@ -21,6 +23,7 @@ from starlette.exceptions import HTTPException
 
 from .account_routes import Credentials, account_router, address, login_checker
 from .accounts import Accounts
+from .bamibert import configured, extract_bamibert
 from .checklist_writer import ChecklistWriter
 from .clients import ClientLimit
 from .contracts import (
@@ -28,6 +31,7 @@ from .contracts import (
     Answer,
     Board,
     CalendarLink,
+    CalendarName,
     Change,
     ChecklistAnswers,
     Demo,
@@ -40,6 +44,7 @@ from .contracts import (
     ProfileField,
     SchoolNotice,
     SchoolSource,
+    Seen,
     Snapshot,
     Source,
     Student,
@@ -55,6 +60,7 @@ from .errors import (
     ModelInvalidOutput,
     ModelUnavailable,
     NotFound,
+    RateLimited,
     StorageUnavailable,
     TrackerError,
     UnknownEvent,
@@ -72,6 +78,9 @@ from .vault import DecryptionError
 from .web_feed import WebFeed
 from .workspaces import AccountWorkspaces
 
+REMOTE_IMPORTS_PER_HOUR = 12
+REMOTE_DEMO_IMPORTS_PER_HOUR = 8
+REMOTE_IMPORTS_PER_CLIENT = 4
 MAX_ACCOUNTS = 1000
 CLEANUP_SECONDS = 30
 PRUNE_SECONDS = 24 * 3600
@@ -88,7 +97,8 @@ CONTENT_POLICY = (
 API_REFERENCE = ("/docs", "/redoc")  # These pages load scripts from a CDN.
 logger = logging.getLogger(__name__)
 EventId = Annotated[str, PathParam(pattern="^[a-f0-9]{20}$")]
-FeedToken = Annotated[str, PathParam(pattern="^[A-Za-z0-9_-]{32}$")]
+# Links of earlier versions have 32 characters, including uppercase letters.
+FeedToken = Annotated[str, PathParam(pattern="^[A-Za-z0-9_-]{12,44}$")]
 ICS = {200: {"description": "iCalendar text", "content": {"text/calendar": {}}}}
 
 
@@ -114,7 +124,7 @@ def create_app(
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
 
-    At most max_extractions submitted notices are extracted at once, one per
+    Local and BamiBERT imports each have max_extractions slots, one import per
     workspace, and at most one of them comes from a demo. Further submissions receive a
     retryable error, which keeps worker threads available. Synthetic feeds always use the
     demo extractor.
@@ -148,6 +158,10 @@ def create_app(
     if (accounts is None) != (workspaces is None):
         raise ValueError("Configure accounts and workspaces together")
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
+    remote_slots = BoundedSemaphore(max_extractions)
+    remote_demo = BoundedSemaphore(1)
+    remote_calls: deque[tuple[float, str, bool]] = deque()
+    guard = Lock()
     slots = BoundedSemaphore(max_extractions)
     demo_slot = BoundedSemaphore(1)  # Demos must leave a slot to signed-in users.
     if models:
@@ -164,25 +178,68 @@ def create_app(
                 # Expired rows are deleted on the next access; memory cleanup must continue.
                 log_storage_failure(exc)
 
-    def run_limited(space: Workspace, notice: Notice) -> Annotation:
+    def run_limited(space: Workspace, notice: Notice, client: str | None) -> Annotation:
+        pool, demo_pool = (remote_slots, remote_demo) if client is not None else (slots, demo_slot)
         with ExitStack() as held:
-            for slot in (slots,) if space.account else (demo_slot, slots):
+            for slot in (pool,) if space.account else (demo_pool, pool):
                 if not slot.acquire(blocking=False):
                     raise Busy("The extractor is busy. Retry shortly.")
                 held.callback(slot.release)
+            if client is not None:
+                if not configured():
+                    raise ModelUnavailable("BamiBERT is not configured on this server.")
+                if len(notice.text) > 12000:
+                    raise InvalidInput("Expected web text up to 12000 characters")
+                with guard:
+                    now = monotonic()
+                    while remote_calls and remote_calls[0][0] <= now - 3600:
+                        remote_calls.popleft()
+                    if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
+                        raise RateLimited(
+                            "BamiBERT hourly limit reached.",
+                            ceil(remote_calls[0][0] + 3600 - now),
+                        )
+                    if not space.account:
+                        demos = [at for at, _, demo in remote_calls if demo]
+                        if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
+                            raise RateLimited(
+                                "BamiBERT demo limit reached.",
+                                ceil(demos[0] + 3600 - now),
+                            )
+                    attempts = [at for at, owner, _ in remote_calls if owner == client]
+                    if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
+                        raise RateLimited(
+                            "BamiBERT hourly limit for this client reached.",
+                            ceil(attempts[0] + 3600 - now),
+                        )
+                    held.enter_context(spaces.one_extraction(space))
+                    remote_calls.append((now, client, not space.account))
+                return run_extractor(extract_bamibert, notice)
             with spaces.one_extraction(space):
                 return run_extractor(extract, notice)
 
     def import_notice(
-        space: Workspace, stream: str, notice: Notice, *, current: bool = False
+        space: Workspace,
+        stream: str,
+        notice: Notice,
+        *,
+        current: bool = False,
+        remote_client: str | None = None,
+        preserve_extractor: bool = False,
     ) -> Board:
         """Extract and commit a prepared notice. Callers hold the import claim."""
         with space.use() as tracker:
-            if not tracker.accepts(stream, notice, current=current):
+            if not tracker.accepts(
+                stream,
+                notice,
+                current=current,
+                remote=remote_client is not None,
+                preserve_extractor=preserve_extractor,
+            ):
                 return space.view()
-        annotation = run_limited(space, notice)
+        annotation = run_limited(space, notice, remote_client)
         with space.use() as tracker:
-            changed = tracker.commit(stream, notice, annotation)
+            changed = tracker.commit(stream, notice, annotation, remote=remote_client is not None)
             return spaces.publish(space, changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
@@ -226,7 +283,7 @@ def create_app(
 
     app = FastAPI(
         title="SmartNotice",
-        version="2.1.0",
+        version="2.2.0",
         lifespan=lifespan,
         docs_url="/docs" if api_reference else None,
         redoc_url="/redoc" if api_reference else None,
@@ -393,7 +450,15 @@ def create_app(
                     notice = prepare_input(data)
                 except (ValueError, LookupError) as exc:
                     raise InvalidInput from exc
-                return import_notice(space, data.stream, notice)
+                return import_notice(
+                    space,
+                    data.stream,
+                    notice,
+                    preserve_extractor=data.kind == "web" and data.preserve_extractor,
+                    remote_client=address(request)
+                    if data.kind == "web" and data.use_bamibert
+                    else None,
+                )
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
     def poll(source: Source, space: Current) -> Board:
@@ -425,7 +490,7 @@ def create_app(
             return spaces.publish(space)
 
     @app.post("/v1/events/{event_id}/seen", tags=["events"])
-    def seen(event_id: EventId, ack: Ack, space: Current) -> Board:
+    def seen(event_id: EventId, ack: Seen, space: Current) -> Board:
         """Clear the change alerts the user has seen on the displayed version."""
         with space.use() as tracker:
             tracker.acknowledge(event_id, ack)
@@ -522,6 +587,14 @@ def create_app(
     def rotate_calendar(space: Current) -> CalendarLink:
         """Replace the calendar path; the previous subscription URL stops working."""
         return CalendarLink(path=spaces.set_calendar(space, replace=True))
+
+    @app.put("/v1/calendar", tags=["calendar"])
+    def name_calendar(data: CalendarName, space: Current) -> CalendarLink:
+        """Create or rename the calendar link; the previous subscription URL stops working.
+
+        Repeating the current name returns the current link unchanged.
+        """
+        return CalendarLink(path=spaces.name_calendar(space, data.name))
 
     @app.delete("/v1/calendar", status_code=204, tags=["calendar"])
     def delete_calendar(space: Current) -> Response:

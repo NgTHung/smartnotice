@@ -24,17 +24,21 @@ Hội thảo AI | Tạm hoãn
 
 The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
 
+For [BamiBERT web imports](interface.md#optional-bamibert-web-imports), select `Dùng BamiBERT` in `Thêm thông báo`. Provide the publication date only when verified. The service sends prepared text and the date to Hugging Face. Use synthetic text or public content reviewed and approved for this provider. You can close the dialog during extraction and check `Hộp tin` when it finishes.
+
 Open the avatar to edit admission year, degree level, major, program and student status. Clear a field to remove its value. The demo rules use only the admission year. `Tải .ics` downloads any dated task you select, even if it is closed or its eligibility is unresolved. The [subscription](#subscribe-to-a-calendar) filters tasks separately.
 
 ## Manage a personal calendar
 
-On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `Hộp tin` → `Cần chú ý` across all dates and calendar filters. Both count each open school event once if it lacks a date, has unclear eligibility or has a pending merge suggestion. The button is yellow while any events need review and green at zero. The badge on the `Hộp tin` tab counts unread changes separately.
+On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `Hộp tin` → `Cần chú ý` across all dates and calendar filters. Both count each open school event once if it lacks a date, has unclear eligibility, awaits a merge decision or needs a date or status check. The button is yellow while any events need review and green at zero. The badge on the `Hộp tin` tab counts unread changes separately.
 
 Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place. An event stays on both review lists until all outstanding issues are resolved or the task is closed.
 
 Drag or scroll each date or time column, or use the up and down arrow keys. Choose `Xong` to apply the highlighted row or `Hủy` to keep the previous value. The columns stop at each end. The date picker offers valid days from 1900 through 2030. Times run from 00:00 through 23:59.
 
 Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits for school events and academic profile changes are stored in your account when you are signed in.
+
+For `Xác minh trạng thái`, check the original notice and select the status confirmed by the school. For `Ngày mâu thuẫn`, choose `Xác nhận ngày` to keep or correct each date, or `Không có ngày này` to record its absence. Opening the task clears ordinary alerts and leaves these decisions pending.
 
 Select `Kiểm tra` to review a school event. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
@@ -46,7 +50,7 @@ An account link asks the visitor to sign in if needed. The visitor can open a li
 
 ## Check for timeline updates
 
-Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
+Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision, re-extraction or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
 
 `Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline when it finds changes or the server reports discarded history. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
 
@@ -87,7 +91,7 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
 | `GET /v1/changes?after=2` | Return transitions with a sequence above 2. Start from `last_change` of the timeline and use the last received sequence as the next cursor. If a later transition was [removed](#keep-the-timeline-bounded), the answer is 410 `history_removed`. |
 | `PATCH /v1/events/{event_id}` | Send a version with `due`, `start`, `event_date` or `status`. The source evidence remains intact. |
-| `POST /v1/events/{event_id}/seen` | Send the displayed version to clear its change alerts. The version stays the same. |
+| `POST /v1/events/{event_id}/seen` | Send the displayed version to clear ordinary alerts without changing the version. To resolve a pending status review, also send `confirm_status_review: true` and `verified_status` (scheduled, postponed or cancelled). This records an edit and increments the version. |
 | `POST /v1/events/{event_id}/merge` | Send `{"version":1,"into":"<event_id>"}` to apply a suggested follow-up to the event it updates. |
 | `POST /v1/events/{event_id}/separate` | Send the displayed version to dismiss a merge suggestion. |
 | `GET /v1/events/{event_id}/calendar` | Download the event's dates as an `.ics` file. An undated event returns 422. |
@@ -97,7 +101,8 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `GET /v1/profile-options` | Return the values and Vietnamese labels for each profile field except the admission year. Needs no token. |
 | `PUT /v1/profile` | Replace the whole profile and reassess all events. Known major and program names become codes, such as `CNTT`. Send `{}` to clear it. |
 | `POST /v1/calendar` | Create the calendar link of an account and return its path. A demo gets a `conflict`. |
-| `POST /v1/calendar/rotate` | Replace the calendar path. The previous URL returns 404. |
+| `PUT /v1/calendar` | Send `{"name":"lich-hoc-cua-toi"}` to choose the calendar path, with or without an existing link. The service adds three random letters and returns the path. The previous URL returns 404. Repeating the current name returns the current path, so a client can safely retry. |
+| `POST /v1/calendar/rotate` | Replace the calendar path with a random one. The previous URL returns 404. |
 | `DELETE /v1/calendar` | Disable the calendar link. The timeline stays. |
 | `GET /calendar/{token}.ics` | Serve the calendar to calendar apps without a bearer token. |
 | `GET /v1/sources` | List the followed school listings with the result of their last check. Needs no token. |
@@ -229,7 +234,7 @@ A revision updates the event as follows:
 | The user corrected a date and the source changes that date | The source date replaces the correction, with the alert `edit_overridden`. A change to other fields leaves the correction intact. |
 | Another line on the page changes | The task keeps its version. Omission never cancels a task. |
 
-Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. The keyword rules read only the demo-format or extractor-provided evidence sentences; a wording outside these lists leaves the event `scheduled`. Two known limits: `Diễn ra 20/12/2026 | Tạm hoãn` stays `scheduled` because the notice still states a date, and `Hoãn buổi ngày 20/12/2026` reads that date as the old one. Check the highlighted evidence before acting on a status change.
+Alerts collect in `attention` until the user opens the task or sends `seen`. The user's open, done or cancelled status survives every revision. For BamiBERT, wording about cancellation or postponement only prompts review. Other extractors use keyword rules on evidence sentences; a wording outside these lists leaves the event `scheduled`. Two known limits: `Diễn ra 20/12/2026 | Tạm hoãn` stays `scheduled` because the notice still states a date, and `Hoãn buổi ngày 20/12/2026` reads that date as the old one. Check the highlighted evidence before acting on a status change.
 
 The history holds summaries, evidence sentences and source IDs. Only the current task holds the full prepared evidence. Web IDs hash submitted UTF-8 text. Mail IDs hash MIME bytes. Offsets follow the [data contract](interface.md#keep-offsets-stable).
 
@@ -246,7 +251,7 @@ A submitted body must fit in 750,000 bytes and prepared text in 16,000 code poin
 | History entries | 1,500 | The oldest entries go, reassessments first. Each task keeps its newest entry. |
 | Known notices | 2,000 | The oldest is forgotten, so submitting it again counts as new. |
 
-A full timeline still accepts edits, answers, merges and profile changes. `Xóa` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task, so a watcher cannot add it again. A changed notice in the same stream adds the task as a new one.
+A full timeline still accepts edits, answers, merges and profile changes. `Xóa` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task with the same action wording. If a removed task combined several actions, another extractor can still return those actions separately. A changed notice in the same stream adds the task as a new one.
 
 For an account, the service also removes a task 90 days after its last date or its last history entry, whichever is later. It checks once a day and shortly after a start. Database backups keep removed tasks until the operator deletes the backups.
 
@@ -299,9 +304,11 @@ The default extractor reads only the pipe-delimited format. An ordinary school p
 
 Log in, open the `Tài khoản sinh viên` menu and choose `Đồng bộ lịch` → `Tạo liên kết`. A demo has no calendar link. Add the URL to a calendar app as a subscription: `Mở ứng dụng lịch` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
 
-The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
+The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. The calendar marks other tasks `TENTATIVE` if the school status is unknown or postponed, or the task awaits a date or status check. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
 
-Anyone with the calendar URL can read the task names and dates. `Đổi liên kết` disables the old URL, and `Ngừng chia sẻ` disables it without a replacement. Both keep the timeline.
+A new link ends in a random code of 16 lowercase letters and digits, such as `/calendar/k7mq2x9fhatw4bnr.ics`. `Đặt tên liên kết` lets you create or replace a link with a name of 12 to 40 lowercase letters, digits or hyphens, followed by three random letters, as in `/calendar/lich-hoc-cua-toi-xqk.ics`. Saving the current name again keeps the link, so use `Đổi liên kết` to disable a link that others know. Links from earlier versions keep working.
+
+Anyone with the calendar URL can read the task names and dates, and the service does not limit guesses. The three letters have 13,824 combinations, which a program can try, so choose a name that others cannot guess, without a username or student ID. `Đổi liên kết` and a changed name disable the old URL, and `Ngừng chia sẻ` disables it without a replacement. All three keep the timeline.
 
 The [course proposal](assignment.md) asks that user content and profiles not be stored after a session. The demo follows that rule. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to store a timeline after the user accepts the storage notice. It holds prepared, redacted notice text, the change history and the profile, but no raw MIME bytes or consent references. Automatic redaction leaves human privacy review outstanding.
 
@@ -347,9 +354,9 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 
 Call `create_app(models=ModelProcesses(load), predict=LightGBMAdapter(score))` at service startup. `load` is a function without arguments that loads the extraction model and returns the extractor. Python must be able to import it by name, because each [model process](../src/app/model_processes.py) starts fresh and calls it once. The default `app` runs `extract_demo` in these processes, and uses `demo_decision` unless you [load the applicability model](#load-the-applicability-model). Tests can pass a callable as `create_app(extract=extractor)`, which runs inside the service and has no time limit. Use the [injected classifier test](../tests/test_tracker.py) for a runnable example with synthetic probabilities.
 
-The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. The timeline rejects a notice with two deadlines in one event and uses the earliest of repeated start or event dates. A missing reference year remains unresolved. Inferred years appear in the UI.
+The extractor receives a normalized, redacted `Notice`. Give the returned annotation an extractor identifier in `annotator_id`. The service validates all span offsets and evidence links before updating the session. Synthetic feeds always use `extract_demo`. Except for [BamiBERT imports](interface.md#optional-bamibert-web-imports), the timeline rejects a notice with two deadlines in one event and uses the earliest of repeated start or event dates. A missing reference year remains unresolved. Inferred years appear in the UI.
 
-Extraction runs outside the workspace lock, so the timeline stays readable while a model works. The service extracts two submitted notices at a time, one per workspace and at most one from a demo. To change this, set `count` in `ModelProcesses` and `max_extractions` in `create_app` to the same number. Each process holds its own copy of the model, so check the memory of the host first. The scorer runs inside the workspace lock and rescores every task after a profile change, so keep it short.
+Extraction runs outside the workspace lock, so the timeline stays readable while a model works. BamiBERT uses separate slots and its own HTTP timeout. The local service extracts two submitted notices at a time, one per workspace and at most one from a demo. To change this, set `count` in `ModelProcesses` and `max_extractions` in `create_app` to the same number. Each process holds its own copy of the model, so check the memory of the host first. The scorer runs inside the workspace lock and rescores every task after a profile change, so keep it short.
 
 An extraction that takes longer than `SMARTNOTICE_EXTRACTION_TIMEOUT` seconds returns `extraction_timeout`. The service then kills that process and starts another, while the API and the second process continue. A process that crashes returns `model_unavailable` and is replaced as well. A process that fails to load its model is started again after a delay that grows from one second to one minute. The health check does not report this; the service log does. A submission waits up to five seconds for a loaded process and then returns `busy`.
 
@@ -427,7 +434,9 @@ A revision keeps the checklist while the audience and condition keep their meani
 |---|---|
 | The prepared text of the web notices behind the task, their dates, the action, and the quoted audience and conditions | Mail, the profile, answers, the username and task IDs |
 
-A task with details from mail never qualifies, even when a web notice revised it later. The service cannot recognize private text that a user pastes as a web notice. The dashboard therefore asks users to add public web text only.
+This table covers checklists only. The [application design](system-design-2026-12-22.md#process-notices-in-the-queue) allows redacted mail to go to Hugging Face for task extraction, which is a separate provider and purpose.
+
+A task with details from mail never qualifies for a checklist, even when a web notice revised it later. The service cannot recognize private text that a user pastes as a web notice. The dashboard therefore asks users to add public web text only.
 
 Checks reject a model answer when a quote is not in the notice, a stated audience or condition has no question, a rule names an unknown code, or a question holds a link. They cannot find a requirement that the extractor missed, a question that misstates its quote or a wrong route. The form shows the full audience and condition text so the student can compare. The [evaluation protocol](evaluation.md) defines how to measure these errors.
 
@@ -457,7 +466,7 @@ uv run python tools/watch.py --url https://example.invalid/notice --selector art
 
 Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. A mail message that cannot be read, or whose content the service rejects, does not stop the poll: the client prints a count for each reason and continues with the next message. It skips rejected messages until it restarts. Any other failed poll stops it. A login token ends after 12 hours, and the CLI then asks for a new one at the next start.
 
-Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
+Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher sets `preserve_extractor: true` so a repeat poll of the same notice cannot undo a manual BamiBERT import. A changed page still goes through local extraction. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
 
 ## Preview mail on your computer
 

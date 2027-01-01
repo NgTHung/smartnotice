@@ -295,3 +295,32 @@ test('discarded history reloads the board from the server cursor', async () => {
   })();
   assert.equal(updated, next);
 });
+
+test('dated tasks remain in review until school status and date conflicts are resolved', async (t) => {
+  globalThis.document = { querySelector: () => null };
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const { history } = await import('../src/app/static/details.js');
+  const { inbox } = await import('../src/app/static/pages.js');
+  const after = {
+    ...task, source: 'web', due: '2027-01-10', source_status: 'unknown',
+    decision: { label: 'APPLIES' }, status_review: true, extraction_review: true,
+  };
+  const change = {
+    seq: 1, kind: 'reextracted', version: 2, after, at: '2027-01-01T10:00:00Z',
+    before: {...after, status_review: false}, alerts: ['date_added'],
+  };
+  const event = schoolEvent(after);
+  assert.deepEqual(reviewQueue([event]), [[event]]);
+  const html = inbox([event], [change]);
+  assert.match(html, /Xác minh trạng thái/);
+  assert.match(html, /Ngày mâu thuẫn/);
+  assert.match(html, /Đã bổ sung ngày/);
+  assert.doesNotMatch(html + history(change), /undefined|NaN/);
+  assert.match(history(change), /Trích xuất lại/);
+  assert.equal(sourceSummary({events:[after], changes:[change], pending_feeds:[]}, 'web').last, change.at);
+  const resolved = {...after, extraction_review:false, status_review:false};
+  for (const key of ['status_review', 'extraction_review'])
+    assert.equal(reviewQueue([schoolEvent({...resolved, [key]:true})]).length, 1);
+  assert.deepEqual(reviewQueue([schoolEvent(resolved)]), []);
+});

@@ -26,6 +26,7 @@ export function history(change, selected = false) {
     start: 'Bắt đầu',
     event_date: 'Diễn ra',
     source_status: 'Trạng thái từ trường',
+    status_review: 'Xác minh trạng thái',
     audience: 'Đối tượng',
     channel: 'Kênh',
     conditions: 'Điều kiện',
@@ -37,6 +38,7 @@ export function history(change, selected = false) {
     if (key === 'decision') return labels[verdicts.indexOf(entry.decision.label)];
     if (key === 'status') return statusText[entry.status];
     if (key === 'source_status') return schoolStatus[entry[key]];
+    if (key === 'status_review') return entry.status_review ? 'Cần kiểm tra' : 'Đã xử lý';
     if (Object.values(dateKeys).includes(key)) return entry[key] ? fmt(localDate(entry[key])) : '—';
     return String(entry[key]) || '—';
   };
@@ -56,6 +58,7 @@ export function history(change, selected = false) {
     ignored: 'Tin cũ không áp dụng',
     merged: 'Đã gộp',
     revised: 'Trường cập nhật',
+    reextracted: 'Trích xuất lại',
     edited: 'Đã sửa',
     reassessed: 'Đánh giá lại',
   };
@@ -134,7 +137,9 @@ function sourceFacts(task) {
       name,
       original +
         (stated?.inferred ? ' (năm suy ra)' : '') +
-        (task.edited.includes(key) ? ' → Bạn sửa thành ' + fmt(localDate(task[key])) : ''),
+        (task.edited.includes(key)
+          ? task[key] ? ' → Bạn sửa thành ' + fmt(localDate(task[key])) : ' → Bạn xác nhận không có ngày'
+          : ''),
     ]);
   }
   return (
@@ -342,6 +347,23 @@ function questions(task) {
   return html;
 }
 
+function extractionReview(task) {
+  const status = task.status_review ? `<section class="hint">
+    <b>Xác minh trạng thái</b>
+    <p>BamiBERT không xác định được sự kiện có bị hoãn hoặc hủy. Hãy đối chiếu thông báo gốc rồi chọn trạng thái trường đã xác nhận.</p>
+    <div class="syncActions">${['scheduled', 'postponed', 'cancelled'].map(value =>
+      btn('verify:' + value, schoolStatus[value], 'box')).join('')}</div></section>` : '';
+  if (!task.extraction_review) return status;
+  const dates = task.review_dates.map(key => `<form class="stack disputed" data-key="${key}">
+    <label class="field">${dateNames[key]}<input type="date" name="date" required value="${task[key] || ''}"></label>
+    <div class="actions"><button class="primary">Xác nhận ngày</button>
+      <button type="button" class="box">Không có ngày này</button></div>
+    <p class="alert" role="alert"></p></form>`);
+  return status + `<section class="hint"><b>Ngày mâu thuẫn</b>
+    <p>Đối chiếu từng mốc với thông báo gốc. Xác nhận ngày đang hiển thị, chọn ngày khác hoặc xác nhận không có ngày.</p>
+    ${dates.join('')}</section>`;
+}
+
 export function detail(e, changes, submit, seq) {
   const task = e.task, personal = !task;
   const date = e.day ? days[weekday(e.day)] + ', ' + fmt(e.day) : 'Chưa rõ ngày';
@@ -360,7 +382,11 @@ export function detail(e, changes, submit, seq) {
    personal
      ? ''
      : `
- ${task.source_status !== 'scheduled' ? '<p class="hint">' + esc(schoolStatus[task.source_status] + ' · ' + (task.status_text || '')) + '</p>' : ''}
+ ${task.source_status !== 'scheduled' ? '<p class="hint">' + esc(
+   task.extractor === 'bamibert-space' && !task.status_verified && e.day && ['postponed', 'cancelled'].includes(task.source_status)
+     ? 'Trạng thái trước đó: ' + schoolStatus[task.source_status] + '. Hãy xác minh lại ngày với trường.'
+     : [schoolStatus[task.source_status], task.status_text].filter(Boolean).join(' · ')
+ ) + '</p>' : ''}
  ${alerts(task) ? '<p class="hint">' + esc(alerts(task)) + '</p>' : ''}
  ${Object.entries(dateNames)
    .filter(([k]) => task[k] && k !== dateKeys[e.kind])
@@ -382,6 +408,7 @@ export function detail(e, changes, submit, seq) {
  }
  ${e.corrected ? '<div class="row mailMark">' + icon('check') + 'Bạn đã cập nhật chi tiết trong phiên</div>' : ''}
  ${disclosure(e)}
+ ${task ? extractionReview(task) : ''}
  ${task?.basis.map(basis => '<details class="notice"><summary>Thông báo trước đó</summary><div class="noticeText">' + evidence(basis) + '</div></details>').join('') || ''}
  ${task?.suggestion ? '<div class="hint">Thông báo này cập nhật “' + esc(task.suggestion.action) + '”? Gộp để áp dụng thay đổi và giữ lịch sử cả hai việc.<div class="syncActions">' + btn('merge:' + e.id, 'Gộp thông báo', 'primary') + btn('separate:' + e.id, 'Giữ riêng', 'box') + '</div></div>' : ''}
  ${
@@ -405,6 +432,21 @@ export function detail(e, changes, submit, seq) {
    : btn('removeTask:' + e.id, 'Xóa', 'trash') + btn('chooseMerge:' + e.id, 'Gộp với công việc khác', 'box')}
  ${btn('edit:' + e.id, icon('edit') + 'Chỉnh sửa', 'primary')}</div>`
   );
+  for (const button of dialog.querySelectorAll('[data-act^="verify:"]')) {
+    button.onclick = ev => {
+      ev.stopPropagation();
+      submit('seen', 'POST', {confirm_status_review:true, verified_status:button.dataset.act.split(':')[1]});
+    };
+  }
+  for (const form of dialog.querySelectorAll('.disputed')) {
+    const key = form.dataset.key;
+    form.querySelector('button[type=button]').onclick = () => submit('', 'PATCH', {[key]:null});
+    bindPickers(form);
+    form.onsubmit = ev => {
+      ev.preventDefault();
+      submit('', 'PATCH', {[key]:form.elements.date.value});
+    };
+  }
   const answer = el('#answer'), checklist = el('#checklist');
   if (answer) answer.onsubmit = ev => {
     ev.preventDefault();

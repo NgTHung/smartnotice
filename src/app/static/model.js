@@ -37,7 +37,7 @@ export function sourceSummary(board, source) {
   const sample = tasks.filter((task) => task.synthetic).length;
   const last = board.changes.findLast(
     (change) =>
-      change.after.source === source && ['created', 'revised', 'merged'].includes(change.kind)
+      change.after.source === source && ['created', 'revised', 'reextracted', 'merged'].includes(change.kind)
   );
   return {
     sample,
@@ -53,12 +53,14 @@ export const statusText = { open: 'Chưa xong', done: 'Đã xong', cancelled: '�
 export const dateKeys = { deadline: 'due', event: 'event_date', start: 'start' };
 export const anchor = (task) => task.due || task.event_date || task.start;
 export const schoolStatus = {
+  unknown: 'Trường chưa xác nhận trạng thái',
   scheduled: 'Theo lịch',
   postponed: 'Trường tạm hoãn',
   cancelled: 'Trường đã hủy',
 };
 export function alerts(task) {
   const names = {
+    date_added: 'Đã bổ sung ngày',
     earlier: 'Dời sớm',
     later: 'Dời muộn',
     postponed: 'Tạm hoãn',
@@ -138,6 +140,8 @@ export function reviewReasons(e) {
   if (!e.task || e.done) return '';
   return [
     !e.day && 'Thiếu ngày',
+    e.task.status_review && 'Xác minh trạng thái',
+    e.task.extraction_review && 'Ngày mâu thuẫn',
     result(e) === 1 && 'Chưa xác định đối tượng',
     e.task.suggestion && 'Có thể trùng',
   ].filter(Boolean).join(' · ');

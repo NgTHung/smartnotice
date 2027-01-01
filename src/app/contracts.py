@@ -33,10 +33,17 @@ ErrorCode = Literal[
     "internal",
 ]
 Status = Literal["open", "done", "cancelled"]
-SourceStatus = Literal["scheduled", "postponed", "cancelled"]
+SourceStatus = Literal["unknown", "scheduled", "postponed", "cancelled"]
 DateField = Literal["due", "start", "event_date"]
 Alert = Literal[
-    "earlier", "later", "postponed", "cancelled", "resumed", "removed", "edit_overridden"
+    "earlier",
+    "later",
+    "postponed",
+    "cancelled",
+    "resumed",
+    "removed",
+    "date_added",
+    "edit_overridden",
 ]
 EventId = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{20}$")]
 Stream = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,64}$")]
@@ -121,6 +128,8 @@ class WebInput(Record):
     """Submit extracted page text and an optional verified publication date."""
 
     kind: Literal["web"]
+    use_bamibert: bool = Field(default=False, strict=True)
+    preserve_extractor: bool = Field(default=False, strict=True)
     stream: Stream
     text: str = Field(min_length=1, max_length=16000)
     reference_date: date | None = None
@@ -279,6 +288,7 @@ class Edit(Record):
     """Edit the current task status or override displayed dates.
 
     A corrected date stays until the source changes that same date.
+    Explicit null confirms the absence of a date only for a disputed field.
     """
 
     version: int = Field(ge=1)
@@ -292,6 +302,19 @@ class Ack(Record):
     """Name the displayed event version for an acknowledgement or dismissal."""
 
     version: int = Field(ge=1)
+
+
+class Seen(Ack):
+    """Clear the status warning only on explicit acknowledgement."""
+
+    confirm_status_review: bool = False
+    verified_status: Literal["scheduled", "postponed", "cancelled"] | None = None
+
+    @model_validator(mode="after")
+    def _require_confirmation(self) -> "Seen":
+        if self.verified_status is not None and not self.confirm_status_review:
+            raise ValueError("A verified status requires confirm_status_review")
+        return self
 
 
 class Merge(Record):
@@ -363,6 +386,7 @@ class Summary(Fields):
     source: Source
     reference_date: date | None = None
     event_text: str = ""
+    status_review: bool = False
     edited: list[DateField] = []
     decision: Decision
 
@@ -394,6 +418,13 @@ class Evidence(Fields):
     synthetic: bool
     privacy_review_required: bool
     extractor: str
+    extraction_review: bool = False
+    review_dates: list[DateField] = []
+    status_review: bool = False
+    status_verified: bool = False
+    status_cue_hashes: list[str] = []
+    cancellation_cue: bool = False
+    postponement_cue: bool = False
     edited: list[DateField] = []
     basis: list[Basis] = []
     status_text: str | None = None
@@ -403,6 +434,7 @@ class Evidence(Fields):
     merged_streams: list[Stream] = []
     notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
+    date_baselines: dict[DateField, dict[str, date | None]] = {}
     confirmation: Confirmation | None = None
     checklist: Checklist | None = None
     changed_at: datetime | None = None
@@ -439,7 +471,7 @@ class Change(Record):
     at: datetime
     event_id: str
     version: int
-    kind: Literal["created", "revised", "edited", "reassessed", "ignored", "merged"]
+    kind: Literal["created", "revised", "reextracted", "edited", "reassessed", "ignored", "merged"]
     before: Summary | None
     after: Summary
     alerts: list[Alert] = []
@@ -457,6 +489,8 @@ class ListedTask(Fields):
     decision: Decision
     attention: list[Alert]
     suggestion: Suggestion | None
+    status_review: bool = False
+    extraction_review: bool = False
     moved_from: date | None = None
 
 
@@ -471,6 +505,7 @@ class Board(Record):
     profile: Student
     events: list[ListedTask]
     pending_feeds: list[Source]
+    bamibert_available: bool = False
     last_change: int
     changed: list[str] = []
     calendar: str | None = None
@@ -488,6 +523,16 @@ class TaskDetail(Record):
     changes: list[Change]
     checklist_available: bool = False
     profile_answers: dict[str, Literal["yes", "no"]] = {}
+
+
+class CalendarName(Record):
+    """Choose the start of the calendar path, such as `lich-hoc-cua-toi`.
+
+    The service adds a hyphen and three random letters. They are too few to stop a program
+    that tries every combination, so the name itself should be hard to guess.
+    """
+
+    name: str = Field(pattern=r"^[a-z0-9-]{12,40}$")
 
 
 class CalendarLink(Record):
@@ -510,7 +555,11 @@ class Snapshot(Record):
     changes: list[Change]
     seen: list[tuple[str, Source, str, date | None]]
     aliases: dict[str, str]
+    wording_aliases: dict[str, str] = {}
+    page_actions: dict[str, list[tuple[str, int, int]]] = {}
     latest: dict[str, str] = {}
+    # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
+    confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
     last_change: int = 0
     removed_change: int = 0
     pending: list[Source]

@@ -52,7 +52,8 @@ export function visible(e) {
     origin[e.src] &&
     (!scope || cohorts(e).includes(scope)) &&
     (!state || state === (e.task?.status || (e.done ? 'done' : 'open'))) &&
-    (!tab || (tab === 2 && e.task?.suggestion) || tab === (e.task ? result(e) + 1 : 1))
+    (!tab || (tab === 2 && (e.task?.suggestion || e.task?.status_review || e.task?.extraction_review)) ||
+      tab === (e.task ? result(e) + 1 : 1))
   );
 }
 export function item(e, mode = 'full') {

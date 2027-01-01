@@ -1,5 +1,6 @@
 import { btn, el, icon, show, sources } from './ui.js';
 import { request } from './api.js';
+import { bindPickers } from './picker.js';
 import {
   anchor,
   schoolStatus,
@@ -27,7 +28,7 @@ export function inbox(events, changes) {
       const latest =
         c.kind === 'ignored'
           ? 'Đã bỏ qua tin cũ'
-          : c.after.source_status !== 'scheduled'
+          : ['postponed', 'cancelled'].includes(c.after.source_status)
             ? schoolStatus[c.after.source_status]
             : date
               ? fmt(localDate(date))
@@ -38,6 +39,7 @@ export function inbox(events, changes) {
         '<span class="fill"><b>' +
           esc(c.after.action) +
           '</b><small>' +
+          (c.kind === 'reextracted' ? 'Trích xuất lại · ' : '') +
           old +
           latest +
           ' · ' +
@@ -108,16 +110,36 @@ function schoolNotice(notice) {
   return `<li>${noticeLink(notice.url, notice.title)}<br><small>${esc(facts.join(' · '))}</small></li>`;
 }
 
-export function addNotice(submit) {
+export function addNotice(submit, available) {
   show('Thêm thông báo', `<form id="notice" class="stack">
     <p class="hint">Chỉ nhập thông báo web công khai hoặc dữ liệu mẫu. Nội dung có thể được gửi đến dịch vụ AI khi bạn yêu cầu tạo câu hỏi. Không dán thư riêng.</p>
     <label class="field">Mã luồng tin<input name="stream" value="course" required maxlength="64" pattern="[a-z0-9_\\-]+"></label>
     <small>Giữ nguyên mã luồng và tên hoạt động để cập nhật việc đã có.</small>
+    <label class="field">Ngày đăng (nếu đã xác minh)<input name="reference_date" type="date"></label>
+    <label class="side"><input name="use_bamibert" type="checkbox" ${available ? '' : 'disabled'}>
+      ${available ? 'Dùng BamiBERT để đọc văn bản tự do' : 'Máy chủ chưa cấu hình BamiBERT'}</label>
+    ${available ? '<small>Chỉ chọn khi dùng dữ liệu mẫu hoặc nội dung đã được duyệt để gửi đến Hugging Face. Dịch vụ nhận văn bản đã xử lý và ngày đăng.</small>' : ''}
     <label class="field">Nội dung<textarea name="text" required rows="5" maxlength="16000" placeholder="Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle"></textarea></label>
-    <button class="primary">Thêm vào lịch</button></form>`);
-  el('#notice').onsubmit = event => {
+    <button class="primary">Thêm vào lịch</button>
+    <p class="alert" role="alert"></p></form><p role="status"></p>`);
+  const form = el('#notice');
+  bindPickers(form);
+  const {stream, text, reference_date, use_bamibert} = form.elements;
+  const example = text.placeholder;
+  use_bamibert.onchange = () => {
+    text.maxLength = use_bamibert.checked ? 12000 : 16000;
+    text.placeholder = use_bamibert.checked ? 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.' : example;
+  };
+  form.onsubmit = event => {
     event.preventDefault();
-    submit({kind:'web', ...Object.fromEntries(new FormData(event.target))});
+    if (text.value.length > text.maxLength) {
+      form.querySelector('.alert').textContent = 'BamiBERT nhận tối đa 12.000 ký tự.';
+      return;
+    }
+    submit({
+      kind:'web', stream:stream.value, text:text.value, reference_date:reference_date.value || null,
+      ...(use_bamibert.checked && {use_bamibert:true}),
+    }, form);
   };
 }
 
@@ -138,13 +160,12 @@ export async function schoolNotices(submit) {
   show('Thông báo từ trường', schools.length
     ? `<form id="readPage" class="stack">
         <label class="field">Địa chỉ thông báo từ trang trường được hỗ trợ<input name="url" type="url" maxlength="2000" required placeholder="https://"></label>
-        <button class="primary">Đọc trang và thêm vào lịch</button><p role="status"></p></form>` +
+        <button class="primary">Đọc trang và thêm vào lịch</button></form><p role="status"></p>` +
       '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Tin này không tự thêm vào lịch.</p>' + sections.join('')
     : '<p class="hint">Máy chủ chưa theo dõi trang thông báo nào.</p>');
   if (schools.length) el('#readPage').onsubmit = event => {
     event.preventDefault();
-    el('#readPage [role=status]').textContent = 'Đang đọc trang…';
-    submit({kind:'url', url:event.target.elements.url.value.trim()});
+    submit({kind:'url', url:event.target.elements.url.value.trim()}, event.target);
   };
 }
 

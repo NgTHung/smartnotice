@@ -84,7 +84,7 @@ function pick(input, title) {
     <div class="spread"><h3 id="wheelTitle"></h3><button type="button" class="link">Hủy</button></div>
     <div class="wheels"></div>
     <div class="actions">
-      ${!date && !input.required && input.value ? '<button type="button" class="trash">Xóa giờ</button>' : ''}
+      ${!input.required && input.value ? '<button type="button" class="trash">Xóa ' + (date ? 'ngày' : 'giờ') + '</button>' : ''}
       <button class="primary">Xong</button>
     </div>
   </form>`;
