@@ -699,23 +699,29 @@ $('#profile').onclick = () => run(async () => {
     el('label', '', 'Admission year', year(profile.cohort)), ...picks, el('button', 'primary', 'Save profile')));
 });
 
+const bamibertProgress = 'Extracting with BamiBERT. This can take a few minutes…';
+
+function bamibertOption() {
+  const remote = Object.assign(el('input', ''), {type: 'checkbox', disabled: !board.bamibert_available});
+  const text = board.bamibert_available
+    ? 'Use BamiBERT. The redacted text goes to a computer of the SmartNotice team, or to Hugging Face when that computer is unavailable. Use this only for public or invented notices.'
+    : 'BamiBERT is not configured on this server.';
+  return {remote, label: el('label', '', remote, text)};
+}
+
 $('#import').onclick = () => {
   const stream = Object.assign(el('input',''), {value:'course',required:true,pattern:'[a-z0-9_\\-]{1,64}'});
   const text = Object.assign(el('textarea',''),{required:true,maxLength:16000,
     value:'Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle'});
-  const remote = Object.assign(el('input',''), {type:'checkbox', disabled:!board.bamibert_available});
+  const {remote, label} = bamibertOption();
   const submit = el('button','primary','Import notice');
   const progress = el('p','muted');
   progress.setAttribute('role','status');
-  const consent = board.bamibert_available
-    ? ' Use BamiBERT. Send prepared text and date to Hugging Face only for synthetic examples or content reviewed for privacy and approved for this provider.'
-    : ' BamiBERT is not configured on this server.';
   const published = Object.assign(el('input',''), {type:'date'});
   const demoText = text.value;
   const example = 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.';
   remote.onchange = () => {
     if (text.value === (remote.checked ? demoText : example)) text.value = remote.checked ? example : demoText;
-    text.maxLength = remote.checked ? 12000 : 16000;
   };
   const allowed = loggedIn() && service.checklists
     ? 'Only add public web text. It can be sent to an AI service to prepare questions. Do not paste private mail. '
@@ -725,7 +731,7 @@ $('#import').onclick = () => {
     form(() => importNotice(submit, async () => {
       const fields = [submit, stream, remote, text, published];
       fields.forEach(field => { field.disabled = true; });
-      progress.textContent = remote.checked ? 'Extracting with BamiBERT. This can take a few minutes…' : 'Importing…';
+      progress.textContent = remote.checked ? bamibertProgress : 'Importing…';
       try {
         const next = await request('notices','POST',{
           kind:'web', stream:stream.value, text:text.value,
@@ -738,7 +744,7 @@ $('#import').onclick = () => {
         progress.textContent = '';
       }
     }), el('label','','Stream ID',stream),
-      el('label','',remote,consent),
+      label,
       el('label','','Publication date (optional)',published),
       el('label','','Notice text (demo uses | between fields)',text),
       progress, submit));
@@ -770,6 +776,7 @@ function schoolSection(source, notices) {
 
 function pageForm() {
   const url = Object.assign(el('input', ''), {type: 'url', required: true, maxLength: 2000, placeholder: 'https://'});
+  const {remote, label} = bamibertOption();
   const submit = el('button', 'primary', 'Read page');
   const progress = el('p', 'muted');
   progress.setAttribute('role', 'status');
@@ -777,11 +784,14 @@ function pageForm() {
   const node = form(async () => {
     const started = bearer();
     const shown = () => modal.open && node.isConnected;
-    submit.disabled = true;
+    const fields = [submit, url, remote];
+    fields.forEach(field => { field.disabled = true; });
     $('#modal .error').textContent = '';
-    progress.textContent = 'Reading the page. This can take half a minute…';
+    progress.textContent = remote.checked ? bamibertProgress : 'Reading the page. This can take half a minute…';
     try {
-      const added = await request('notices', 'POST', {kind: 'url', url: url.value.trim()});
+      const added = await request('notices', 'POST', {
+        kind: 'url', url: url.value.trim(), use_bamibert: remote.checked
+      });
       const changed = added.changed.at(-1);
       while (busy) await new Promise(resolve => setTimeout(resolve, 100));
       if (started !== bearer()) return;
@@ -798,10 +808,11 @@ function pageForm() {
       if (started !== bearer()) return;
       fail(error, shown());
     } finally {
-      submit.disabled = false;
+      fields.forEach(field => { field.disabled = false; });
+      remote.disabled = !board?.bamibert_available;
       progress.textContent = '';
     }
-  }, el('label', '', 'Add tasks from a page of these schools', url), progress, submit);
+  }, el('label', '', 'Add tasks from a page of these schools', url), label, progress, submit);
   return node;
 }
 

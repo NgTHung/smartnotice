@@ -105,13 +105,11 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 
 ### Optional BamiBERT web imports
 
-Set `SMARTNOTICE_HF_TOKEN` on the backend to a read token scoped to the private
-`phattruong344/SmartNotice` Space. Restart the server or recreate the Compose service.
-Keep the token out of browser code and version control. Anyone with import access can
-consume the server account's GPU quota. The dashboard supports accounts and demos. Limit access to the service if the Space quota is intended only for a private group.
-
-In **Add notice**, select **Use BamiBERT** for synthetic text or reviewed web content
-approved for this provider. The equivalent `POST /v1/notices` request is
+Select `Use BamiBERT` in `Add notice` for public or invented web text, or in
+`School notices` for a public school page. For `POST /v1/notices`, set the strict
+boolean `use_bamibert` to `true` on a `kind: "web"` or `kind: "url"` request.
+Omitting the flag or passing `false` uses the local extractor. Mail, background
+polling and synthetic demo feeds stay on the local path.
 
 ```json
 {
@@ -123,18 +121,47 @@ approved for this provider. The equivalent `POST /v1/notices` request is
 }
 ```
 
-Only prepared text (up to 12,000 characters) and the optional publication date go to
-the Space. The flag defaults to false. Email, background polling and demo feeds do
-not call the Space. The board exposes availability as `bamibert_available` without returning credentials.
-The task list includes both review flags. Fetch full evidence and history from `GET /v1/events/{event_id}`.
-Local and remote imports have independent concurrency limits. A process accepts up to
-12 remote attempts per rolling hour, with at most 4 per client across sessions.
-Demos collectively can use at most 8 of the 12 attempts. Signed-in accounts can use any remaining capacity.
-Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.
-Requests refused before extraction because of missing configuration, input length
-or a remote rate limit consume no demo extraction quota.
-Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
-The counter resets on restart. Use a shared proxy limit for multiple workers.
+For a URL request, replace the stream, text and reference date with a `url` from
+an enabled school source. The service reads and redacts the page. An unverified
+publication date on the page leaves the reference date unset.
+
+The service sends only the redacted text and optional reference date to either
+host. The board sets `bamibert_available` when either host is configured.
+The [worker setup](tracker.md#run-the-bamibert-worker) lists the required settings.
+
+The worker on a team computer accepts up to 16,000 characters. The service calls
+it first when configured. The worker connection and read timeouts are 3 and 30
+seconds. A transport failure, unsuccessful HTTP response or malformed response
+envelope allows fallback to the configured Hugging Face Space when the text fits
+its 12,000-character limit. With only the Space configured, longer text returns
+`invalid_input`. If the configured worker is unavailable and there is no eligible
+fallback, or if both hosts fail, the service returns retryable HTTP 503
+`model_unavailable`. A valid empty event list returns `no_events`. Invalid event
+evidence returns HTTP 502 `model_invalid_output`. Both results end the request
+without another host call.
+
+The Space refuses a notice when the number of predicted actions multiplied by the
+number of token windows exceeds 256. It can also refuse a request when its ZeroGPU
+run limit is reached. The number of allowed runs is unspecified in the ZeroGPU
+documentation. These refusals return `model_unavailable`. The Space hit its run
+limit after a few calls with invented notices during the
+[recorded validation](../reports/validation-2027-01-01-inference-worker.md).
+That check compares outputs and measures runtime on invented notices.
+
+Local and remote imports have independent concurrency limits. Only Space calls
+count toward the rolling hourly quota of 12 per service process, 4 per client
+and 8 across all demos. Clients share a key by IPv4 address or IPv6 /64. Failed
+Space calls count. A demo that reaches either host consumes one submission from
+the general demo limit, even when the worker falls back to the Space. An identical
+successful import can be replayed without another extraction. A quota refusal
+returns HTTP 429 with `Retry-After`. A service restart resets these counters.
+
+Both hosts use `annotator_id="bamibert-space"` and tasks show
+`extractor="bamibert-space"`. The shared identifier keeps a change of host from
+triggering the tracker rules for a change of extractor. The service logs which
+host answered. Both hosts keep notice text out of their logs. The task list
+includes the status and date review flags. Fetch full evidence and history from
+`GET /v1/events/{event_id}`.
 
 Switching extractors on the same document and reference date records `reextracted`
 for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
@@ -225,6 +252,5 @@ without specifying the result leaves a previously scheduled event unconfirmed.
 Clearing an active status warning adds an `edited` change and increments the task
 version used as the calendar sequence. Change summaries include `status_review`.
 Repeating the same evidence after a change elsewhere on the page keeps the
-confirmed status and dates. Opening the task alone only clears ordinary alerts. Invalid evidence returns 502. Missing credentials or an
-unavailable Space return 503. The tracker identifies predictions with
-`extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.
+confirmed status and dates. Opening the task alone only clears ordinary alerts.
+Eligibility decisions use the configured predictor.

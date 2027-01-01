@@ -2261,7 +2261,7 @@
       },
       "UrlInput": {
         "additionalProperties": false,
-        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks.",
+        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks. Set use_bamibert to send the redacted\ntext to a configured BamiBERT host. The default uses the local extractor.",
         "properties": {
           "kind": {
             "const": "url",
@@ -2273,6 +2273,11 @@
             "minLength": 1,
             "title": "Url",
             "type": "string"
+          },
+          "use_bamibert": {
+            "default": false,
+            "title": "Use Bamibert",
+            "type": "boolean"
           }
         },
         "required": [

@@ -463,7 +463,13 @@ def create_app(
                 with spaces.one_page(space):
                     stream, notice = schools.read_page(data.url, address(request))
                     with spaces.one_import(space):
-                        return import_notice(space, stream, notice, current=True)
+                        return import_notice(
+                            space,
+                            stream,
+                            notice,
+                            current=True,
+                            remote_client=address(request) if data.use_bamibert else None,
+                        )
             with spaces.one_import(space):
                 try:
                     notice = prepare_input(data)

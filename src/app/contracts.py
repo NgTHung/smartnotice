@@ -148,10 +148,12 @@ class UrlInput(Record):
     """Submit the address of a page from a source that this server follows.
 
     The server reads the page and derives the stream from its address, so submitting
-    a changed page again revises its tasks.
+    a changed page again revises its tasks. Set use_bamibert to send the redacted
+    text to a configured BamiBERT host. The default uses the local extractor.
     """
 
     kind: Literal["url"]
+    use_bamibert: bool = Field(default=False, strict=True)
     url: str = Field(min_length=1, max_length=2000)
 
 

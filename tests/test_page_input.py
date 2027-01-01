@@ -4,12 +4,14 @@ import string
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from smartnotice.app import web_feed
+from smartnotice.app import api, web_feed
 from smartnotice.app.api import create_app
+from smartnotice.app.extraction import extract_demo
 from smartnotice.app.web_feed import WebFeed
 from smartnotice.collectors.sources import SOURCES, page_url
 
@@ -73,6 +75,20 @@ def client(feed, fast):
     return TestClient(create_app(schools=feed))
 
 
+@pytest.fixture
+def worker(monkeypatch):
+    monkeypatch.setenv("SMARTNOTICE_WORKER_URL", "http://worker.invalid:8100")
+    monkeypatch.setenv("SMARTNOTICE_WORKER_TOKEN", "fake-worker-token")
+    notices = []
+
+    def extract(notice):
+        notices.append(notice)
+        return extract_demo(notice).model_copy(update={"annotator_id": "bamibert-space"})
+
+    monkeypatch.setattr(api, "extract_worker", extract)
+    return SimpleNamespace(notices=notices)
+
+
 def bearer(client):
     token = client.post("/v1/demo", json={"empty": True}).json()["token"]
     return {"Authorization": "Bearer " + token}
@@ -88,6 +104,30 @@ def test_a_page_of_a_followed_source_creates_a_task(client):
     assert response.status_code == 200, response.text
     (task,) = response.json()["events"]
     assert (task["action"], task["due"]) == ("Nộp hồ sơ học bổng", "2026-12-30")
+
+
+def test_a_school_page_can_use_bamibert(client, worker):
+    response = client.post(
+        "/v1/notices",
+        json={"kind": "url", "url": URL, "use_bamibert": True},
+        headers=bearer(client),
+    )
+    assert response.status_code == 200 and len(worker.notices) == 1
+    assert worker.notices[0].reference_date is None
+
+
+def test_a_school_page_stays_local_without_the_flag(client, worker):
+    submit(client)
+    assert worker.notices == []
+
+
+def test_an_unchanged_page_is_extracted_once(client, worker):
+    headers = bearer(client)
+    body = {"kind": "url", "url": URL, "use_bamibert": True}
+    for _ in range(2):
+        response = client.post("/v1/notices", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+    assert len(worker.notices) == 1
 
 
 def test_the_unverified_page_date_does_not_resolve_a_year(site, client):
