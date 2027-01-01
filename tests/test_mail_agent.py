@@ -1179,3 +1179,31 @@ def test_disconnect_serializes_with_finished_save(agent, tmp_path, monkeypatch):
     with pytest.raises(AgentError, match="No mail is connected"):
         agent_cli._save_finished(agent.path, state, store)
     assert not agent.path.exists()
+
+
+def test_disconnect_reports_damaged_state_and_keeps_unidentified_credentials(agent, capsys):
+    agent.path.parent.mkdir()
+    agent.path.write_text("{", encoding="utf-8")
+    store = SecretStore(agent.backend)
+    store.save_mailbox(USER, PASSWORD, "other")
+    agent("disconnect")
+    assert "The damaged state could not identify a mailbox credential." in capsys.readouterr().out
+    assert not agent.path.exists()
+    assert store.mailbox("other") == (USER, PASSWORD)
+
+
+def test_disconnect_during_an_upload_does_not_restore_state(
+    agent, fake, tmp_path, answers, monkeypatch
+):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    original = fake.send
+
+    def send(upload):
+        agent("disconnect")
+        original(upload)
+
+    monkeypatch.setattr(fake, "send", send)
+    with pytest.raises(SystemExit):
+        agent("run", "--once")
+    assert len(fake.sent) == 1 and not agent.path.exists()

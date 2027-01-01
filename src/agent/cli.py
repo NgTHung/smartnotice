@@ -101,9 +101,13 @@ def _connect(args: argparse.Namespace) -> None:
     )
     with state_lock():
         _require_disconnected(args.state)
-        if args.connector == "gmail":
-            store.save_mailbox(address, password, connection_id)
         state.save(args.state, create=True)
+        if args.connector == "gmail":
+            try:
+                store.save_mailbox(address, password, connection_id)
+            except AgentError:
+                args.state.unlink()
+                raise
     print(f"Connected {args.connector} for mail since {since}. Run `smartnotice agent preview`.")
 
 
@@ -197,6 +201,10 @@ def _confirmation_preview(
                         break
                 if readable and number >= PREVIEW_LIMIT:
                     break
+    except SourceUnavailable as exc:
+        if interactive:
+            raise
+        print(exc)
     finally:
         if rejected:
             _save_finished(path, state, store)
@@ -296,8 +304,12 @@ def _require_pairing(store: SecretStore, credentials: tuple[str, str]) -> None:
 
 
 def _clear_pairing(store: SecretStore, credentials: tuple[str, str]) -> None:
-    with state_lock(), suppress(NotPaired):
-        if store.service() == credentials:
+    with state_lock():
+        try:
+            current = store.service()
+        except NotPaired:
+            return
+        if current == credentials:
             store.delete_service()
 
 
@@ -408,8 +420,11 @@ def _upload_loop(path: Path, once: bool) -> None:
 def _disconnect(args: argparse.Namespace) -> None:
     with state_lock():
         if args.state.exists():
-            with suppress(DamagedState):
+            try:
                 state = AgentState.load(args.state)
+            except DamagedState:
+                print("The damaged state could not identify a mailbox credential.")
+            else:
                 if state.connector == "gmail":
                     open_store().delete_mailbox(state.connection_id)
             args.state.unlink()
