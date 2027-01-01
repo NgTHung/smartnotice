@@ -7,6 +7,10 @@ class AgentError(ValueError):
     """Stop the command with a message that is safe to show and log."""
 
 
+class NotPaired(AgentError):
+    """Report that this computer has no saved service pairing."""
+
+
 class MailRejected(Exception):
     """Skip one message for the reason in `code`.
 

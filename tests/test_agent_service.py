@@ -5,6 +5,7 @@ from datetime import date
 
 import httpx
 import pytest
+from keyring.errors import KeyringError
 from smartnotice.agent import cli as agent_cli
 from smartnotice.agent.delivery import ServiceRefused
 from smartnotice.agent.errors import AgentError, PassEnded, Unpaired
@@ -208,6 +209,7 @@ def test_pair_defaults_to_the_computer_hostname(agent, monkeypatch, capsys, host
         (401, {"code": "invalid_credentials", "detail": PRIVATE}, "The code is wrong or expired"),
         (429, {"code": "too_many_attempts", "detail": PRIVATE}, "Too many attempts"),
         (200, {"unexpected": TOKEN}, "unavailable"),
+        pytest.param(201, {"token": ""}, "unavailable", id="empty_token"),
     ],
 )
 def test_failed_pairing_saves_nothing(agent, monkeypatch, capsys, status, body, message):
@@ -254,6 +256,34 @@ def test_status_without_pairing_makes_no_request(agent, monkeypatch, capsys):
     monkeypatch.setattr(agent_cli, "open_service", unexpected)
     agent("status")
     assert "agent pair" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("problem", "message"),
+    [
+        ("locked", "The credential store is locked or unavailable"),
+        ("damaged", "The service pairing is damaged"),
+    ],
+)
+def test_status_fails_when_the_pairing_cannot_be_read(agent, monkeypatch, capsys, problem, message):
+    store = SecretStore(agent.backend)
+    store.save_service(ADDRESS, TOKEN)
+    requests = install_answer(monkeypatch, 200, {"name": "School Laptop", "deletes_on": None})
+    if problem == "locked":
+
+        def locked(*_):
+            raise KeyringError(PRIVATE)
+
+        monkeypatch.setattr(agent.backend, "get_password", locked)
+    else:
+        (key,) = agent.backend.values
+        agent.backend.values[key] = PRIVATE
+    with pytest.raises(SystemExit) as caught:
+        agent("status")
+    assert caught.value.code == 1
+    shown = capsys.readouterr()
+    assert message in shown.err and PRIVATE not in shown.err + shown.out
+    assert not requests
 
 
 def test_status_shows_the_service_address_and_deletion_date(agent, monkeypatch, capsys):

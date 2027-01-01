@@ -121,7 +121,7 @@ class PairRequest(Record):
 class AgentToken(Record):
     """Return the paired computer's bearer token once."""
 
-    token: str = Field(repr=False)
+    token: str = Field(min_length=1, repr=False)
 
 
 class PairedComputer(Record):

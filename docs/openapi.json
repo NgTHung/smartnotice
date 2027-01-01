@@ -70,6 +70,7 @@
         "description": "Return the paired computer's bearer token once.",
         "properties": {
           "token": {
+            "minLength": 1,
             "title": "Token",
             "type": "string"
           }

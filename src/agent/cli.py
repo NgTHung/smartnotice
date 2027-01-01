@@ -7,7 +7,7 @@ import socket
 from datetime import date, timedelta
 from pathlib import Path
 
-from .errors import AgentError, MailRejected, PassEnded, Unpaired
+from .errors import AgentError, MailRejected, NotPaired, PassEnded, Unpaired
 from .messages import prepare_upload
 from .secrets import SecretStore, system_backend
 from .service import Service, check_address
@@ -134,7 +134,7 @@ def _status(args: argparse.Namespace) -> None:
     store = open_store()
     try:
         url, token = store.service()
-    except AgentError as exc:
+    except NotPaired as exc:
         print(exc)
         return
     url = check_address(url)

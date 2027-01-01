@@ -9,7 +9,7 @@ import keyring
 from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError
 
-from .errors import AgentError
+from .errors import AgentError, NotPaired
 
 SERVICE = "smartnotice-agent"
 SYSTEM_BACKENDS = {
@@ -79,11 +79,11 @@ class SecretStore:
                 self._backend.delete_password(SERVICE, "mailbox")
 
     def service(self) -> tuple[str, str]:
-        """Return the paired service address and token, or raise AgentError."""
+        """Return the saved address and token, or raise NotPaired if absent."""
         with _store_errors():
             saved = self._backend.get_password(SERVICE, "service")
         if saved is None:
-            raise AgentError("No service is paired. Run `smartnotice agent pair`")
+            raise NotPaired("No service is paired. Run `smartnotice agent pair`")
         try:
             values = json.loads(saved)
             url, token = values["url"], values["token"]
