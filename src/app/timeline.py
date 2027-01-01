@@ -675,7 +675,7 @@ class Timeline:
             and old.extractor != new.extractor
             and not new.edited
         )
-        remote = new.extractor == "bamibert-space"
+        remote = new.extractor in {"bamibert-space", "bamibert-local"}
         added_cues = set(new.status_cue_hashes).difference(old.status_cue_hashes)
         same_evidence = (
             not added_cues

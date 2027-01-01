@@ -103,6 +103,25 @@ Source threads and manually assigned template groups merge with exact/near text 
 
 Any group containing a reserved web notice is removed from the ordinary pool. Its web documents receive `domain_test`; related email receives `excluded`. The `split` command writes `doc_id`, `group_id`, `split`, `text_sha256`, `seed` and `similarity`. The hash binds each assignment to the exact UTF-8 prepared text. Candidate training and the development audit reject a missing or mismatched text hash. Rows with the same `text_sha256` must share one frozen group, including inside train, so duplicates cannot cross grouped folds. This check uses assignment metadata. When regenerating legacy assignments, use the original notices and grouping settings and verify that split membership agrees with the frozen record. Candidate readers also accept imported snapshots that omit grouping settings. Persist assignments and review group merges before training. Synthetic flags travel with every notice and derived pair.
 
+### Local task synchronization
+
+[Task synchronization](watcher-e2e/README.md) adds two authenticated POST routes.
+Both use the caller's timeline and return the same Board as a notice import.
+The server requires a dedicated local BamiBERT process and the LightGBM adapter.
+Neither route calls the Space or the remote worker. Existing watcher and demo
+commands keep their behavior.
+
+- `/v1/watchers/school/{source_id}/{stream}` resolves an active listing entry through
+  WebFeed. A missing, removed or redirected entry with a different stream returns 404.
+  A changed article updates the existing stream.
+- `/v1/watchers/mail/import` takes a filtered MailUpload from the local agent.
+  The snapshot digest covers the redacted UTF-8 body. The thread key and header date
+  distinguish submissions. The server rejects obsolete filter versions. Use a reviewed
+  label or directory covered by consent. The server cannot verify local consent.
+
+The extractor ID is `bamibert-local`. Deadline and status review follow the BamiBERT
+rules below. Without the local process the import fails instead of using demo rules.
+
 ### Optional BamiBERT web imports
 
 Select `Use BamiBERT` in `Add notice` for public or invented web text, or in
