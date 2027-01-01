@@ -43,8 +43,8 @@ class Workspace:
 
     A demo has a client address and no account. An account workspace keeps the snapshot
     JSON last written to storage in `state`. A closed workspace accepts no further use.
-    `claims` holds "import" while a notice is imported and "page" while a school page is
-    read for this workspace.
+    `claims` holds "import" while a notice is imported, "page" while a school page is
+    read and "checklist" while a checklist is written for this workspace.
     """
 
     tracker: Timeline
@@ -80,7 +80,7 @@ class Workspace:
         )
 
     def idle(self, seconds: float) -> bool:
-        """Report idleness. A workspace that imports or reads a page is in use."""
+        """Report idleness. A workspace with a claim is in use."""
         return not self.claims and monotonic() - self.touched >= seconds
 
 
@@ -379,6 +379,14 @@ class Spaces:
         replace a newer one. Other notices need only the import claim meanwhile.
         """
         return self._claim(space, "page", "This workspace is reading a school page.")
+
+    def one_checklist(self, space: Workspace) -> AbstractContextManager[None]:
+        """Claim the workspace for one checklist, or raise Busy.
+
+        Imports and edits stay possible meanwhile. They change the version, so the
+        finished checklist is refused.
+        """
+        return self._claim(space, "checklist", "This workspace is waiting for a checklist.")
 
     def expire(self) -> None:
         """Discard idle demos and drop idle account workspaces from memory."""

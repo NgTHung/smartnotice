@@ -55,7 +55,7 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     Web hashes cover submitted UTF-8 text. Email hashes cover original MIME bytes.
     Header identities and consent references stay outside the resulting Notice.
     """
-    privacy = PrivacyRules()
+    privacy = PrivacyRules(personal_mail=isinstance(data, MailInput))
     warnings = []
     if isinstance(data, MailInput):
         raw = base64.b64decode(data.eml, validate=True)

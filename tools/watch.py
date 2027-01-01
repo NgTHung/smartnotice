@@ -8,10 +8,12 @@ starts it again.
 import argparse
 import getpass
 import time
+from collections import Counter
+from functools import partial
 from pathlib import Path
 
 import httpx
-from smartnotice.app.watchers import WebWatcher, mail_snapshots, submit
+from smartnotice.app.watchers import WebWatcher, forward_mail, mail_snapshots, submit
 
 
 def main() -> None:
@@ -36,12 +38,15 @@ def main() -> None:
     ):
         local.headers["Authorization"] = "Bearer " + token
         watcher = WebWatcher(external, args.url, args.selector) if args.url else None
+        rejected: set[str] = set()
         while True:
-            snapshots = (
-                [watcher.snapshot()] if watcher else mail_snapshots(args.mail, args.consent_ref)
-            )
-            for item in snapshots:
-                submit(local, item)
+            if watcher:
+                submit(local, watcher.snapshot())
+            else:
+                skipped: Counter[str] = Counter()
+                mail = mail_snapshots(args.mail, args.consent_ref, skipped=skipped)
+                outcomes = forward_mail(mail, partial(submit, local), rejected) + skipped
+                print(", ".join(f"{k}: {n}" for k, n in sorted(outcomes.items())) or "No new mail")
             print("Poll complete. Refresh the timeline.")
             if args.once:
                 return

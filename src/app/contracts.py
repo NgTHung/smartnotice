@@ -69,11 +69,16 @@ class Login(Record):
 
 
 class AuthOptions(Record):
-    """Report whether the service offers accounts, registration and which storage notice."""
+    """Report whether the service offers accounts, registration and which storage notice.
+
+    With `checklists`, the service can send the text of a web notice to a language model
+    when a user asks for its requirements.
+    """
 
     accounts: bool
     registration: bool
     terms_version: int
+    checklists: bool = False
 
 
 class AccountInfo(Record):
@@ -195,6 +200,58 @@ class Question(Record):
     options: list[Option] = []
 
 
+class ProfileRule(Record):
+    """State a requirement on one profile field, with the terms of `AudienceConstraint`.
+
+    Cohorts are admission years, given as a list or as inclusive bounds.
+    """
+
+    degree_levels: list[DegreeLevel] = []
+    cohorts: list[Year] = []
+    cohort_min: Year | None = None
+    cohort_max: Year | None = None
+    majors: list[str] = []
+    programs: list[str] = []
+    statuses: list[StudentStatus] = []
+    excluded_statuses: list[StudentStatus] = []
+
+
+class ChecklistItem(Record):
+    """Ask whether the student meets one requirement of a notice.
+
+    `quote` equals the text of notice `doc_id` from `start` to `end`, in Unicode code
+    points. `expects` is the answer that meets the requirement. `profile` lets the
+    profile answer instead of the student.
+    """
+
+    id: str
+    quote: str
+    question: str
+    expects: Literal["yes", "no"]
+    profile: ProfileRule | None = None
+    doc_id: str
+    start: int
+    end: int
+
+
+class Checklist(Record):
+    """Hold the questions that a language model wrote for one task, and the answers.
+
+    Each route lists the items of one complete way to qualify. The checklist decides
+    the task only while `submitted` is true. `outdated` means that the notice changed:
+    the answers then only carry over to equal questions of the next checklist.
+    """
+
+    id: EventId
+    items: list[ChecklistItem]
+    routes: list[list[str]]
+    answers: dict[str, Confirmation] = {}
+    submitted: bool = False
+    outdated: bool = False
+    model: str
+    prompt_version: str
+
+
 class Answer(Record):
     """Answer a question on the displayed event version.
 
@@ -213,6 +270,18 @@ class Answer(Record):
         elif self.value not in get_args(Confirmation):
             raise ValueError("applies takes yes, no or unsure")
         return self
+
+
+class ChecklistAnswers(Record):
+    """Submit the student's answers to the displayed checklist, replacing earlier ones.
+
+    `checklist` is the ID of that checklist. An item without an answer stays open,
+    unless its profile rule answers it.
+    """
+
+    version: int = Field(ge=1)
+    checklist: EventId
+    answers: dict[str, Confirmation] = Field(default={}, max_length=12)
 
 
 class Edit(Record):
@@ -270,10 +339,12 @@ class Basis(Record):
     the audience counts from `reference_date`, the date of the earlier notice. The date
     is None when that notice had none or an older version saved the workspace. `stream`
     names the stream of the earlier notice, or is None when an older version saved a
-    merged task.
+    merged task. `source` tells mail from web notices and is None when an older version
+    saved the workspace.
     """
 
     stream: Stream | None = None
+    source: Source | None = None
     doc_id: str
     reference_date: date | None = None
     text: str
@@ -330,7 +401,8 @@ class Evidence(Fields):
     that supply details missing from this one, and the evidence for each label is in one
     notice. `confirmation` is the student's own answer to whether the task applies, and
     stays while the audience and condition keep their text and the meaning of any study
-    year. `changed_at` is the time of the last entry in the task's history.
+    year. `checklist` splits the audience and condition of a web notice into questions.
+    `changed_at` is the time of the last entry in the task's history.
     """
 
     id: str
@@ -362,7 +434,9 @@ class Evidence(Fields):
     merged_streams: list[Stream] = []
     notice_stream: Stream | None = None
     source_dates: dict[DateField, SourceDate] = {}
+    date_baselines: dict[DateField, dict[str, date | None]] = {}
     confirmation: Confirmation | None = None
+    checklist: Checklist | None = None
     changed_at: datetime | None = None
 
     @field_validator("basis", mode="before")
@@ -377,7 +451,8 @@ class Evidence(Fields):
 class Task(Evidence):
     """Show the current assessment separately from the source evidence.
 
-    `prediction` keeps the automatic decision when the student's answer replaced it.
+    `prediction` keeps the automatic decision when the student's answer replaced it, and
+    the scorer's result when unclear mail applies to its recipient.
     """
 
     decision: Decision
@@ -437,10 +512,17 @@ class Board(Record):
 
 
 class TaskDetail(Record):
-    """Return one task with its evidence and history, including those of merged tasks."""
+    """Return one task with its evidence and history, including those of merged tasks.
+
+    `checklist_available` tells whether the service can write a checklist for this
+    version of the task. `profile_answers` holds the answers that the profile gives to the
+    items of its checklist.
+    """
 
     task: Task
     changes: list[Change]
+    checklist_available: bool = False
+    profile_answers: dict[str, Literal["yes", "no"]] = {}
 
 
 class CalendarLink(Record):

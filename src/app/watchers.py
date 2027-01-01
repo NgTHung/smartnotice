@@ -2,7 +2,8 @@
 
 import base64
 import time
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from hashlib import sha256
 from pathlib import Path
 
@@ -12,6 +13,20 @@ from smartnotice.parsers.email import parse_email_details
 from smartnotice.parsers.html import parse_html
 
 from .contracts import MailInput, NoticeInput, WebInput
+
+MAX_MAIL_BYTES = 525000
+CONTENT_REJECTIONS = {
+    "invalid_input",
+    "no_events",
+    "too_large",
+    "conflict",
+    "model_invalid_output",
+    "extraction_timeout",
+}
+
+
+class MailTooLarge(ValueError):
+    """Report a message above MAX_MAIL_BYTES."""
 
 
 class WebWatcher(WebCollector):
@@ -30,27 +45,77 @@ class WebWatcher(WebCollector):
         return WebInput(kind="web", stream=stream, text=parse_html(raw, self.selector))
 
 
-def mail_snapshots(directory: Path, consent_ref: str) -> Iterator[MailInput]:
+def _mail_input(path: Path, directory: Path, consent_ref: str) -> MailInput:
+    if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()):
+        raise ValueError("Only regular local mail files are supported")
+    with path.open("rb") as file:
+        raw = file.read(MAX_MAIL_BYTES + 1)
+    if len(raw) > MAX_MAIL_BYTES:
+        raise MailTooLarge("Mail exceeds the demo size limit")
+    root = parse_email_details(raw).thread_key
+    stream = sha256(root.encode() if root else raw).hexdigest()[:20]
+    return MailInput(
+        kind="email", stream=stream, eml=base64.b64encode(raw).decode(), consent_ref=consent_ref
+    )
+
+
+def mail_snapshots(
+    directory: Path, consent_ref: str, *, skipped: Counter[str] | None = None
+) -> Iterator[MailInput]:
     """Yield consent-covered local .eml files in modification order.
 
     Hash the thread root for revision matching. Without a root, isolate each
-    message by content. Reject oversized messages and links outside the folder.
+    message by content. An oversized or unreadable message, or a link, raises an
+    error. With skipped, count it there by reason and continue with the next file.
     """
     if not consent_ref.strip() or not directory.is_dir():
         raise ValueError("Select a consent-covered mail directory")
     paths = sorted(directory.glob("*.eml"), key=lambda p: (p.stat().st_mtime_ns, p.name))
     for path in paths:
-        if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()):
-            raise ValueError("Only regular local mail files are supported")
-        with path.open("rb") as file:
-            raw = file.read(525001)
-        if len(raw) > 525000:
-            raise ValueError("Mail exceeds the demo size limit")
-        root = parse_email_details(raw).thread_key
-        stream = sha256(root.encode() if root else raw).hexdigest()[:20]
-        yield MailInput(
-            kind="email", stream=stream, eml=base64.b64encode(raw).decode(), consent_ref=consent_ref
-        )
+        try:
+            item = _mail_input(path, directory, consent_ref)
+        except (ValueError, LookupError, OSError) as exc:
+            if skipped is None:
+                raise
+            skipped["too_large" if isinstance(exc, MailTooLarge) else "unreadable"] += 1
+            continue
+        yield item
+
+
+def _rejection(response: httpx.Response) -> str | None:
+    # Every later message would meet the other failures too, so they end the pass.
+    try:
+        code = response.json().get("code")
+    except (ValueError, AttributeError):
+        return None
+    return code if code in CONTENT_REJECTIONS else None
+
+
+def forward_mail(
+    items: Iterable[MailInput], send: Callable[[MailInput], None], rejected: set[str]
+) -> Counter[str]:
+    """Send each message in order and count the outcomes by code.
+
+    A message whose content the service rejects is counted and does not block the
+    next one. Its hash goes into rejected, and later passes with the same set skip
+    it. Failures of the session or the service raise HTTPStatusError.
+    """
+    outcomes: Counter[str] = Counter()
+    for item in items:
+        digest = sha256(item.eml.encode()).hexdigest()
+        if digest in rejected:
+            continue
+        try:
+            send(item)
+        except httpx.HTTPStatusError as exc:
+            code = _rejection(exc.response)
+            if code is None:
+                raise
+            rejected.add(digest)
+            outcomes[code] += 1
+        else:
+            outcomes["sent"] += 1
+    return outcomes
 
 
 def _is_busy(response: httpx.Response) -> bool:

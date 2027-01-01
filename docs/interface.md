@@ -70,6 +70,8 @@ The LLM draft schema in `src/labeling/llm.py` contains quoted spans and events. 
 
 Real notices require a `ProviderApproval` JSONL row matching the prepared-text hash, document ID, provider, recorded reviewer/time, privacy clearance, and provider-use permission. The prepared privacy flag does not satisfy this requirement. The same file is the human review ledger: `privacy_cleared` on a row matching the current text hash admits a real notice to `export-tasks`, while provider transfer also needs `provider_use_approved` and the provider's name in `providers`, which can be empty for a privacy-only review. `export-tasks` holds uncleared real notices out of its output and refuses to write when none qualify. An invalid ledger row stops either command. `privacy-review-queue` lists uncleared real notices as `PrivacyReviewItem` JSONL containing the text, its hash, review counts, and a blank `approval` template. That template fails validation until a person completes it. The queue contains prepared text, so keep it private. The [LLM review procedure](llm-labeling.md) owns the approval and provider configuration steps.
 
+The tracker is the one exception to this approval. It can send the prepared text of a public web notice to a provider to [write questions for a student](tracker.md#know-what-the-service-sends). Mail stays under the rule above, and the questions never become annotations or training data.
+
 `import-reviewed-labels` compares a human Label Studio export with the original prediction task file and current Notice text. Each exported task needs exactly one completed or canceled annotation and an identifiable pseudonymous/numeric reviewer. Successful imports produce canonical annotations plus `ReviewRecord` JSONL rows. Decisions distinguish matching content (`accepted`), valid differences (`edited`), and cancellation (`skipped`). Records bind the source text, original prediction, run ID, and final annotation hash. Skipped tasks produce no annotation. This exchange records assisted review; it does not establish independent human agreement or adjudication.
 
 ## Derive applicability rows
@@ -165,6 +167,13 @@ Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
 A switch preserves both a corrected date and the prior school date used for
 comparison, even if the other extractor suggests a different date.
+For a corrected field, `date_baselines` keeps each extractor's reading separately.
+A missing reading counts as a value. Repeating the same reading after a switch
+keeps the correction. A later change in that extractor's reading can replace it.
+For example, if the local extractor reads 20 December and BamiBERT reads
+25 December, a correction to 24 December survives either repeated reading.
+A later BamiBERT reading of 28 December updates the task and raises
+`edit_overridden`. Older snapshots without this field start with the stored source date.
 Automated web submissions can set `preserve_extractor: true` to skip a notice
 already processed by the other extractor. The default is false for manual imports.
 Repeated actions share one task. Identical arguments are deduplicated. When one

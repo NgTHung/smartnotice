@@ -19,9 +19,13 @@ from smartnotice.preprocessing.names import (
     has_surname,
     is_generic_phrase,
     mask_person_names,
+    mask_personal_names,
     trim_name,
 )
 from smartnotice.preprocessing.urls import inspect_url
+
+# Raise this number when a rule changes. Mail agents send it with each upload.
+FILTER_VERSION = 3
 
 DEFAULT_STUDENT_DOMAINS = {"student.hcmus.edu.vn", "sv.hcmus.edu.vn", "clc.fitus.edu.vn"}
 
@@ -53,6 +57,26 @@ INTRO_NAME = re.compile(
 STUDENT_ID = re.compile(r"(?<!\d)[12]\d{7}(?![^\W_])")
 
 
+# Only listed words may separate the label from the colon. `Đổi mật khẩu trước ngày:`
+# introduces a date, not a password. Without a colon, `là` or `is` must introduce the
+# value, and a date, time or grade stays readable, as in `Hạn đổi mật khẩu là 20/12/2026`
+# or `Điểm pass là 5.0/10`. Possessive quantifiers keep a long run of separators linear.
+PASSWORD_LABEL = (
+    r"(?i:\b(?:mật\s+khẩu|password|passcode|pass|OTP|mã\s+PIN|mã\s+xác\s+(?:nhận|thực|minh)"
+    r"|verification\s+code)"
+    r"(?:\s+(?:đăng\s+nhập|ban\s+đầu|mặc\s+định|tạm\s+thời|truy\s+cập|mới|wifi|email|OTP"
+    r"|của\s+(?:bạn|em)|là|is)){0,4}"
+    r"(?:[ \t*_]*[:：][ \t*_]*+"
+    r"|\s+(?:là|is)[ \t*_]++(?!(?:\d+(?:[.,]\d+)?/\d|\d{4}-\d\d-\d\d|\d{1,2}[.-]\d{1,2}[.-]\d{2,4}"
+    r"|\d{1,2}(?:h|g|giờ|:)\d{0,2}(?!\w)))))"
+)
+# Prose after the label starts with an ordinary word. A secret has a digit or symbol inside.
+# The search for it is bounded, so many labels without a space between them stay linear.
+PASSWORD_VALUE = re.compile(
+    "(?P<label>"
+    + PASSWORD_LABEL
+    + r")(?!\[[A-Z_]+\]|https?:)(?=\S{0,200}[\d!@#$%^&])\S{4,}?(?=[.,;]?(?:\s|$))"
+)
 MOBILE = re.compile(r"(?<![\w/])(?:\+?84[ .()-]*|0)[35789](?:[ .()-]*\d){8}(?!\d)")
 
 CALENDAR_DATE = re.compile(r"(?<!\d)(\d{1,2})([/.-])(\d{1,2})\2(\d{4})(?!\d)")
@@ -95,9 +119,15 @@ class PrivacyRules:
     ``all`` masks every address except explicit public_emails. ``legacy``
     reproduces the supplied cleaner's domain/local-part rules, including their broad
     fallback allowance. Neither policy completes human privacy review.
+
+    Set personal_mail for mail that a student receives. It also masks a greeting by
+    given name, a short name after the closing, account names taken from learned
+    addresses, and more password labels. Corpus preparation leaves it off, because
+    different text would invalidate the offsets of existing annotations.
     """
 
     email_policy: Literal["all", "legacy"] = "all"
+    personal_mail: bool = False
     student_names: set[str] = field(default_factory=set)
     student_emails: set[str] = field(default_factory=set)
     student_ids: set[str] = field(default_factory=set)
@@ -201,6 +231,22 @@ class PrivacyRules:
             digest = hashlib.sha256(address.casefold().encode("utf-8")).hexdigest()[:16]
             return f"student_{digest}@redacted.invalid"
         return address
+
+    def _redact_personal_details(self, text: str, stats: Counter) -> str:
+        text, count = PASSWORD_VALUE.subn(_placeholder, text)
+        stats["credential_redacted"] += count
+        for address in sorted(self.student_emails, key=len, reverse=True):
+            account = address.partition("@")[0]
+            # A short or purely alphabetic account name can also be an ordinary word.
+            if len(account) >= 5 and re.search(r"\d", account):
+                text, count = re.subn(
+                    r"(?<![\w/=])" + re.escape(account) + r"(?!\w)",
+                    "[THONG_TIN_DANG_NHAP]",
+                    text,
+                    flags=re.I,
+                )
+                stats["credential_redacted"] += count
+        return mask_personal_names(text, self.student_names, stats)
 
     def redact(self, text: str, stats: Counter) -> str:
         """Return NFC text with identifiers and sensitive URL values masked.
@@ -360,8 +406,14 @@ class PrivacyRules:
         for pattern, key, replacement in fields:
             text, count = re.subn(pattern, lambda match, value=replacement: match[1] + value, text)
             stats[key] += count
+        if self.personal_mail:
+            text = self._redact_personal_details(text, stats)
         # Runs last so a line's [STUDENT_ID] placeholder can identify its name.
         return mask_person_names(STUDENT_ID.sub(replace_id, text), stats)
+
+
+def _placeholder(match: re.Match) -> str:
+    return match["label"] + "[THONG_TIN_DANG_NHAP]"
 
 
 def load_privacy_rules(

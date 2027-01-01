@@ -42,7 +42,7 @@ A login token opens the timeline of its account, which all logins of that accoun
 
 | Operation | Behavior |
 |---|---|
-| `GET /v1/auth` | Report whether the service offers accounts and registration, and the version of the storage notice. Needs no token. |
+| `GET /v1/auth` | Report whether the service offers accounts, registration and [checklists](#turn-requirements-into-questions), and the version of the storage notice. Needs no token. |
 | `POST /v1/auth/register` | Create an account and return a login token. |
 | `POST /v1/auth/login` | Exchange a username and password for a login token. |
 | `POST /v1/auth/logout` | End the login sent as the bearer token. |
@@ -64,6 +64,8 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `POST /v1/events/{event_id}/separate` | Send the displayed version to dismiss a merge suggestion. |
 | `GET /v1/events/{event_id}/calendar` | Download the event's dates as an `.ics` file. An undated event returns 422. |
 | `POST /v1/events/{event_id}/answer` | Send the displayed version, field and answer. `{"version":1,"field":"cohort","value":2025}` fills in the profile, and `{"version":1,"field":"applies","value":"yes"}` decides that task only. See [Ask about unclear tasks](#ask-about-unclear-tasks). |
+| `POST /v1/events/{event_id}/checklist` | Send the displayed version to turn the requirements of an unclear web task into questions. See [Turn requirements into questions](#turn-requirements-into-questions). |
+| `PUT /v1/events/{event_id}/checklist` | Send the displayed version, the checklist ID and the answers, for example `{"version":1,"checklist":"<id>","answers":{"a":"yes"}}`. |
 | `GET /v1/profile-options` | Return the values and Vietnamese labels for each profile field except the admission year. Needs no token. |
 | `PUT /v1/profile` | Replace the whole profile and reassess all events. Known major and program names become codes, such as `CNTT`. Send `{}` to clear it. |
 | `POST /v1/calendar` | Create the calendar link of an account and return its path. A demo gets a `conflict`. |
@@ -301,14 +303,14 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network opened too many demos or submitted too many demo notices, or too many pages of one school were submitted, by this network or in total. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network opened too many demos or submitted too many demo notices, or too many pages of one school were submitted, by this network or in total. The account or the service can also have requested its last checklist for the hour or the day. |
 | 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login, registration, account deletion or move. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
-| 502 | `model_invalid_output` | Report the model. Its offsets, labels or probabilities break the contract. |
+| 502 | `model_invalid_output` | Report the model. Its offsets, labels, probabilities or checklist break the contract. |
 | 502 | `page_unavailable` | Retry later, after the `Retry-After` seconds if given. The school site failed or asked for a pause. |
-| 503 | `model_unavailable` | Retry later. |
+| 503 | `model_unavailable` | Retry later, after the `Retry-After` seconds if given. |
 | 503 | `extraction_timeout` | Offer to submit the notice again. Its extraction reached the time limit and nothing was saved. |
-| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The timeline is importing another notice or reading a page, the school site is slow, or the extractor, page readers, demo pool, demo notices or password check are at their limit. |
+| 503 | `busy`, or no JSON body | Wait for the `Retry-After` seconds and send the same request. The timeline is importing another notice, reading a page or waiting for a checklist, the school site is slow, or the extractor, page readers, checklist calls, demo pool, demo notices or password check are at their limit. |
 | 503 | `storage_unavailable` | Tell the user that nothing was saved and send the request again later. Accounts have no data key, the account limit is reached, or the database cannot be read or written. |
 
 ## Connect the selected models
@@ -345,7 +347,7 @@ docker compose -f compose.yaml -f compose.model.yaml up --build
 
 The [packaging record](../reports/validation-2026-12-25-applicability-model.md) lists the inputs and hashes of the current model. Its vocabulary comes from participant mail and web notices. Do not commit or share the directory before a person has reviewed that vocabulary for personal information.
 
-A stored timeline keeps its decisions when the setting changes. The next profile change rescores all of them, and a revised notice rescores its own task.
+A stored timeline keeps its decisions when the setting changes, except that unclear mail applies in the dashboard and in the calendar subscription. The next profile change rescores all of them, and a revised notice rescores its own task.
 
 ## Ask about unclear tasks
 
@@ -354,22 +356,65 @@ The first matching row decides a task. `provider` names its source.
 | Task | Label | `provider` |
 |---|---|---|
 | The student answered yes or no | `APPLIES` or `NOT_APPLIES` | `student` |
-| Mail that names no audience and no condition | `APPLIES` | `mail-recipient` |
-| Mail that names a condition but no audience | `UNCLEAR` | `mail-recipient` |
+| The student submitted a [checklist](#turn-requirements-into-questions) and the answers settle the task | `APPLIES` or `NOT_APPLIES` | `student-checklist` |
+| Mail that names no audience, or whose scorer label is `UNCLEAR` | `APPLIES` | `mail-recipient` |
 | Any other task | The scorer's label | `lightgbm` or `demo-rules` |
 
-The mail rows assume that the school sent the message to this student. A forwarded message can break that assumption.
+The mail row assumes that the school chose the recipients, so mail asks no question. Mail whose audience the scorer firmly excludes keeps `NOT_APPLIES`. A forwarded message, or one sent to a whole faculty, applies when the scorer is unsure. `prediction` then keeps the scorer's result, and the dashboard shows it beside the reason. The student can select `Không áp dụng cho tôi`, which sends `no` and removes the task from the calendar subscription.
 
 An unclear task asks one question:
 
 1. If the audience names a cohort, degree level, major, program or status that the profile lacks, it asks for that field. The answer updates the profile and rescores every task.
 2. Otherwise it quotes the audience and conditions and asks whether the task applies. This also happens when the profile already conflicts with the audience, or when the notice gives a study year without a date to convert it.
 
-`yes` and `no` decide that task only and stay in force after a profile change. `prediction` then keeps the automatic decision. `unsure` keeps the automatic decision and hides the question. An unclear task accepts an `applies` answer even while it asks for a profile field, and an answered task accepts a new one. Other tasks return 409.
+`yes` and `no` decide that task only, replace a submitted checklist and stay in force after a profile change. `prediction` then keeps the automatic decision, or the scorer's result for mail that the scorer found unclear. `unsure` keeps the automatic decision and hides the question. An unclear task accepts an `applies` answer even while it asks for a profile field. So does a task that `mail-recipient` decided, and an answered task accepts a new answer. Other tasks return 409.
 
 A revision keeps the answer while the audience and condition text is the same, ignoring case and spacing. New wording drops it, and the task is assessed again. The answer also ends when the same study year, such as `năm thứ hai`, can mean another admission year: in a new academic year, or when a notice dated from 1 July to 15 October leaves the academic year open. Two notices from that period in the same year count as the same meaning, so an answer given in early July stays after a notice from 10 October, even if a new academic year began between them. A merge keeps the answer of the target task and drops the answer of the folded one.
 
 A profile change adds a history entry and a new version only when a label or provider changes. A new confidence, hint or question appears without either.
+
+## Turn requirements into questions
+
+A profile cannot tell whether a student has 90 credits or belongs to a poor household. With a configured language model, the service splits the audience and condition of a web notice into short questions, each with a quote from the notice. The student answers them, and code derives the decision from the answers.
+
+`checklist_available` in the task detail is true when the service can write a checklist. The task is then open and unclear, comes from web notices only, names an audience or a condition, belongs to an account and waits for no profile field. The dashboard requests the checklist when the user opens such a task. The user can answer the general question meanwhile, and that answer wins.
+
+### Read a checklist
+
+Each item holds a `quote` with its offsets, a `question`, the answer that `expects` names, and an optional `profile` rule. Each list in `routes` names the items of one complete way to qualify. The decision follows from the answers:
+
+- `APPLIES` when every item of one route is met.
+- `NOT_APPLIES` when each route has an item that is not met.
+- Otherwise the automatic decision stays. This covers `unsure` and missing answers.
+
+An item with a profile rule takes its answer from the profile unless the student answers it. The service drops a rule from an item that expects `no`, unless the rule lists `excluded_statuses`, because a model can describe the excluded students there and reverse the decision. `profile_answers` in the task detail lists those answers. A checklist decides nothing before the student submits it.
+
+A revision keeps the checklist while the audience and condition keep their meaning and every quote remains in the notice. Otherwise `outdated` becomes true and the decision falls back to the automatic one. A new checklist takes over the answers of items with the same quote and question.
+
+### Know what the service sends
+
+| Sent to the provider | Never sent |
+|---|---|
+| The prepared text of the web notices behind the task, their dates, the action, and the quoted audience and conditions | Mail, the profile, answers, the username and task IDs |
+
+A task with details from mail never qualifies, even when a web notice revised it later. The service cannot recognize private text that a user pastes as a web notice. The dashboard therefore asks users to add public web text only.
+
+Checks reject a model answer when a quote is not in the notice, a stated audience or condition has no question, a rule names an unknown code, or a question holds a link. They cannot find a requirement that the extractor missed, a question that misstates its quote or a wrong route. The form shows the full audience and condition text so the student can compare. The [evaluation protocol](evaluation.md) defines how to measure these errors.
+
+### Configure the provider
+
+The service calls an OpenAI-compatible chat completions endpoint. The model must follow instructions in Vietnamese and return JSON.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SMARTNOTICE_CHECKLIST_MODEL` | empty | Model name at the provider. Checklists are off without it. |
+| `SMARTNOTICE_CHECKLIST_KEY` | empty | API key. The service refuses to start with a model and no key. |
+| `SMARTNOTICE_CHECKLIST_URL` | `https://api.featherless.ai/v1` | HTTPS base address without credentials or query |
+| `SMARTNOTICE_CHECKLIST_DAILY` | `200` | Provider calls of the whole service in one UTC day, from 1 to 100000 |
+
+An account can request 20 new checklists an hour, and two calls run at once. A call may wait 45 seconds for data. An answer that is still arriving 45 seconds after the start of the call ends as `model_unavailable`, and one over 1 MiB counts as defective. A defective answer is requested once more, and that call counts toward the day. If the second answer is defective too, the same notice gets `model_invalid_output` for 10 minutes without a further call, for every account. Students with the same notice share one result, which counts for none of them. The 500 latest results and the counts stay in memory until a restart. The log holds the HTTP status, the error type or the failed check, but no text.
+
+Read the provider's terms before you connect it. The [Featherless plans page](https://featherless.ai/docs/plans), read on 2026-12-30, describes the Chat plan as personal use and Pay-As-You-Go as the plan for application backends.
 
 ## Poll local sources
 
@@ -380,9 +425,40 @@ uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-0
 uv run python tools/watch.py --url https://example.invalid/notice --selector article --once
 ```
 
-Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. Any other failed poll stops it. A login token ends after 12 hours, and the CLI then asks for a new one at the next start.
+Replace the illustrative path, consent reference or URL with an approved source. The default parser requires the structured format above. Use synthetic inputs for demonstrations. Remove `--once` to poll every 60 seconds or set `--interval` to at least ten seconds. The client waits and resends a snapshot while the service is busy. A mail message that cannot be read, or whose content the service rejects, does not stop the poll: the client prints a count for each reason and continues with the next message. It skips rejected messages until it restarts. Any other failed poll stops it. A login token ends after 12 hours, and the CLI then asks for a new one at the next start.
 
 Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher sets `preserve_extractor: true` so a repeat poll of the same notice cannot undo a manual BamiBERT import. A changed page still goes through local extraction. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
+
+## Preview mail on your computer
+
+The mail agent reads one folder or Gmail label and shows the redacted text that an upload would contain. It has no upload command, because the service has no route that accepts agent mail. The [application design](system-design-2026-12-22.md#read-mail-on-the-students-computer) describes the complete agent.
+
+```powershell
+uv run smartnotice agent connect folder path/to/school-mail
+uv run smartnotice agent preview
+uv run smartnotice agent status
+uv run smartnotice agent disconnect
+```
+
+For Gmail, create a label such as `SmartNotice` and a filter that applies it to school mail. Turn on 2-Step Verification and create an [app password](https://support.google.com/accounts/answer/185833?hl=en). Then connect the label. The command prompts for the address and the app password.
+
+```powershell
+uv run smartnotice agent connect gmail --label SmartNotice
+```
+
+An app password opens the whole mailbox, and only the agent limits access to the label. The agent opens the label read-only and does not mark, move or delete messages. Revoke the app password in the Google account after `disconnect`.
+
+`connect` selects mail from the last 30 days. Gmail uses the date when the message arrived, not when it received the label, and a folder uses the modification time of each `.eml` file. `preview` reports how many older messages it skipped. Run `smartnotice agent since 2026-10-01` to choose an earlier start without connecting again. `preview` prints ten messages, oldest first, or the number set by `--limit`. Check the text for names and personal details, because the filter does not find every identifier.
+
+| Message result | Meaning |
+|---|---|
+| `unreadable` | The message has no usable text, or a header is malformed. |
+| `too_long` | The prepared text exceeds 16,000 code points. |
+| `too_large` | The message exceeds 25 MiB. |
+| `gone` | Gmail did not return the message, usually because it left the label. The agent tries again while the label lists it. |
+| `file_unavailable` | Another program holds the file. |
+
+The address, the app password and the key for stream IDs are kept in the credential store of the operating system. The agent stops when that store is missing. The state file holds the folder or label, the start date and hashes of finished messages. It is `smartnotice/agent.json` under `%LOCALAPPDATA%` on Windows, or under `XDG_STATE_HOME` or `~/.local/state` elsewhere. Use `agent --state <path>` to choose another file. `disconnect` deletes the credential and the state but keeps the stream key, so threads keep their IDs after you connect again.
 
 ## Run with Docker
 
@@ -411,6 +487,7 @@ Anyone who can reach the service can open a demo and, with a data key file, regi
 | `SMARTNOTICE_DEMO_PENDING` | `8` | Demo notices of one client address in progress at the same time, from 1 to 16 |
 | `SMARTNOTICE_EXTRACTION_TIMEOUT` | `120` | Seconds before the service stops an extraction, from 1 to 600 |
 | `SMARTNOTICE_APPLICABILITY_MODEL` | empty | Directory of the [applicability model](#load-the-applicability-model). Empty uses the demo rules. |
+| `SMARTNOTICE_CHECKLIST_MODEL` and related | empty | Provider of [requirement checklists](#configure-the-provider) |
 | `SMARTNOTICE_STORE` | `/data/workspaces.sqlite3` | File with [timelines saved under a key](#move-a-timeline-saved-under-a-key) by earlier versions |
 
 Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.

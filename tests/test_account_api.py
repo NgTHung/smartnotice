@@ -110,6 +110,7 @@ def test_registration_is_open_by_default_and_logs_in(client):
     assert client.get("/v1/auth").json() == {
         "accounts": True,
         "registration": True,
+        "checklists": False,
         "terms_version": TERMS_VERSION,
     }
     response = register(client)

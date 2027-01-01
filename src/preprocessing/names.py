@@ -139,6 +139,17 @@ _ROMANIZED_NAME = re.compile(
     + r")(?:[ \t]+[A-Z][a-z]+){2,4})"
     + _AFTER
 )
+_GREETING = re.compile(
+    r"(?m)^(?P<prefix>[ \t]*(?i:hi|hello|dear"
+    r"|(?:(?:xin|thân)[ \t]+)?chào|(?:(?:thân|kính)[ \t]+)?gửi)"
+    r"(?:[ \t]+(?i:bạn|em|anh|chị))?[ \t]+)"
+    r"(?P<name>" + _RUN + r")(?=[ \t]*(?:[,.!:]|$))"
+)
+_CLOSING = re.compile(
+    r"(?m)^(?P<prefix>[ \t]*(?i:(?:with[ \t]+)?(?:(?:best|kind|warm|sincere)[ \t]+)*regards"
+    r"|sincerely|best|thanks|thân(?:[ \t]+mến)?|mến|trân[ \t]+trọng)[ \t]*[,.!]*[ \t]*\n\s*)"
+    r"(?P<name>" + NAME_WORD + r"(?:[ \t]+" + NAME_WORD + r"){0,2})(?=[ \t.]*$)"
+)
 _PLACE_BEFORE = re.compile(
     r"(?i)\b(?:đường|phố|quận|phường|thành\s+phố|tp|trường|thpt|thcs|giải(?:\s+thưởng)?|quỹ"
     r"|học\s+bổng|tòa(?:\s+nhà)?|nhà|hội\s+trường|tỉnh|huyện|ký\s+túc\s+xá|số\s*\d+\w*|đ\.)"
@@ -283,6 +294,33 @@ def mask_person_names(text: str, stats: Counter) -> str:
 
         text = _outside_links(text, replace_found)
     return text
+
+
+def mask_personal_names(text: str, known: Iterable[str], stats: Counter) -> str:
+    """Return text without a given name in the greeting or after the closing.
+
+    A greeting is masked only when all its words belong to one known full name, in
+    any order and with or without diacritics, so `Dear Students` stays readable.
+    After a closing such as `Trân trọng`, a line of one to three capitalized words
+    is masked unless it reads as an office or a generic phrase.
+    """
+    known_words = [set(re.findall(r"\w+", fold_name(name))) for name in known]
+
+    def greeting(match: re.Match) -> str:
+        words = set(fold_name(match["name"]).split())
+        if not any(words <= name for name in known_words):
+            return match.group()
+        stats["name_redacted"] += 1
+        return match["prefix"] + "[NAME]"
+
+    def closing(match: re.Match) -> str:
+        words = match["name"].casefold().split()
+        if is_generic_phrase(match["name"]) or words[0] in GENERIC_WORDS:
+            return match.group()
+        stats["name_redacted"] += 1
+        return match["prefix"] + "[NAME]"
+
+    return _CLOSING.sub(closing, _GREETING.sub(greeting, text))
 
 
 def compile_name_pattern(names: Iterable[str], *, folded: bool = False) -> re.Pattern | None:

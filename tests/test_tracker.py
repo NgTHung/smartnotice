@@ -1239,3 +1239,49 @@ def test_corrected_deadline_survives_poll_switches_and_stale_replay(client, remo
     updated = _post(client, page.replace("20/", "28/"))
     assert updated["events"][0]["due"] == "2026-12-28"
     assert remote_import(page, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])]) == updated
+
+
+@pytest.mark.parametrize(
+    "case", ["local_missing", "different", "remote_conflict", "remote_missing"]
+)
+def test_second_import_with_new_extractor_keeps_date(client, remote_import, case):
+    action = "Nộp hồ sơ"
+    text = action + (
+        " | trước 20/12/2026" if case == "local_missing" else " | Hạn 20/12/2026 | Mã 25/12/2026"
+    )
+    dates = [("20/12/2026", "2026-12-20"), ("25/12/2026", "2026-12-25")]
+
+    def remote(page):
+        readings = {
+            "local_missing": dates[:1],
+            "different": dates[1:],
+            "remote_conflict": dates,
+            "remote_missing": [],
+        }
+        return remote_import(page, [(action, readings[case])])
+
+    def local(page):
+        return _post(client, page)
+
+    first, second = (remote, local) if case == "remote_conflict" else (local, remote)
+    original = first(text)["events"][0]
+    correction = {"local_missing": "2026-12-18", "remote_conflict": "2026-12-25"}.get(
+        case, "2026-12-24"
+    )
+    path = "/v1/events/" + original["id"]
+    assert client.patch(path, json=dict(version=1, due=correction)).status_code == 200
+    for page in (text, text + " | Moodle"):
+        (task,) = second(page)["events"]
+        assert task["due"] == correction and task["edited"] == ["due"]
+        assert not {"edit_overridden", "earlier", "later", "removed"}.intersection(
+            task["attention"]
+        )
+    assert "202612" + correction[-2:] in client.get(path + "/calendar").text
+    updated = action + " | Hạn 28/12/2026"
+    if second is local:
+        board = local(updated)
+    else:
+        board = remote_import(updated, [(action, [("28/12/2026", "2026-12-28")])])
+    (task,) = board["events"]
+    assert task["due"] == "2026-12-28" and not task["edited"]
+    assert "edit_overridden" in board["changes"][-1]["alerts"]

@@ -9,6 +9,7 @@ dependencies = [
   "cryptography>=46,<50",
   "fastapi>=0.115,<1",
   "httpx>=0.28,<1",
+  "keyring>=25,<26",
   "pandas>=2.2,<4",
   "pydantic>=2.11,<3",
   "uvicorn>=0.34,<1",
@@ -31,7 +32,7 @@ requires = ["setuptools>=80"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["smartnotice", "smartnotice.app", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling", "smartnotice.modeling"]
+packages = ["smartnotice", "smartnotice.agent", "smartnotice.app", "smartnotice.collectors", "smartnotice.parsers", "smartnotice.preprocessing", "smartnotice.labeling", "smartnotice.modeling"]
 package-dir = {smartnotice = "src"}
 
 [tool.setuptools.package-data]

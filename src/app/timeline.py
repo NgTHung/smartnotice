@@ -11,6 +11,15 @@ from smartnotice.modeling.audience_cues import study_year_period
 from smartnotice.modeling.lexicon import fold_text
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
+from .checklist import (
+    ChecklistDraft,
+    ChecklistRequest,
+    attach,
+    build_request,
+    carry_over,
+    profile_answers,
+    qualifies,
+)
 from .contracts import (
     Ack,
     Alert,
@@ -18,6 +27,7 @@ from .contracts import (
     Basis,
     Board,
     Change,
+    ChecklistAnswers,
     DateField,
     Edit,
     Evidence,
@@ -36,7 +46,7 @@ from .contracts import (
     Task,
     TaskDetail,
 )
-from .decisions import Predictor, assess, stated_on
+from .decisions import MAIL_RECIPIENT, Predictor, assess, stated_on
 from .errors import Conflict, HistoryRemoved, InvalidInput, SessionFull, UnknownEvent
 from .extraction import CANCELLED, POSTPONED, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
@@ -168,6 +178,7 @@ def _earlier_details(old: Evidence, new: Evidence) -> dict:
     """
     latest = Basis(
         stream=old.notice_stream,
+        source=old.source,
         doc_id=old.doc_id,
         reference_date=old.reference_date,
         text=old.text,
@@ -411,7 +422,11 @@ class Timeline:
             raise UnknownEvent("Unknown event")
         task = self.events[event_id]
         ids = {event_id, *task.merged}
-        return TaskDetail(task=task, changes=[c for c in self.changes if c.event_id in ids])
+        return TaskDetail(
+            task=task,
+            changes=[c for c in self.changes if c.event_id in ids],
+            profile_answers=profile_answers(task.checklist, self.profile) if task.checklist else {},
+        )
 
     def changes_after(self, sequence: int) -> list[Change]:
         """Return the changes after a sequence, or raise HistoryRemoved if some are missing."""
@@ -438,7 +453,12 @@ class Timeline:
 
     @classmethod
     def restore(cls, snapshot: Snapshot, predict: Predictor) -> "Timeline":
-        """Rebuild a workspace from `snapshot` without rescoring stored decisions."""
+        """Rebuild a workspace from `snapshot` without rescoring stored decisions.
+
+        Unclear mail is the exception. An earlier version asked about it, but it applies,
+        and `prediction` keeps the scorer's result. Every reader of a stored snapshot must
+        use this method, so that all of them show the same decisions.
+        """
         # Earlier snapshots mixed inferred wording with explicit merges.
         merged = {key for task in snapshot.events for key in task.merged}
         aliases = {k: v for k, v in snapshot.aliases.items() if k in merged}
@@ -449,6 +469,12 @@ class Timeline:
             if task.changed_at is None:  # An older version saved it.
                 changed_at = times.get(task.id) or datetime.now(UTC)
                 task = task.model_copy(update={"changed_at": changed_at})
+            if task.source == "email" and task.decision.label == "UNCLEAR":
+                scored = (
+                    task.decision if task.decision.provider != MAIL_RECIPIENT.provider else None
+                )
+                update = {"decision": MAIL_RECIPIENT, "question": None, "prediction": scored}
+                task = task.model_copy(update=update)
             events[task.id] = task
         pages = dict(snapshot.page_actions)
         if not pages:
@@ -618,7 +644,7 @@ class Timeline:
         the known dates, so calendars can mark the event cancelled. A new date after a
         word such as `dời` moves the event's only known date field. The student's answer
         stays while the audience and condition keep their text and the meaning of any
-        study year.
+        study year. A checklist and its answers also need every quoted sentence to stay.
         """
         if old.reference_date and new.reference_date and new.reference_date < old.reference_date:
             stale = new.model_copy(update={"version": old.version})
@@ -651,6 +677,7 @@ class Timeline:
             and old.extractor == new.extractor
             and not new.edited
             and same_evidence
+            and old.checklist is None
         ):
             return None
         # Extractors can disagree about spans and unlinked cues on the same line.
@@ -740,27 +767,40 @@ class Timeline:
         edited = set(new.edited)
         preserve_dates = new.source_status == "cancelled" or (remote and new.cancellation_cue)
         if preserve_dates and not any(s.date for s in after.values()):
-            after = before
+            after = dict(before)
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
+        baselines = dict(new.date_baselines)
         for name in set(old.edited) - edited:
             was, now = before.get(name), after.get(name)
-            if switching:
-                # Another model's interpretation is not a new school baseline.
+            previous = was.date if was else None
+            reading = now.date if now else None
+            # Missing dates are readings too. A switch records a second baseline
+            # without replacing the school date against which the user edited.
+            readings = dict(old.date_baselines.get(name, {}))
+            readings.setdefault(old.extractor, previous)
+            disputed = name in new.review_dates
+            if switching or disputed or readings.get(new.extractor, previous) == reading:
+                if not disputed:
+                    readings[new.extractor] = reading
+                baselines[name] = readings
                 if was is None:
                     after.pop(name, None)
                 else:
                     after[name] = was
-            if switching or name in new.review_dates or (was and was.date) == (now and now.date):
                 values[name] = getattr(old, name)
                 edited.add(name)
             elif getattr(new, name) != getattr(old, name):
                 alerts.append("edit_overridden")
+        values["date_baselines"] = baselines
         values["source_dates"] = after
         values["edited"] = [name for name in DATE_FIELDS if name in edited]
         values["inferred"] = any(s.inferred for n, s in after.items() if n not in edited)
         candidate = new.model_copy(update=values)
-        if _requirements(candidate) == _requirements(old):
-            candidate = candidate.model_copy(update={"confirmation": old.confirmation})
+        same = _requirements(candidate) == _requirements(old)
+        checklist = carry_over(candidate, old.checklist, same=same)
+        candidate = candidate.model_copy(
+            update={"confirmation": old.confirmation if same else None, "checklist": checklist}
+        )
         if switching and any(
             not getattr(old, name) and getattr(candidate, name) for name in DATE_FIELDS
         ):
@@ -773,7 +813,15 @@ class Timeline:
             and candidate.review_dates == old.review_dates
             and candidate.status_text == old.status_text
         )
-        if not switching and unchanged and candidate.basis == old.basis and not new.edited:
+        # A quoted sentence can disappear without changing any value above.
+        expired = checklist is not None and checklist.outdated and not old.checklist.outdated
+        if (
+            not switching
+            and unchanged
+            and candidate.basis == old.basis
+            and not new.edited
+            and not expired
+        ):
             return None
         alerts = _attention([], _alerts(old, candidate) + alerts)
         stale_alert = "removed" if _anchor(candidate) else "date_added"
@@ -1096,8 +1144,8 @@ class Timeline:
         values, and their evidence stays in `basis`. The target keeps its condition when
         the folded event has the same audience and no condition. An older folded notice
         leaves the target's source values unchanged. The student's answer to the folded
-        event is dropped. Events that share a stream stay separate, because one page or thread
-        can list both.
+        event and its checklist are dropped. Events that share a stream stay separate,
+        because one page or thread can list both.
         """
         source = self._current(event_id, merge.version)
         target_id = self._resolve(merge.into)
@@ -1124,6 +1172,7 @@ class Timeline:
                 "attention": [],
                 "suggestion": None,
                 "confirmation": None,
+                "checklist": None,
                 "merged": [],
                 "merged_streams": [],
             }
@@ -1147,7 +1196,8 @@ class Timeline:
         """Store a profile value, or the student's own decision about one task.
 
         A profile value needs a matching pending question. `applies` needs an
-        unclear task or an earlier answer to change. Raise Conflict otherwise.
+        unclear task, mail that applies only because it reached the student, an earlier
+        answer to change or a decision by the checklist. Raise Conflict otherwise.
         """
         task = self._current(event_id, answer.version)
         if answer.field != "applies":
@@ -1155,12 +1205,85 @@ class Timeline:
                 raise Conflict("No matching question is pending")
             self.replace_profile(self.profile.model_copy(update={answer.field: answer.value}))
             return
-        if task.decision.label != "UNCLEAR" and task.confirmation is None:
-            raise Conflict("This task already has a decision")
+        if task.confirmation is None and task.decision.provider != MAIL_RECIPIENT.provider:
+            self._require_open(task)
         if task.confirmation == answer.value:
             return
         answered = task.model_copy(
             update={"confirmation": answer.value, "version": task.version + 1}
+        )
+        self._commit([_Update(assess(answered, self.profile, self.predict), "reassessed")])
+
+    @staticmethod
+    def _require_open(task: Task) -> None:
+        """Raise Conflict when something other than the student decided the task."""
+        decision = task.decision
+        if decision.label != "UNCLEAR" and decision.provider not in (
+            "student",
+            "student-checklist",
+        ):
+            raise Conflict("This task already has a decision")
+
+    def wants_checklist(self, event_id: str) -> bool:
+        """Return whether a checklist can help and none is current. Raise UnknownEvent."""
+        if event_id not in self.events:
+            raise UnknownEvent("Unknown event")
+        task = self.events[event_id]
+        return qualifies(task) and (task.checklist is None or task.checklist.outdated)
+
+    def checklist_request(self, event_id: str, version: int) -> ChecklistRequest | None:
+        """Return what the provider needs, or None when the task has a current checklist.
+
+        Raise Conflict for a changed task, or for one that a checklist cannot help.
+        """
+        task = self._current(event_id, version)
+        if task.checklist and not task.checklist.outdated:
+            return None
+        if not qualifies(task):
+            raise Conflict("This task cannot have a checklist")
+        return build_request(task)
+
+    def store_checklist(
+        self,
+        event_id: str,
+        version: int,
+        request: ChecklistRequest,
+        draft: ChecklistDraft,
+        model: str,
+    ) -> None:
+        """Attach the draft that was written for `request`, without a new version.
+
+        Raise Conflict when the task changed or was decided in the meantime. A removed
+        task that a corrected notice added again has the same ID and version, so the
+        request must match too. A checklist that is already current stays.
+        """
+        current = self.checklist_request(event_id, version)
+        if current is None:
+            return
+        if current != request:
+            raise Conflict("The task changed. Refresh before retrying.")
+        task = self.events[event_id]
+        update = {"checklist": attach(task, draft, model)}
+        self.events[event_id] = task.model_copy(update=update)
+
+    def submit_checklist(self, event_id: str, submission: ChecklistAnswers) -> None:
+        """Decide the task from the student's answers, which replace an earlier yes or no.
+
+        Raise Conflict for a changed task, another or outdated checklist, or a task that
+        the model decided. Raise InvalidInput for an unknown item.
+        """
+        task = self._current(event_id, submission.version)
+        checklist = task.checklist
+        if checklist is None or checklist.outdated or checklist.id != submission.checklist:
+            raise Conflict("The checklist changed. Refresh before retrying.")
+        self._require_open(task)
+        if not submission.answers.keys() <= {item.id for item in checklist.items}:
+            raise InvalidInput("Answer only the questions of this checklist")
+        submitted = checklist.model_copy(update={"answers": submission.answers, "submitted": True})
+        if submitted == checklist and task.confirmation is None:
+            return
+        answered = task.model_copy(
+            update={"checklist": submitted, "confirmation": None, "version": task.version + 1}
         )
         self._commit([_Update(assess(answered, self.profile, self.predict), "reassessed")])
 
