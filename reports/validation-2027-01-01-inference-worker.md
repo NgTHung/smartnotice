@@ -63,6 +63,22 @@ Trong 25 ca, kết quả khớp ở 24 ca với tổng cộng 138 sự kiện. M
 
 Các số đếm là dự đoán trên văn bản do nhóm soạn. Ca chung ngày mô tả hai việc và mô hình dự đoán ba sự kiện. Phép kiểm tra đo thời gian và sự trùng khớp đầu ra. Việc đánh giá chất lượng trích xuất cần nhãn tham chiếu và tập đánh giá riêng.
 
+## Kiểm tra trên máy chủ triển khai
+
+Cùng ngày, nhóm triển khai dịch vụ ở commit `3ac1b16` trên máy chủ của nhóm bằng Docker và chạy tiến trình trích xuất (worker) cùng commit trên máy có GPU. Hai máy nối với nhau qua mạng riêng Tailscale. Ảnh Docker của dịch vụ không chứa PyTorch và Transformers. Từ một container trên máy chủ, `/health` của worker trả mã nhận diện `b3af2989bbca` khi có token và trả HTTP 401 khi thiếu token. Worker chỉ lắng nghe ở địa chỉ Tailscale và không trả lời khi được gọi qua địa chỉ mạng nội bộ.
+
+Nhóm gửi cùng một thông báo tự soạn dài 90 ký tự qua địa chỉ HTTPS của dịch vụ, mỗi lần trong một phiên demo mới. Bảng 4 ghi thời gian từ lúc gửi đến lúc nhận bảng công việc.
+
+| Trạng thái worker | Nơi trả lời theo nhật ký | Thời gian (giây) | Số công việc |
+| --- | --- | ---: | ---: |
+| Đang chạy, lần 1 | Worker | 1,32 | 1 |
+| Đang chạy, lần 2 | Worker | 0,14 | 1 |
+| Đã dừng | Space | 6,99 | 1 |
+
+Khi worker dừng, nhật ký ghi `ConnectTimeout` rồi ghi Space trả lời. Hai nơi cho cùng hành động và cùng kênh thực hiện. Cả hai đều bỏ sót hạn `15/01/2027` trong cụm “trước ngày 15/01/2027”, nên công việc không có hạn. Với năm câu thử khác, ba câu cho đúng hạn và hai câu bị thiếu hạn. Người dùng cần đối chiếu từng công việc với thông báo gốc.
+
+Nhóm cũng đọc ba trang thông báo công khai của trường bằng tùy chọn BamiBERT. Hai trang cho tổng cộng bảy công việc, trang còn lại trả `no_events`. Không công việc nào có hạn. Dịch vụ không gửi ngày tham chiếu cho trang của trường, và nhóm chưa đối chiếu kết quả với nội dung trang. Nhật ký của dịch vụ không chứa nội dung thông báo. Ba trang này chỉ kiểm tra đường đi của dữ liệu và không đo chất lượng trích xuất.
+
 ## Lặp lại phép đo
 
 Đặt biến PowerShell `$checkpointDirectory` trỏ đến thư mục checkpoint đã kiểm tra, rồi chạy lệnh sau từ thư mục gốc của kho mã.
