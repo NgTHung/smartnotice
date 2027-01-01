@@ -156,8 +156,36 @@ def test_an_unsuitable_link_name_keeps_the_current_link(client, name):
     assert _feed(client, path).status_code == 200
 
 
+def test_repeating_a_link_name_keeps_the_link(client, storage):
+    name = {"name": "lich-hoc-cua-toi"}
+    path = client.put("/v1/calendar", json=name).json()["path"]
+    # A client repeats the request when the first answer is lost, also after a restart.
+    assert client.put("/v1/calendar", json=name).json()["path"] == path
+    service = create_app(accounts=Accounts(storage.path), workspaces=storage)
+    with TestClient(service) as restarted:
+        restarted.headers["Authorization"] = client.headers["Authorization"]
+        assert restarted.put("/v1/calendar", json=name).json()["path"] == path
+        assert _feed(restarted, path).status_code == 200
+
+
+def test_a_name_that_only_resembles_the_current_one_replaces_the_link(client):
+    first = client.put("/v1/calendar", json={"name": "lich-hoc-cua-toi"}).json()["path"]
+    for name in ("lich-hoc-cua", first.removeprefix("/calendar/").removesuffix(".ics")):
+        path = client.put("/v1/calendar", json={"name": name}).json()["path"]
+        assert re.fullmatch(rf"/calendar/{name}-[a-z]{{3}}\.ics", path)
+        assert _feed(client, first).status_code == 404
+        assert _feed(client, path).status_code == 200
+
+
+def test_a_random_link_replaces_a_named_one(client):
+    named = client.put("/v1/calendar", json={"name": "lich-hoc-cua-toi"}).json()["path"]
+    path = client.post("/v1/calendar/rotate").json()["path"]
+    assert _feed(client, named).status_code == 404
+    assert _feed(client, path).status_code == 200
+
+
 def test_two_accounts_can_choose_the_same_name_but_never_share_a_link(client, monkeypatch):
-    letters = iter("aaabbbaaa")
+    letters = iter("aaabbbaaaccc")
     monkeypatch.setattr(spaces.secrets, "choice", lambda _: next(letters))
     name = {"name": "lich-hoc-cua-toi"}
     first = client.put("/v1/calendar", json=name).json()["path"]
@@ -166,12 +194,14 @@ def test_two_accounts_can_choose_the_same_name_but_never_share_a_link(client, mo
     headers = {"Authorization": "Bearer " + other.json()["token"]}
     terms = {"terms_version": TERMS_VERSION}
     client.put("/v1/workspace", json=terms, headers=headers).raise_for_status()
-    second = client.put("/v1/calendar", json=name, headers=headers).json()["path"]
-    assert (first, second) == tuple(f"/calendar/lich-hoc-cua-toi-{x}.ics" for x in ("aaa", "bbb"))
-    # The third choice draws the letters of the first account.
+    own = {"name": "lich-cua-ban-toi"}
+    current = client.put("/v1/calendar", json=own, headers=headers).json()["path"]
+    # The next choice draws the letters of the first account.
     refused = client.put("/v1/calendar", json=name, headers=headers)
     assert (refused.status_code, refused.json()["code"]) == (409, "conflict")
-    assert client.get("/v1/timeline", headers=headers).json()["calendar"] == second
+    assert client.get("/v1/timeline", headers=headers).json()["calendar"] == current
+    second = client.put("/v1/calendar", json=name, headers=headers).json()["path"]
+    assert (first, second) == tuple(f"/calendar/lich-hoc-cua-toi-{x}.ics" for x in ("aaa", "ccc"))
     assert "Đăng ký học phần" in _feed(client, first).text
     assert "Đăng ký học phần" not in _feed(client, second).text
 

@@ -590,7 +590,10 @@ def create_app(
 
     @app.put("/v1/calendar", tags=["calendar"])
     def name_calendar(data: CalendarName, space: Current) -> CalendarLink:
-        """Create or rename the calendar link; the previous subscription URL stops working."""
+        """Create or rename the calendar link; the previous subscription URL stops working.
+
+        Repeating the current name returns the current link unchanged.
+        """
         return CalendarLink(path=spaces.name_calendar(space, data.name))
 
     @app.delete("/v1/calendar", status_code=204, tags=["calendar"])

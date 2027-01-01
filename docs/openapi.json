@@ -3471,7 +3471,7 @@
         ]
       },
       "put": {
-        "description": "Create or rename the calendar link; the previous subscription URL stops working.",
+        "description": "Create or rename the calendar link; the previous subscription URL stops working.\n\nRepeating the current name returns the current link unchanged.",
         "operationId": "name_calendar_v1_calendar_put",
         "requestBody": {
           "content": {

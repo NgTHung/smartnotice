@@ -673,11 +673,11 @@ function renameCalendar() {
   dialog('Change calendar link',
     el('p', 'muted', 'Three random letters are added to the name. Anyone who guesses the link can read your task names and dates, ' +
       'so avoid your name or student ID. ' +
-      'The old link stops working, and calendar apps need the new one.'),
+      'With a new name, the old link stops working and calendar apps need the new one. The current name keeps the link.'),
     form(() => run(async () => {
       await request('calendar', 'PUT', {name: name.value});
       return request('timeline');
-    }, 'Link changed').then(done => done && $('#account').onclick()),
+    }, 'Link saved').then(done => done && $('#account').onclick()),
     el('label', '', 'Link name (12 to 40 lowercase letters, digits or hyphens)', name),
     el('button', 'primary', 'Save link')));
 }

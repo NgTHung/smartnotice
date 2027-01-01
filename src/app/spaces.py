@@ -294,10 +294,13 @@ class Spaces:
     def name_calendar(self, space: Workspace, name: str) -> str:
         """Create or replace the calendar token with a chosen name and return its path.
 
-        Three new random letters follow the name, also when the name stays the same.
-        Raise Conflict for a demo, or if another account has the same name and letters.
+        Three random letters follow the name. The current name keeps its letters, so a
+        repeated request cannot disable the link that the first one created. Raise Conflict
+        for a demo, or if another account has the same name and letters.
         """
         with space.use():
+            if space.calendar and space.calendar[:-SUFFIX_LENGTH] == f"{name}-":
+                return calendar_path(space.calendar)
             suffix = random_code(SUFFIX_ALPHABET, SUFFIX_LENGTH)
             return self._store_calendar(space, f"{name}-{suffix}")
 
