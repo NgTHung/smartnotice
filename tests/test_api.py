@@ -367,3 +367,22 @@ def test_remote_client_limit_keeps_room_for_others(monkeypatch):
         assert send().status_code == 429
         monkeypatch.setattr(service, "address", lambda request: "different")
         assert send().status_code == 200
+
+
+@pytest.mark.parametrize("reason,expected", [("missing", 503), ("length", 422), ("quota", 429)])
+def test_remote_preflight_preserves_local_quota(monkeypatch, reason, expected):
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "" if reason == "missing" else "fake")
+    monkeypatch.setattr(service, "extract_bamibert", extract_demo)
+    monkeypatch.setattr(service, "REMOTE_IMPORTS_PER_CLIENT", 1)
+    with TestClient(create_app(clients=ClientLimit(submissions=2))) as client:
+        headers = _open(client)
+        data = dict(kind="web", stream="course", text=TEXT, use_bamibert=True)
+        if reason == "quota":
+            assert client.post("/v1/notices", headers=headers, json=data).status_code == 200
+            data["stream"] = "other"
+        elif reason == "length":
+            data["text"] = "a" * 12001
+        assert client.post("/v1/notices", headers=headers, json=data).status_code == expected
+        if reason != "quota":
+            assert client.post("/v1/notices", headers=headers, json=data).status_code == expected
+        assert _import(client, headers, stream="local").status_code == 200

@@ -129,6 +129,8 @@ Local and remote imports have independent concurrency limits. A process accepts 
 12 remote attempts per rolling hour, with at most 4 per client across sessions.
 Demos collectively can use at most 8 of the 12 attempts. Signed-in accounts can use any remaining capacity.
 Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.
+Requests refused before extraction because of missing configuration, input length
+or a remote rate limit consume no demo extraction quota.
 Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
 The counter resets on restart. Use a shared proxy limit for multiple workers.
 
@@ -161,7 +163,12 @@ removed composite action can still be extracted. Merging an older notice leaves 
 action offsets intact.
 Switching can add a `date_added`
 alert or signal a moved date, removed date or changed school status.
-Repeated actions share one task. For each role, matching dates count once. Conflicting
+A switch preserves both a corrected date and the prior school date used for
+comparison, even if the other extractor suggests a different date.
+Automated web submissions can set `preserve_extractor: true` to skip a notice
+already processed by the other extractor. The default is false for manual imports.
+Repeated actions share one task. Identical arguments are deduplicated. When one
+time span has competing roles in a task, each affected field requires review. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
 list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
 or a checked confirmation box. For a disputed date, explicitly sending JSON

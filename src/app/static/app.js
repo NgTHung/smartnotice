@@ -46,7 +46,7 @@ function notify(message) {
   timer = setTimeout(() => $('#toast').hidden = true, 4200);
 }
 
-let importing = false;
+const importing = new Set();
 const pendingReads = new Map();
 
 function markSeen(task) {
@@ -72,7 +72,7 @@ async function run(action, message, keepDialog = () => false) {
   const owner = modal.open ? $('#dialog-body').firstElementChild : null;
   if (busy) {
     const wait = 'Another request is still running. Wait for it to finish, then try again.';
-    if (modal.open) $('.error').textContent = wait;
+    if (modal.open) $('#modal .error').textContent = wait;
     else notify(wait);
     return false;
   }
@@ -116,13 +116,13 @@ async function refreshTimeline() {
 }
 
 async function importNotice(submit, action) {
-  if (importing || busy) {
-    $('.error').textContent = 'Wait for the current request before importing another notice.';
+  const started = bearer();
+  if (importing.has(started) || busy) {
+    $('#modal .error').textContent = 'Wait for the current request before importing another notice.';
     return;
   }
-  $('.error').textContent = '';
-  const started = bearer();
-  importing = true;
+  $('#modal .error').textContent = '';
+  importing.add(started);
   try {
     const next = await action();
     if (started !== bearer()) return;
@@ -141,7 +141,7 @@ async function importNotice(submit, action) {
     if (started !== bearer()) return;
     fail(error, modal.open && submit.isConnected);
   } finally {
-    importing = false;
+    importing.delete(started);
   }
 }
 
@@ -392,7 +392,7 @@ function details(task, changes) {
   if (fresh(task).length) pane.append(chips(fresh(task)));
   const path = 'events/' + task.id;
   if (['postponed', 'cancelled'].includes(task.source_status)) {
-    const text = task.extractor === 'bamibert-space' && anchor(task)
+    const text = task.extractor === 'bamibert-space' && !task.status_verified && anchor(task)
       ? 'The previous school status was ' + task.source_status + '. Verify the date with the school before acting.'
       : task.source_status === 'postponed'
       ? 'The school postponed this event. The old date no longer applies; wait for a new notice.'

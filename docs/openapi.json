@@ -1952,6 +1952,11 @@
             "title": "Kind",
             "type": "string"
           },
+          "preserve_extractor": {
+            "default": false,
+            "title": "Preserve Extractor",
+            "type": "boolean"
+          },
           "reference_date": {
             "anyOf": [
               {

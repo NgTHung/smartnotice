@@ -238,14 +238,22 @@ def _stated_dates(arguments: list[Argument]) -> dict[DateField, SourceDate]:
     return found
 
 
-def _remote_dates(arguments: list[Argument]) -> tuple[dict[DateField, SourceDate], list[DateField]]:
+def _remote_dates(
+    arguments: list[Argument], spans: dict[str, Span]
+) -> tuple[dict[DateField, SourceDate], list[DateField]]:
     """Retain one agreed date per role and expose conflicts for manual confirmation."""
     dates = {}
     review = []
+    roles_by_range: dict[tuple[int, int], set[str]] = {}
+    for argument in arguments:
+        if argument.role:
+            span = spans[argument.span_id]
+            roles_by_range.setdefault((span.start, span.end), set()).add(argument.role)
+    disputed = {role for roles in roles_by_range.values() if len(roles) > 1 for role in roles}
     for role, name in DATE_ROLES.items():
         matches = [a for a in arguments if a.role == role]
         resolved = {a.normalized_date for a in matches if a.normalized_date is not None}
-        if len(resolved) > 1:
+        if role in disputed or len(resolved) > 1:
             review.append(name)
         elif matches:
             dates[name] = SourceDate(
@@ -736,8 +744,12 @@ class Timeline:
             values |= {n: getattr(old, n) for n in DATE_FIELDS if n not in edited}
         for name in set(old.edited) - edited:
             was, now = before.get(name), after.get(name)
-            if switching and was and (not now or now.date is None):
-                after[name] = was
+            if switching:
+                # Another model's interpretation is not a new school baseline.
+                if was is None:
+                    after.pop(name, None)
+                else:
+                    after[name] = was
             if switching or name in new.review_dates or (was and was.date) == (now and now.date):
                 values[name] = getattr(old, name)
                 edited.add(name)
@@ -785,7 +797,13 @@ class Timeline:
         return current
 
     def accepts(
-        self, stream: str, notice: Notice, *, remote: bool = False, current: bool = False
+        self,
+        stream: str,
+        notice: Notice,
+        *,
+        remote: bool = False,
+        current: bool = False,
+        preserve_extractor: bool = False,
     ) -> bool:
         """Return False for a replay. Raise if this session cannot take the notice.
 
@@ -795,6 +813,8 @@ class Timeline:
         """
         if not notice.synthetic and stream.startswith("demo-"):
             raise Conflict("Reserved demo stream")
+        if preserve_extractor and _key(stream, notice, not remote) in self.seen:
+            return False
         known = _key(stream, notice, remote) in self.seen
         return not known or (current and self.latest.get(stream) != notice.raw_sha256)
 
@@ -918,7 +938,7 @@ class Timeline:
             review_dates = []
             status_review = False
             if remote:
-                dates, review_dates = _remote_dates(arguments)
+                dates, review_dates = _remote_dates(arguments, spans)
                 status_review = bool(CANCELLED.search(context) or POSTPONED.search(context))
                 status, status_text = "unknown", None
             else:

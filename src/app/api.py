@@ -175,36 +175,37 @@ def create_app(
                 if not slot.acquire(blocking=False):
                     raise Busy("The extractor is busy. Retry shortly.")
                 held.callback(slot.release)
+            if client is not None:
+                if not configured():
+                    raise ModelUnavailable("BamiBERT is not configured on this server.")
+                if len(notice.text) > 12000:
+                    raise InvalidInput("Expected web text up to 12000 characters")
+                with guard:
+                    now = monotonic()
+                    while remote_calls and remote_calls[0][0] <= now - 3600:
+                        remote_calls.popleft()
+                    if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
+                        raise RateLimited(
+                            "BamiBERT hourly limit reached.",
+                            ceil(remote_calls[0][0] + 3600 - now),
+                        )
+                    if not space.account:
+                        demos = [at for at, _, demo in remote_calls if demo]
+                        if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
+                            raise RateLimited(
+                                "BamiBERT demo limit reached.",
+                                ceil(demos[0] + 3600 - now),
+                            )
+                    attempts = [at for at, owner, _ in remote_calls if owner == client]
+                    if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
+                        raise RateLimited(
+                            "BamiBERT hourly limit for this client reached.",
+                            ceil(attempts[0] + 3600 - now),
+                        )
+                    held.enter_context(spaces.one_extraction(space))
+                    remote_calls.append((now, client, not space.account))
+                return run_extractor(extract_bamibert, notice)
             with spaces.one_extraction(space):
-                if client is not None:
-                    if not configured():
-                        raise ModelUnavailable("BamiBERT is not configured on this server.")
-                    if len(notice.text) > 12000:
-                        raise InvalidInput("Expected web text up to 12000 characters")
-                    with guard:
-                        now = monotonic()
-                        while remote_calls and remote_calls[0][0] <= now - 3600:
-                            remote_calls.popleft()
-                        if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
-                            raise RateLimited(
-                                "BamiBERT hourly limit reached.",
-                                ceil(remote_calls[0][0] + 3600 - now),
-                            )
-                        if not space.account:
-                            demos = [at for at, _, demo in remote_calls if demo]
-                            if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
-                                raise RateLimited(
-                                    "BamiBERT demo limit reached.",
-                                    ceil(demos[0] + 3600 - now),
-                                )
-                        attempts = [at for at, owner, _ in remote_calls if owner == client]
-                        if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
-                            raise RateLimited(
-                                "BamiBERT hourly limit for this client reached.",
-                                ceil(attempts[0] + 3600 - now),
-                            )
-                        remote_calls.append((now, client, not space.account))
-                    return run_extractor(extract_bamibert, notice)
                 return run_extractor(extract, notice)
 
     def import_notice(
@@ -214,11 +215,16 @@ def create_app(
         *,
         current: bool = False,
         remote_client: str | None = None,
+        preserve_extractor: bool = False,
     ) -> Board:
         """Extract and commit a prepared notice. Callers hold the import claim."""
         with space.use() as tracker:
             if not tracker.accepts(
-                stream, notice, current=current, remote=remote_client is not None
+                stream,
+                notice,
+                current=current,
+                remote=remote_client is not None,
+                preserve_extractor=preserve_extractor,
             ):
                 return space.view()
         annotation = run_limited(space, notice, remote_client)
@@ -429,6 +435,7 @@ def create_app(
                     space,
                     data.stream,
                     notice,
+                    preserve_extractor=data.kind == "web" and data.preserve_extractor,
                     remote_client=address(request)
                     if data.kind == "web" and data.use_bamibert
                     else None,

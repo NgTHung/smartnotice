@@ -124,6 +124,7 @@ class WebInput(Record):
 
     kind: Literal["web"]
     use_bamibert: bool = Field(default=False, strict=True)
+    preserve_extractor: bool = Field(default=False, strict=True)
     stream: Stream
     text: str = Field(min_length=1, max_length=16000)
     reference_date: date | None = None

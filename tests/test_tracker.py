@@ -1158,3 +1158,84 @@ def test_removed_combined_action_allows_distinct_corrected_spans(client, remote_
         "Đăng ký hội thảo": None,
         "nộp học phí": "2026-12-25",
     }
+
+
+def test_switch_different_prediction_preserves_corrected_baseline(client, remote_import):
+    text = "Nộp hồ sơ | Hạn 20/12/2026 | Mã 25/12/2026"
+    task = _post(client, text)["events"][0]
+    assert (
+        client.patch("/v1/events/" + task["id"], json=dict(version=1, due="2026-12-24")).status_code
+        == 200
+    )
+    switched = remote_import(text, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])])["events"][0]
+    assert switched["due"] == "2026-12-24"
+    updated = _post(client, text + " | Moodle")["events"][0]
+    assert updated["due"] == "2026-12-24"
+    assert not {"earlier", "edit_overridden"}.intersection(updated["attention"])
+    assert switched["source_dates"]["due"]["date"] == "2026-12-20"
+    assert _post(client, text.replace("20/", "28/"))["events"][0]["due"] == "2026-12-28"
+
+
+@pytest.mark.parametrize("second_role", ["DEADLINE", "EVENT_TIME"])
+def test_duplicate_remote_argument(client, monkeypatch, second_role):
+    from smartnotice.app import bamibert
+
+    text = "Nộp hồ sơ trước 20/12/2026."
+
+    def span(value, label):
+        start = text.index(value)
+        return dict(text=value, label=label, start=start, end=start + len(value))
+
+    day = dict(
+        **span("20/12/2026", "TIME"), role="DEADLINE", date="2026-12-20", inferred_year=False
+    )
+    event = dict(action=span("Nộp hồ sơ", "ACTION"), arguments=[day, day | {"role": second_role}])
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
+    monkeypatch.setattr(bamibert, "_request", lambda *_: {"events": [event]})
+    response = client.post(
+        "/v1/notices", json=dict(kind="web", stream="course", text=text, use_bamibert=True)
+    )
+    task = expand(client, response)["events"][0]
+    if second_role == "DEADLINE":
+        assert len(task["arguments"]) == 1 and task["due"] == "2026-12-20"
+    else:
+        assert set(task["review_dates"]) == {"due", "event_date"}
+        assert task["due"] is None and task["event_date"] is None
+
+
+def test_watcher_resend_keeps_manual_remote_choice(client, remote_import):
+    from smartnotice.app.contracts import WebInput
+    from smartnotice.app.watchers import submit
+
+    text = "Nộp hồ sơ | Hạn 20/12/2026"
+    item = WebInput(kind="web", stream="course", text=text)
+    submit(client, item)
+    remote = remote_import(text, [("Nộp hồ sơ", [])])
+    submit(client, item)
+    assert expand(client, client.get("/v1/timeline")) == remote
+    assert _post(client, text)["events"][0]["due"] == "2026-12-20"
+
+
+def test_corrected_deadline_survives_poll_switches_and_stale_replay(client, remote_import):
+    from smartnotice.app.contracts import WebInput
+    from smartnotice.app.watchers import submit
+
+    page = "Nộp hồ sơ | Hạn 20/12/2026 | Mã 25/12/2026"
+    task = _post(client, page)["events"][0]
+    url = "/v1/events/" + task["id"]
+    assert client.patch(url, json=dict(version=1, due="2026-12-24")).status_code == 200
+    watcher = WebInput(kind="web", stream="course", text=page)
+    for dates in ([("25/12/2026", "2026-12-25")], [], [("25/12/2026", "2026-12-25")]):
+        board = remote_import(page, [("Nộp hồ sơ", dates)])
+        submit(client, watcher)
+        assert expand(client, client.get("/v1/timeline")) == board
+        for state in (board, _post(client, page)):
+            (current,) = state["events"]
+            assert current["id"] == task["id"]
+            assert current["due"] == "2026-12-24"
+            assert current["source_dates"]["due"]["date"] == "2026-12-20"
+            assert "edit_overridden" not in current["attention"]
+    assert _post(client, page + " | Moodle")["events"][0]["due"] == "2026-12-24"
+    updated = _post(client, page.replace("20/", "28/"))
+    assert updated["events"][0]["due"] == "2026-12-28"
+    assert remote_import(page, [("Nộp hồ sơ", [("25/12/2026", "2026-12-25")])]) == updated

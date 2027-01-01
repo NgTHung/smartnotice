@@ -50,6 +50,7 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
     for row in payload["events"]:
         evidence = set()
         arguments = []
+        linked = set()
         for index, item in enumerate([row["action"], *row["arguments"]]):
             start, end, label = item["start"], item["end"], item["label"]
             if (
@@ -66,12 +67,21 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
             if sentence is None:
                 raise ValueError("Invalid BamiBERT evidence")
             evidence.add(sentence.sentence_id)
-            key = start, end, label
+            # Distinct time interpretations need separate links for validation.
+            interpretation = (
+                (item["role"], item["date"], item["inferred_year"]) if label == "TIME" else None
+            )
+            key = start, end, label, interpretation
             if key not in spans:
                 spans[key] = Span(
                     span_id=f"s{len(spans)}", start=start, end=end, label=label, text=item["text"]
                 )
             sid = spans[key].span_id
+            if index and label != "TIME" and item["role"] != label:
+                raise ValueError("Invalid BamiBERT evidence")
+            if sid in linked:
+                continue
+            linked.add(sid)
             if index == 0:
                 action = sid
             elif label == "TIME":
@@ -84,10 +94,8 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
                         inferred=item["inferred_year"],
                     )
                 )
-            elif item["role"] == label:
-                arguments.append(Argument(span_id=sid))
             else:
-                raise ValueError("Invalid BamiBERT evidence")
+                arguments.append(Argument(span_id=sid))
         events.append(
             Event(
                 event_id=f"e{len(events)}",

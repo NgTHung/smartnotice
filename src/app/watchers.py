@@ -69,8 +69,11 @@ def submit(client: httpx.Client, item: NoticeInput, *, attempts: int = 60) -> No
     Wait for Retry-After seconds, five by default and at most one minute. Other
     failures, and a service busy on every attempt, raise HTTPStatusError.
     """
+    payload = item.model_dump(mode="json")
+    if isinstance(item, WebInput):
+        payload["preserve_extractor"] = True
     for attempt in range(1, attempts + 1):
-        response = client.post("/v1/notices", json=item.model_dump(mode="json"))
+        response = client.post("/v1/notices", json=payload)
         if not _is_busy(response) or attempt == attempts:
             break
         delay = response.headers.get("retry-after", "")
