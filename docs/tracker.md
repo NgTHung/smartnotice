@@ -261,7 +261,7 @@ These limits apply to pages that need a request:
 
 Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
 
-Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text to the team worker or its Space fallback without prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
+Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
 
 ## Subscribe to a calendar
 

@@ -78,7 +78,7 @@ The Space accepts up to 12,000 characters and the worker up to 16,000. The Space
 
 `use_bamibert` is accepted for `kind: "url"` as well as for pasted web text, and the school page form gets the same checkbox. The flag stays off by default. Only the redacted text and the reference date leave the hosted instance, for either host.
 
-The checkbox says that the redacted text goes to a computer of the team, or to Hugging Face when that computer is unavailable.
+The checkbox reads “Use BamiBERT. The redacted text and the publication date go to a computer of the SmartNotice team. If it gives no usable answer, they also go to Hugging Face. Use this only for public or invented notices.”
 
 The application design allows unreviewed school notices only for an extractor on the service machine. A page that a user adds with the checkbox becomes an exception, because its text is public. The project owner approved it on 2027-01-01. Update the application design in the same change.
 

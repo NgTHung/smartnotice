@@ -704,7 +704,7 @@ const bamibertProgress = 'Extracting with BamiBERT. This can take a few minutesâ
 function bamibertOption() {
   const remote = Object.assign(el('input', ''), {type: 'checkbox', disabled: !board.bamibert_available});
   const text = board.bamibert_available
-    ? 'Use BamiBERT. The redacted text goes to a computer of the SmartNotice team, or to Hugging Face when that computer is unavailable. Use this only for public or invented notices.'
+    ? 'Use BamiBERT. The redacted text and the publication date go to a computer of the SmartNotice team. If it gives no usable answer, they also go to Hugging Face. Use this only for public or invented notices.'
     : 'BamiBERT is not configured on this server.';
   return {remote, label: el('label', '', remote, text)};
 }

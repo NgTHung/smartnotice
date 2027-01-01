@@ -310,7 +310,7 @@ Add `test_an_unchanged_page_is_extracted_once`, which submits the same page twic
 
 - [ ] **Step 3: Implement the field** and pass `remote_client=address(request) if data.use_bamibert else None` for pages
 
-- [ ] **Step 4: Update the dashboard.** Add the checkbox to the school page form and use one shared label in both forms: `Use BamiBERT. The redacted text goes to a computer of the SmartNotice team, or to Hugging Face when that computer is unavailable. Use this only for public or invented notices.` While it runs, show `Extracting with BamiBERT. This can take a few minutes…`. Keep the message for an unconfigured server.
+- [ ] **Step 4: Update the dashboard.** Add the checkbox to the school page form and use one shared label in both forms: `Use BamiBERT. The redacted text and the publication date go to a computer of the SmartNotice team. If it gives no usable answer, they also go to Hugging Face. Use this only for public or invented notices.` While it runs, show `Extracting with BamiBERT. This can take a few minutes…`. Keep the message for an unconfigured server.
 
 - [ ] **Step 5: Update the documents.** Run `uv run python tools/export_openapi.py`. In `interface.md`, describe both hosts, the limits and the fallback. In `tracker.md`, add how to start the worker and set the two variables. In the application design, record the decisions of 2027-01-01 on the worker and on public pages added by a user.
 
@@ -333,7 +333,7 @@ Ask the owner before changing anything on the hosted instance, and let the owner
 
 - [ ] **Step 2: Start the worker** on the GPU machine with `--host` set to its Tailscale address. Allow the port in the Windows firewall for the hosted instance's Tailscale address only.
 
-- [ ] **Step 3: Check the route from the container on the hosted instance.** Open `<worker URL>/health` with Python inside the container. Expected: the checkpoint prefix of Task 2. Check from a device outside the tailnet that the port does not answer.
+- [ ] **Step 3: Check the route from the container on the hosted instance.** Request `<worker URL>/health` with Python inside the container. Send an `Authorization: Bearer` header using the container's `SMARTNOTICE_WORKER_TOKEN`. Expect the checkpoint prefix of Task 2. An HTTP 401 confirms the route is reachable and indicates a wrong token. Check from a device outside the tailnet that the port does not answer.
 
 - [ ] **Step 4: Submit one invented notice** with BamiBERT on the hosted instance. Expected: the task appears and the log says `worker answered`.
 

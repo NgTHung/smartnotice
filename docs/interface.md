@@ -130,15 +130,20 @@ host. The board sets `bamibert_available` when either host is configured.
 The [worker setup](tracker.md#run-the-bamibert-worker) lists the required settings.
 
 The worker on a team computer accepts up to 16,000 characters. The service calls
-it first when configured. The worker connection and read timeouts are 3 and 30
-seconds. A transport failure, unsuccessful HTTP response or malformed response
-envelope allows fallback to the configured Hugging Face Space when the text fits
-its 12,000-character limit. With only the Space configured, longer text returns
+it first when configured. The connection timeout is 3 seconds. The service
+allows 30 seconds from the start of the request to receive the complete response.
+If the worker cannot acquire its inference lock within 10 seconds, it returns
+HTTP 503. A transport failure, an unsuccessful HTTP response, a response body
+over 16 MiB or a malformed response envelope allows fallback to the configured
+Hugging Face Space when the text fits its 12,000-character limit. With only the Space configured, longer text returns
 `invalid_input`. If the configured worker is unavailable and there is no eligible
 fallback, or if both hosts fail, the service returns retryable HTTP 503
 `model_unavailable`. A valid empty event list returns `no_events`. Invalid event
 evidence returns HTTP 502 `model_invalid_output`. Both results end the request
-without another host call.
+without another host call. Each event supplies an argument list. Each `TIME`
+argument supplies the ISO date or `null` and the boolean `inferred_year` derived
+from its exact span text and the notice's reference date. The tracker recomputes
+both fields using the shared date normalizer and rejects discrepancies.
 
 The Space refuses a notice when the number of predicted actions multiplied by the
 number of token windows exceeds 256. It can also refuse a request when its ZeroGPU
@@ -167,6 +172,9 @@ includes the status and date review flags. Fetch full evidence and history from
 Switching extractors on the same document and reference date records `reextracted`
 for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
 replace its newer revision by changing extractors. Newly detected actions create tasks.
+When a live school page returns to an earlier version, the tracker applies the
+current page as a revision even if the extractor changed. Historical pasted text
+follows the replay rules. An omitted action alone keeps its existing task.
 When switching on the same document, one unambiguous nested action span can match
 an existing task in either direction. Exact matches take precedence. Later notices
 in the same stream can use either matched wording to revise that task. If a later
