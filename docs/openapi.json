@@ -311,6 +311,22 @@
         "title": "CalendarLink",
         "type": "object"
       },
+      "CalendarName": {
+        "additionalProperties": false,
+        "description": "Choose the start of the calendar path, such as `lich-hoc-cua-toi`.\n\nThe service adds a hyphen and three random letters. They are too few to stop a program\nthat tries every combination, so the name itself should be hard to guess.",
+        "properties": {
+          "name": {
+            "pattern": "^[a-z0-9-]{12,40}$",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CalendarName",
+        "type": "object"
+      },
       "Change": {
         "additionalProperties": false,
         "description": "Record one ordered transition with its previous and current values.\n\nAn `ignored` change keeps the current version and shows an older notice in\n`after` without applying it.",
@@ -2361,7 +2377,7 @@
   "info": {
     "description": "Academic task timeline. Default predictions use demo rules.",
     "title": "SmartNotice",
-    "version": "2.1.0"
+    "version": "2.2.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -2375,7 +2391,7 @@
             "name": "feed",
             "required": true,
             "schema": {
-              "pattern": "^[A-Za-z0-9_-]{32}$",
+              "pattern": "^[A-Za-z0-9_-]{12,44}$",
               "title": "Feed",
               "type": "string"
             }
@@ -3450,6 +3466,151 @@
           }
         ],
         "summary": "Create Calendar",
+        "tags": [
+          "calendar"
+        ]
+      },
+      "put": {
+        "description": "Create or rename the calendar link; the previous subscription URL stops working.",
+        "operationId": "name_calendar_v1_calendar_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalendarName"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalendarLink"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Gone"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Name Calendar",
         "tags": [
           "calendar"
         ]

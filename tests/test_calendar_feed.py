@@ -2,12 +2,14 @@
 
 import base64
 import json
+import re
 import sqlite3
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 from smartnotice.app import accounts as module
+from smartnotice.app import spaces
 from smartnotice.app.accounts import Accounts
 from smartnotice.app.api import create_app
 from smartnotice.app.store import RETENTION_SECONDS, SCHEMA, Store
@@ -107,6 +109,78 @@ def test_a_replaced_or_removed_link_stops_working_and_keeps_the_timeline(client)
     assert client.delete("/v1/calendar").status_code == 204
     assert _feed(client, second).status_code == 404
     assert client.get("/v1/timeline").json() == board | {"calendar": None, "changed": []}
+
+
+def test_a_new_link_is_a_short_lowercase_code(client):
+    paths = [
+        client.post("/v1/calendar").json()["path"],
+        client.post("/v1/calendar/rotate").json()["path"],
+    ]
+    assert all(re.fullmatch(r"/calendar/[a-z0-9]{16}\.ics", path) for path in paths)
+    assert paths[0] != paths[1]
+
+
+def test_a_chosen_link_name_gets_three_random_letters(client):
+    def choose(name):
+        response = client.put("/v1/calendar", json={"name": name})
+        assert response.status_code == 200, response.text
+        path = response.json()["path"]
+        assert re.fullmatch(rf"/calendar/{name}-[a-z]{{3}}\.ics", path)
+        return path
+
+    first = choose("lich-hoc-cua-toi")  # Without a link, choosing a name creates one.
+    _post(client)
+    second = choose("x" * 40)
+    assert client.get("/v1/timeline").json()["calendar"] == second
+    assert "Đăng ký học phần" in _feed(client, second).text
+    assert _feed(client, first).status_code == 404
+    assert _feed(client, f"/calendar/{'x' * 40}.ics").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "",
+        "a" * 11,
+        "a" * 41,
+        "Lich-Hoc-Cua-Toi",
+        "lịch-học-của-tôi",
+        "a/b/c/d/e/f/g",
+        "a b c d e f g",
+    ],
+)
+def test_an_unsuitable_link_name_keeps_the_current_link(client, name):
+    path = client.post("/v1/calendar").json()["path"]
+    response = client.put("/v1/calendar", json={"name": name})
+    assert (response.status_code, response.json()["code"]) == (422, "invalid_input")
+    assert _feed(client, path).status_code == 200
+
+
+def test_two_accounts_can_choose_the_same_name_but_never_share_a_link(client, monkeypatch):
+    letters = iter("aaabbbaaa")
+    monkeypatch.setattr(spaces.secrets, "choice", lambda _: next(letters))
+    name = {"name": "lich-hoc-cua-toi"}
+    first = client.put("/v1/calendar", json=name).json()["path"]
+    _post(client)
+    other = client.post("/v1/auth/register", json=CREDENTIALS | {"username": "student-02"})
+    headers = {"Authorization": "Bearer " + other.json()["token"]}
+    terms = {"terms_version": TERMS_VERSION}
+    client.put("/v1/workspace", json=terms, headers=headers).raise_for_status()
+    second = client.put("/v1/calendar", json=name, headers=headers).json()["path"]
+    assert (first, second) == tuple(f"/calendar/lich-hoc-cua-toi-{x}.ics" for x in ("aaa", "bbb"))
+    # The third choice draws the letters of the first account.
+    refused = client.put("/v1/calendar", json=name, headers=headers)
+    assert (refused.status_code, refused.json()["code"]) == (409, "conflict")
+    assert client.get("/v1/timeline", headers=headers).json()["calendar"] == second
+    assert "Đăng ký học phần" in _feed(client, first).text
+    assert "Đăng ký học phần" not in _feed(client, second).text
+
+
+def test_a_link_from_an_earlier_version_still_works(client, storage):
+    (account,) = storage.accounts()
+    token = "aF_E-Vhdxro28S9Tpczo-XYuQOKovwpD"
+    assert storage.set_calendar(account, token)
+    assert _feed(client, f"/calendar/{token}.ics").status_code == 200
 
 
 def test_calendar_errors_carry_stable_codes(client):

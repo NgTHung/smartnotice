@@ -666,6 +666,22 @@ const refresh = (path, method) => async () => {
   return request('timeline');
 };
 
+function renameCalendar() {
+  const name = Object.assign(el('input', ''), {required: true, pattern: '[a-z0-9\\-]{12,40}', maxLength: 40,
+    title: '12 to 40 lowercase letters without accents, digits or hyphens', autocapitalize: 'none', spellcheck: false,
+    placeholder: 'lich-hoc-cua-toi'});
+  dialog('Change calendar link',
+    el('p', 'muted', 'Three random letters are added to the name. Anyone who guesses the link can read your task names and dates, ' +
+      'so avoid your name or student ID. ' +
+      'The old link stops working, and calendar apps need the new one.'),
+    form(() => run(async () => {
+      await request('calendar', 'PUT', {name: name.value});
+      return request('timeline');
+    }, 'Link changed').then(done => done && $('#account').onclick()),
+    el('label', '', 'Link name (12 to 40 lowercase letters, digits or hyphens)', name),
+    el('button', 'primary', 'Save link')));
+}
+
 function calendarSection() {
   if (!board.calendar) {
     return el('div', 'block', el('h3', '', 'Calendar link'),
@@ -681,6 +697,7 @@ function calendarSection() {
     Object.assign(el('input', ''), {readOnly: true, value: http, ariaLabel: 'Calendar link'}),
     el('div', 'actions', open,
       button('Copy link', () => run(() => navigator.clipboard.writeText(http), 'Link copied')),
+      button('Change link', renameCalendar),
       button('New link', () => run(refresh('calendar/rotate', 'POST'), 'Old link disabled')),
       button('Remove link', () => run(refresh('calendar', 'DELETE'), 'Calendar link removed'))));
 }

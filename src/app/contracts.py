@@ -525,6 +525,16 @@ class TaskDetail(Record):
     profile_answers: dict[str, Literal["yes", "no"]] = {}
 
 
+class CalendarName(Record):
+    """Choose the start of the calendar path, such as `lich-hoc-cua-toi`.
+
+    The service adds a hyphen and three random letters. They are too few to stop a program
+    that tries every combination, so the name itself should be hard to guess.
+    """
+
+    name: str = Field(pattern=r"^[a-z0-9-]{12,40}$")
+
+
 class CalendarLink(Record):
     """Return the path that calendar apps subscribe to."""
 
