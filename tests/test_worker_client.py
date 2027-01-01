@@ -1,5 +1,6 @@
 """Exercise worker routing with invented notices and mocked HTTP only."""
 
+import asyncio
 import json
 import logging
 from contextlib import contextmanager
@@ -84,17 +85,19 @@ def upstreams(monkeypatch):
         assert request.url.host == "phattruong344-smartnotice.hf.space"
         return space(request)
 
-    constructor = httpx.Client
+    def mock_client(constructor):
+        def client(**options):
+            kwargs.append(options)
+            return constructor(transport=httpx.MockTransport(serve), **options)
 
-    def client(**options):
-        kwargs.append(options)
-        return constructor(transport=httpx.MockTransport(serve), **options)
+        return client
 
     def configure(reply, *, post=None, result=None):
         nonlocal worker_reply, space_post, space_result
         worker_reply, space_post, space_result = reply, post, result
 
-    monkeypatch.setattr(bamibert.httpx, "Client", client)
+    monkeypatch.setattr(bamibert.httpx, "Client", mock_client(httpx.Client))
+    monkeypatch.setattr(bamibert.httpx, "AsyncClient", mock_client(httpx.AsyncClient))
     return configure, worker_calls, space_calls, kwargs
 
 
@@ -193,6 +196,61 @@ def test_an_unavailable_worker_is_replaced(client, upstreams, caplog, failure):
     assert messages[1] == "bamibert: space answered"
     for private in (TEXT, WORKER, WORKER_TOKEN, SPACE_TOKEN, "invented private error text"):
         assert all(private not in message for message in messages)
+
+
+def test_worker_response_deadline_includes_headers_and_all_chunks(client, upstreams, monkeypatch):
+    configure, worker, space, _ = upstreams
+    now, drained = 100, False
+    monkeypatch.setattr(bamibert, "monotonic", lambda: now)
+
+    class SlowAnswer(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal now, drained
+            now += 10
+            yield b'{"events":'
+            now += 10
+            yield b"[]}"
+            drained = True
+
+    def slow(request):
+        nonlocal now
+        now += 11
+        return httpx.Response(200, stream=SlowAnswer())
+
+    configure(slow)
+    response = _post(client)
+    assert not drained
+    assert response.status_code == 200
+    assert len(worker) == 1 and [request.method for request in space] == ["POST", "GET"]
+
+
+def test_the_worker_deadline_cancels_a_stalled_read(client, upstreams, monkeypatch):
+    configure, worker, space, _ = upstreams
+    closed = False
+    monkeypatch.setattr(bamibert, "_WORKER_ANSWER_SECONDS", 0.05)
+
+    class StalledAnswer(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"events":'
+            await asyncio.sleep(0.25)
+            yield b"[]}"
+
+        async def aclose(self):
+            nonlocal closed
+            closed = True
+
+    configure(lambda request: httpx.Response(200, stream=StalledAnswer()))
+    assert _post(client).status_code == 200
+    assert closed and len(worker) == 1
+    assert [request.method for request in space] == ["POST", "GET"]
+
+
+def test_oversized_worker_response_falls_back(client, upstreams, monkeypatch):
+    configure, worker, space, _ = upstreams
+    monkeypatch.setattr(bamibert, "_MAX_WORKER_RESPONSE_BYTES", 32, raising=False)
+    configure(lambda request: httpx.Response(200, content=b'{"events":[]}' + b" " * 32))
+    assert _post(client).status_code == 200
+    assert len(worker) == 1 and [request.method for request in space] == ["POST", "GET"]
 
 
 def test_wrong_offsets_are_not_retried(client, upstreams):
@@ -320,6 +378,10 @@ def test_wrong_space_offsets_report_invalid_output(client, upstreams):
     "url,token,variable",
     [
         ("ftp://private.invalid", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
+        *[
+            (f"http://private.invalid:{port}", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL")
+            for port in (-1, 0, 65536, 99999)
+        ],
         ("http:///private", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
         ("https://fake:fake@private.invalid", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),
         (f"{WORKER}?private=placeholder", WORKER_TOKEN, "SMARTNOTICE_WORKER_URL"),

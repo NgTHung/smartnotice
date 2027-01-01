@@ -1,5 +1,6 @@
 """Call BamiBERT hosts for explicitly selected web imports."""
 
+import asyncio
 import json
 import logging
 import os
@@ -18,6 +19,10 @@ SPACE_TEXT = 12000
 _WORKER_URL = "SMARTNOTICE_WORKER_URL"
 _WORKER_TOKEN = "SMARTNOTICE_WORKER_TOKEN"
 _WORKER_UNAVAILABLE = "The BamiBERT worker is unavailable. Retry later."
+_WORKER_ANSWER_SECONDS = 30
+# A 16,000-character notice can yield at most 60 usable events. Allow over
+# 270 KiB of JSON per event for repeated evidence and metadata.
+_MAX_WORKER_RESPONSE_BYTES = 16 * 1024 * 1024
 logger = logging.getLogger("uvicorn.error.bamibert")
 
 _ENDPOINT = "https://phattruong344-smartnotice.hf.space/gradio_api/call/extract"
@@ -27,7 +32,7 @@ class SpaceError(RuntimeError):
     """Signal an unavailable or invalid upstream response without exposing input."""
 
 
-def _event_payload(data: str | bytes, *, wrapped: bool = False) -> dict:
+def _event_payload(data: str | bytes | bytearray, *, wrapped: bool = False) -> dict:
     def reject_constant(_: str) -> None:
         raise ValueError("Expected a JSON value")
 
@@ -170,9 +175,11 @@ def check_worker_settings() -> None:
         raise ValueError(f"Set {_WORKER_TOKEN} to enable the worker.")
     try:
         parts = urlsplit(url)
+        port = parts.port
         if (
             parts.scheme not in ("http", "https")
             or not parts.hostname
+            or (port is not None and not 1 <= port <= 65535)
             or parts.username is not None
             or parts.password is not None
             or "?" in url
@@ -183,10 +190,44 @@ def check_worker_settings() -> None:
     except (ValueError, httpx.InvalidURL):
         raise ValueError(
             f"{_WORKER_URL} must be an HTTP or HTTPS URL "
-            "without credentials, a query or a fragment."
+            "with a valid port and without credentials, a query or a fragment."
         ) from None
     if not token.isascii():
         raise ValueError(f"{_WORKER_TOKEN} must be an ASCII bearer token.")
+
+
+async def _worker_request(endpoint: httpx.URL, token: str, notice: Notice) -> dict:
+    reference = notice.reference_date
+    deadline = monotonic() + _WORKER_ANSWER_SECONDS
+    body = bytearray()
+    # Cancel socket waits too, including a stalled read after earlier chunks.
+    async with (
+        asyncio.timeout(_WORKER_ANSWER_SECONDS),
+        httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"},
+            timeout=httpx.Timeout(_WORKER_ANSWER_SECONDS, connect=3),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client,
+        client.stream(
+            "POST",
+            endpoint,
+            json={
+                "text": notice.text,
+                "reference_date": reference.isoformat() if reference else None,
+            },
+        ) as response,
+    ):
+        response.raise_for_status()
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise ValueError("Unexpected worker response encoding")
+        async for chunk in response.aiter_bytes():
+            if monotonic() >= deadline:
+                raise TimeoutError
+            if len(body) + len(chunk) > _MAX_WORKER_RESPONSE_BYTES:
+                raise ValueError("Worker response is too large")
+            body.extend(chunk)
+    return _event_payload(body)
 
 
 def extract_worker(notice: Notice) -> Annotation:
@@ -202,24 +243,9 @@ def extract_worker(notice: Notice) -> Annotation:
         raise WorkerUnavailable(_WORKER_UNAVAILABLE)
     base = httpx.URL(url)
     endpoint = base.copy_with(path=f"{base.path.rstrip('/')}/v1/extract")
-    reference = notice.reference_date
     try:
-        with httpx.Client(
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=httpx.Timeout(30, connect=3),
-            trust_env=False,
-            follow_redirects=False,
-        ) as client:
-            response = client.post(
-                endpoint,
-                json={
-                    "text": notice.text,
-                    "reference_date": reference.isoformat() if reference else None,
-                },
-            )
-            response.raise_for_status()
-            payload = _event_payload(response.content)
-    except (httpx.HTTPError, ValueError, RecursionError) as exc:
+        payload = asyncio.run(_worker_request(endpoint, token, notice))
+    except (httpx.HTTPError, TimeoutError, ValueError, RecursionError) as exc:
         reason = (
             exc.response.status_code
             if isinstance(exc, httpx.HTTPStatusError)

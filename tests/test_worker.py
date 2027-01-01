@@ -137,6 +137,38 @@ def test_a_failure_reveals_no_text(caplog):
     assert caplog.records[0].exc_info is None
 
 
+def test_a_waiting_extraction_is_refused_when_the_lock_stays_held(monkeypatch):
+    monkeypatch.setattr(worker, "_LOCK_WAIT_SECONDS", 0.02, raising=False)
+    extracting, release = Event(), Event()
+    calls = []
+
+    def extract(text, reference_date):
+        calls.append(text)
+        if text == "first":
+            extracting.set()
+            release.wait()
+        return {"events": []}
+
+    with (
+        TestClient(create_worker(extract, token="secret", checkpoint="abc")) as client,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        first = pool.submit(client.post, "/v1/extract", json={"text": "first"}, headers=AUTH)
+        try:
+            assert extracting.wait(0.5)
+            second = pool.submit(client.post, "/v1/extract", json={"text": "second"}, headers=AUTH)
+            try:
+                response = second.result(timeout=0.5)
+            except TimeoutError:
+                pytest.fail("The second request waited for the first extraction to finish")
+            assert response.status_code == 503
+            assert response.json() == {"detail": "Extraction unavailable"}
+        finally:
+            release.set()
+        assert first.result(timeout=0.5).status_code == 200
+        assert calls == ["first"]
+
+
 def test_health_answers_when_extractions_fill_the_sync_pool():
     extracting = Event()
     second_extracting = Event()

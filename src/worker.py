@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 _logger = logging.getLogger(__name__)
 _EXTRA_REQUIRED = "Install the bamibert extra to run the worker."
+_LOCK_WAIT_SECONDS = 10
 
 
 class _ExtractionRequest(BaseModel):
@@ -57,6 +58,7 @@ def create_worker(
 
     Pass an extractor that returns zero-based, half-open Python character offsets
     into the text as supplied and accepts a missing reference date as None.
+    A caller waiting 10 seconds for a busy extractor receives HTTP 503.
     A blank or non-ASCII token raises ValueError.
     """
     return _create_worker(extract, token_bytes=_token_bytes(token), checkpoint=checkpoint)
@@ -100,12 +102,15 @@ def _create_worker(
 
     @app.post("/v1/extract")
     def extract_notice(body: _ExtractionRequest) -> dict:
+        if not lock.acquire(timeout=_LOCK_WAIT_SECONDS):
+            raise HTTPException(503, "Extraction unavailable")
         try:
-            with lock:
-                return extract(body.text, body.reference_date)
+            return extract(body.text, body.reference_date)
         except Exception as exc:
             _logger.error("%s", origin(exc))
             raise HTTPException(503, "Extraction unavailable") from None
+        finally:
+            lock.release()
 
     return app
 
