@@ -258,7 +258,9 @@ def create_app(
                 return space.view()
         annotation = run_limited(space, notice, remote_client)
         with space.use() as tracker:
-            changed = tracker.commit(stream, notice, annotation, remote=remote_client is not None)
+            changed = tracker.commit(
+                stream, notice, annotation, remote=remote_client is not None, current=current
+            )
             return spaces.publish(space, changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:

@@ -375,6 +375,64 @@ def test_a_page_that_returns_to_an_earlier_version_revises_its_task(site, client
     assert dues == [("2026-12-30", 1), ("2026-12-31", 2), ("2026-12-30", 3), ("2026-12-30", 3)]
 
 
+@pytest.mark.parametrize(
+    ("first_remote", "last_remote"), [(False, False), (False, True), (True, False)]
+)
+def test_a_returning_page_revises_tasks_across_extractors(
+    site, client, monkeypatch, worker, first_remote, last_remote
+):
+    monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
+    headers = bearer(client)
+    body = {"kind": "url", "url": URL, "use_bamibert": first_remote}
+
+    original = client.post("/v1/notices", json=body, headers=headers)
+    assert original.status_code == 200
+    (task,) = original.json()["events"]
+    site.pages["/bai-viet/a"] = article(
+        BODY.replace("30/12", "31/12") + "<br>Đăng ký seminar | K24 | Hạn 30/12/2026 | Moodle"
+    )
+    revised = client.post("/v1/notices", json=body, headers=headers)
+    assert revised.status_code == 200
+    assert {item["due"] for item in revised.json()["events"]} == {"2026-12-30", "2026-12-31"}
+    edited = client.patch(
+        f"/v1/events/{task['id']}", json={"version": 2, "status": "done"}, headers=headers
+    )
+    assert edited.status_code == 200
+
+    site.pages["/bai-viet/a"] = article()
+    body["use_bamibert"] = last_remote
+    returned = client.post("/v1/notices", json=body, headers=headers)
+    assert returned.status_code == 200
+    board = returned.json()
+    assert board["changed"] == [task["id"]]
+    current = next(item for item in board["events"] if item["id"] == task["id"])
+    assert (current["due"], current["status"], current["version"]) == ("2026-12-30", "done", 4)
+    assert {item["action"] for item in board["events"]} == {task["action"], "Đăng ký seminar"}
+    detail = client.get(f"/v1/events/{task['id']}", headers=headers).json()
+    assert detail["changes"][-1]["kind"] == "revised"
+
+    repeated = client.post("/v1/notices", json=body, headers=headers)
+    assert repeated.status_code == 200 and repeated.json() == board | {"changed": []}
+
+
+def test_an_extractor_switch_on_an_unchanged_page_keeps_its_task(client, worker):
+    headers = bearer(client)
+    original = submit(client, headers=headers)
+    assert original.status_code == 200
+    (task,) = original.json()["events"]
+    response = client.post(
+        "/v1/notices", json={"kind": "url", "url": URL, "use_bamibert": True}, headers=headers
+    )
+    board = expand(client, response, headers)
+    (switched,) = board["events"]
+    assert (switched["id"], switched["due"], switched["extractor"]) == (
+        task["id"],
+        task["due"],
+        "bamibert-space",
+    )
+    assert board["changes"][-1]["kind"] == "reextracted"
+
+
 def test_a_repeated_text_snapshot_stays_a_replay(client):
     headers = bearer(client)
     for day in ("30/12", "31/12", "30/12"):

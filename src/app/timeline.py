@@ -922,11 +922,18 @@ class Timeline:
                 del self.latest[owner]
 
     def commit(
-        self, stream: str, notice: Notice, annotation: Annotation, *, remote: bool = False
+        self,
+        stream: str,
+        notice: Notice,
+        annotation: Annotation,
+        *,
+        remote: bool = False,
+        current: bool = False,
     ) -> list[str]:
         """Publish validated events from an accepted notice, or change nothing.
 
-        Return the IDs of the tasks that got a history entry.
+        Return the IDs of the tasks that got a history entry. With current, a page
+        that differs from the stream's latest version revises its tasks.
 
         Match exact case-folded actions within an explicit stream, following merge
         aliases. An omitted action never means cancellation; cancellation comes from
@@ -952,17 +959,19 @@ class Timeline:
                 wording.pop(key, None)
             owner = wording.get(key, key)
             groups.setdefault(self.aliases.get(owner, owner), []).extend(group)
-        switching = _key(stream, notice, not remote) in self.seen
+        switching = _key(stream, notice, not remote) in self.seen and (
+            not current or self.latest.get(stream) == notice.raw_sha256
+        )
         matches = {}
         confirmed = dict(self.confirmed_actions)
-        current = {}
+        current_actions = {}
         page = f"{stream}:{notice.doc_id}:{notice.reference_date}"
         positions = set(self.page_actions.get(page, []))
         # Switching never refreshes a page's place in first-import order.
         order = {key: i for i, key in enumerate(self.page_actions)} if switching else {}
         supplied = {self.aliases.get(owner, owner) for owner, _, _ in positions}
         if switching:
-            current = self._current_actions(stream, notice)
+            current_actions = self._current_actions(stream, notice)
             if not positions:
                 # Older snapshots have version history but no action offsets.
                 supplied.update(
@@ -980,10 +989,10 @@ class Timeline:
             stale = [
                 (start, end)
                 for owner, start, end in positions
-                if owner and self.aliases.get(owner, owner) not in current
+                if owner and self.aliases.get(owner, owner) not in current_actions
             ]
             for key, group in list(groups.items()):
-                if key in current:
+                if key in current_actions:
                     continue
                 actions = [spans[e.action_span_id] for e in group]
                 if any(a.text.casefold() in removed for a in actions) or any(
@@ -992,7 +1001,9 @@ class Timeline:
                     for start, end in stale
                 ):
                     del groups[key]
-            matches = _switch_matches(groups, spans, list(current.values()), set(self.events))
+            matches = _switch_matches(
+                groups, spans, list(current_actions.values()), set(self.events)
+            )
         linked_sentences = {
             sid for event in annotation.events for sid in event.evidence_sentence_ids
         }
@@ -1001,7 +1012,7 @@ class Timeline:
             event_id = matches.get(key, key)
             # A multi-action document may still be current for only some tasks.
             old = self.events.get(event_id)
-            if switching and event_id not in current:
+            if switching and event_id not in current_actions:
                 if event_id in supplied:
                     continue
                 if old and (
@@ -1076,7 +1087,7 @@ class Timeline:
                 self._revise(
                     old,
                     evidence,
-                    same_page=event_id in current,
+                    same_page=event_id in current_actions,
                 )
                 if old
                 else self._create(evidence)
