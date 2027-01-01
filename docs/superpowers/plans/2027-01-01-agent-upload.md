@@ -500,7 +500,7 @@ Also test that `session_full` prints `Remove tasks`, that `Unpaired` stops the l
 - Modify: `src/app/static/app.js`, `src/app/workspaces.py` (`TERMS_VERSION = 2`), `tests/test_api.py` (use `TERMS_VERSION` instead of `1`)
 - Test: `tests/test_agent_api.py`, and a check in the browser
 
-PR #51 replaces this dashboard with a Vietnamese one. If it is merged when this task starts, rebase, put the notice into `storageNotice` in `auth.js` and `Connect mail` on the account page, and translate the copy below. Otherwise use `app.js`, and say in the pull request that #51 must carry both over.
+PR #51 replaces this dashboard, but the project owner decided on 2027-01-02 not to wait for it. Use `app.js`, and say in the pull request that #51 must carry over the notice and `Connect mail`.
 
 - [ ] **Step 1: Write the failing test.** `test_the_storage_notice_names_every_recipient` asserts that `TERMS_VERSION == 2` and that the served file with the notice contains `Hugging Face` and `SmartNotice team`.
 
@@ -534,18 +534,16 @@ Build names with `el`, which creates text nodes, never with HTML strings.
 
 - [ ] **Step 3: Commit** `docs: explain how to connect mail`
 
-### Task 8: Test the hosted instance
+### Task 8: Test a local service with both BamiBERT hosts
 
-The coordinator runs this task, not a subagent, because it uses credentials and the live host. Steps 1 and 2 need the owner's consent, because they enable accounts on the host and open registration to everyone who can reach it.
+The coordinator runs this task, not a subagent, because it uses credentials. The project owner decided on 2027-01-02 to keep accounts off on the hosted instance. Agents need an account, so this test uses a service on the laptop, and the hosted instance cannot receive agent mail until the owner enables accounts there.
 
-- [ ] **Step 1: Enable accounts.** Create the data key on the host, readable only by container user 10001, and ask the owner to keep a copy elsewhere, because lost keys make stored data unreadable. Add `compose.accounts.yaml` to the deployment. Ask the owner whether registration stays open.
+- [ ] **Step 1: Start a service** on `127.0.0.1` with a temporary database and data key, the worker settings and the Space credential. Register an invented account.
 
-- [ ] **Step 2: Deploy the branch** and check `/health`, `/v1/auth` and that the request log shows the address of the calling computer, not that of the proxy.
+- [ ] **Step 2: Send one invented `.eml`** with `--state` in a temporary folder: pair, connect, run `--once` and confirm. Expected: one task in the timeline and `bamibert: worker answered` in the log.
 
-- [ ] **Step 3: Send one invented `.eml`** from the Windows laptop with `--state` in a temporary folder: pair, connect, run `--once` and confirm. Expected: one task in the timeline and `bamibert: worker answered` in the log.
+- [ ] **Step 3: Point the service to an unused worker port** and send a second invented `.eml`. Expected: one more task and `bamibert: space answered`. This leaves the worker running for the hosted instance.
 
-- [ ] **Step 4: Stop the worker** and send a second invented `.eml`. Expected: one more task and `bamibert: space answered`. Start the worker again.
+- [ ] **Step 4: Revoke the computer** and run the agent again. Expected: it asks to pair again, and the credential store holds no token. Check that the service log contains no mail text. Then delete the temporary files.
 
-- [ ] **Step 5: Revoke the computer** and run the agent again. Expected: it asks to pair again, and the credential store holds no token. Check that neither log contains mail text. Then delete the invented account.
-
-- [ ] **Step 6: Record the result** in `reports/validation-<date>-agent-upload.md` without host names, and commit `test: record the mail agent on the hosted instance`.
+- [ ] **Step 5: Record the result** in `reports/validation-<date>-agent-upload.md` without host names. State that the hosted instance, its certificate and the client addresses behind its proxy were not tested. Commit `test: record the mail agent with both BamiBERT hosts`.
