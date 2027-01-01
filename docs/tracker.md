@@ -397,7 +397,9 @@ A revision keeps the checklist while the audience and condition keep their meani
 |---|---|
 | The prepared text of the web notices behind the task, their dates, the action, and the quoted audience and conditions | Mail, the profile, answers, the username and task IDs |
 
-A task with details from mail never qualifies, even when a web notice revised it later. The service cannot recognize private text that a user pastes as a web notice. The dashboard therefore asks users to add public web text only.
+This table covers checklists only. The [application design](system-design-2026-12-22.md#process-notices-in-the-queue) allows redacted mail to go to Hugging Face for task extraction, which is a separate provider and purpose.
+
+A task with details from mail never qualifies for a checklist, even when a web notice revised it later. The service cannot recognize private text that a user pastes as a web notice. The dashboard therefore asks users to add public web text only.
 
 Checks reject a model answer when a quote is not in the notice, a stated audience or condition has no question, a rule names an unknown code, or a question holds a link. They cannot find a requirement that the extractor missed, a question that misstates its quote or a wrong route. The form shows the full audience and condition text so the student can compare. The [evaluation protocol](evaluation.md) defines how to measure these errors.
 
