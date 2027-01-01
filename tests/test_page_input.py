@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app import api, web_feed
 from smartnotice.app.api import create_app
@@ -117,7 +118,10 @@ def test_a_school_page_can_use_bamibert(client, worker):
 
 
 def test_a_school_page_stays_local_without_the_flag(client, worker):
-    submit(client)
+    headers = bearer(client)
+    response = submit(client, headers=headers)
+    (task,) = expand(client, response, headers)["events"]
+    assert task["extractor"] == "demo-format"
     assert worker.notices == []
 
 

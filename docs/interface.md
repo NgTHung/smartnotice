@@ -156,10 +156,11 @@ the general demo limit, even when the worker falls back to the Space. An identic
 successful import can be replayed without another extraction. A quota refusal
 returns HTTP 429 with `Retry-After`. A service restart resets these counters.
 
-Both hosts use `annotator_id="bamibert-space"` and tasks show
-`extractor="bamibert-space"`. The shared identifier keeps a change of host from
-triggering the tracker rules for a change of extractor. The service logs which
-host answered. Both hosts keep notice text out of their logs. The task list
+Both hosts return event payloads. The tracker builds the annotation and assigns
+`annotator_id="bamibert-space"` for either host. The task shows this value in
+`extractor`. The shared identifier prevents a change of host from triggering
+the tracker rules for a change of extractor. The service logs which host
+answered. Both hosts keep notice text out of their logs. The task list
 includes the status and date review flags. Fetch full evidence and history from
 `GET /v1/events/{event_id}`.
 

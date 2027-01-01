@@ -327,13 +327,13 @@ Add `test_an_unchanged_page_is_extracted_once`, which submits the same page twic
 **Files:**
 - Modify: the report of Task 2, `docs/tracker.md` if a step was missing
 
-Ask the owner before changing anything on `bbq`, and let the owner enter tokens.
+Ask the owner before changing anything on the hosted instance, and let the owner enter tokens.
 
 - [ ] **Step 1: Confirm the image has no PyTorch.** `docker compose build`, then `docker compose run --rm tracker python -c "import torch"`. Expected: `ModuleNotFoundError`
 
-- [ ] **Step 2: Start the worker** on the GPU machine with `--host` set to its Tailscale address. Allow the port in the Windows firewall for the Tailscale address of `bbq` only.
+- [ ] **Step 2: Start the worker** on the GPU machine with `--host` set to its Tailscale address. Allow the port in the Windows firewall for the hosted instance's Tailscale address only.
 
-- [ ] **Step 3: Check the route from the container on `bbq`.** Open `<worker URL>/health` with Python inside the container. Expected: the checkpoint prefix of Task 2. Check from a device outside the tailnet that the port does not answer.
+- [ ] **Step 3: Check the route from the container on the hosted instance.** Open `<worker URL>/health` with Python inside the container. Expected: the checkpoint prefix of Task 2. Check from a device outside the tailnet that the port does not answer.
 
 - [ ] **Step 4: Submit one invented notice** with BamiBERT on the hosted instance. Expected: the task appears and the log says `worker answered`.
 
