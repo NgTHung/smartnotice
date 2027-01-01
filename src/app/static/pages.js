@@ -147,7 +147,9 @@ export async function schoolNotices(submit) {
   const schools = await request('sources');
   const sections = await Promise.all(schools.map(async (school) => {
     const notices = await request('sources/' + encodeURIComponent(school.id) + '/notices');
-    const facts = [schoolStates[school.state]];
+    const facts = [];
+    if (school.paused_until) facts.push('Tạm dừng đến ' + timestamp(school.paused_until));
+    if (!school.paused_until || school.state !== 'starting') facts.push(schoolStates[school.state]);
     if (school.code) facts.push(school.code.replaceAll('_', ' '));
     if (school.last_success) facts.push('Lần cập nhật gần nhất ' + timestamp(school.last_success));
     for (const [reason, count] of Object.entries(school.skipped)) {

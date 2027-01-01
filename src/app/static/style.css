@@ -1067,7 +1067,8 @@ dialog:has(#reviewMail.singleEdit) {
   display: none;
   margin: 0;
 }
-#message {
+#message,
+.waiting {
   position: fixed;
   bottom: 30px;
   left: 50%;

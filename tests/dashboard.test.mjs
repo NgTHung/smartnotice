@@ -107,3 +107,50 @@ test('a board combines per-task evidence and sorted history without mixing versi
   details.a.task.version++;
   await assert.rejects(api.expandBoard(board), {code:'conflict'});
 });
+
+test('one edit on a full timeline only fetches the changed version', async t => {
+  const events = Array.from({length:500}, (_, i) => ({id:String(i), version:1, attention:[]}));
+  const previous = {events, last_change:2, changes:[{seq:1, event_id:'0'}, {seq:2, event_id:'1'}]};
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async url => {
+    const id = url.split('/').pop();
+    calls.push(id);
+    return Response.json({task:next.events[Number(id)], changes:[{seq:3, event_id:id}]});
+  });
+  const next = {events:events.slice(), last_change:3};
+  next.events[2] = {...events[2], version:2};
+  const updated = await api.expandBoard(next, previous);
+  assert.deepEqual(calls, ['2']);
+  assert.deepEqual(updated.changes.map(c => c.seq), [1,2,3]);
+  const reduced = await api.expandBoard({events:next.events.slice(1), last_change:4}, updated);
+  assert.deepEqual(reduced.changes.map(c => c.seq), [2,3]);
+  assert.deepEqual(calls, ['2']);
+});
+
+test('the inbox cursor survives reload in this tab and clears on logout', async t => {
+  const data = new Map();
+  window.sessionStorage = {getItem: k => data.get(k), setItem: (k, v) => data.set(k, String(v)),
+    removeItem: k => data.delete(k)};
+  t.after(() => { delete window.sessionStorage; api.forgetLogin(); });
+  t.mock.method(globalThis, 'fetch', async () => Response.json({token:'student'}));
+  await api.enter('login', 'student', 'example-only');
+  api.rememberSeen(4);
+  const reloaded = await import('../src/app/static/api.js?reload');
+  assert.equal(reloaded.lastSeen(), 4);
+  await reloaded.logout();
+  await reloaded.enter('login', 'another', 'example-only');
+  assert.equal(reloaded.lastSeen(), 0);
+});
+
+test('same-version history and profile changes invalidate cached questions and evidence', async t => {
+  const task = {id:'a', version:1, merged:['b']};
+  const previous = {events:[task], profile:{}, last_change:1, changes:[{event_id:'b', seq:1}]};
+  const next = {...previous, last_change:2};
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    task:{...task, question:{field:'cohort'}}, changes:[...previous.changes, {seq:2, event_id:'a', kind:'ignored'}],
+  }));
+  const updated = await api.expandBoard(next, previous, [{event_id:'a', kind:'ignored'}]);
+  assert.deepEqual(updated.changes.map(c => c.seq), [1,2]);
+  const rescored = await api.expandBoard({...next, profile:{major:'Example'}}, previous);
+  assert.equal(rescored.events[0].question.field, 'cohort');
+});

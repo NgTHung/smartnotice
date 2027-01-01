@@ -314,7 +314,7 @@ function questions(task) {
   }
   if (task.checklist_available) {
     html += `<p class="hint">Tạo câu hỏi bằng AI sẽ gửi nội dung thông báo web đến dịch vụ AI. Hồ sơ, thư và câu trả lời được giữ lại trên máy chủ.</p>
-      ${btn('makeChecklist', 'Tạo câu hỏi theo điều kiện', 'box')}`;
+      ${btn('makeChecklist', 'Tạo câu hỏi theo điều kiện', 'box')}<small id="checklistStatus" role="status"></small>`;
   }
   if (checklist && !checklist.outdated && !['yes', 'no'].includes(confirmation) &&
       (decision.label === 'UNCLEAR' || decision.provider === 'student-checklist')) {

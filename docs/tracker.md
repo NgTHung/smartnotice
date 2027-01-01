@@ -30,7 +30,7 @@ Open the avatar to edit admission year, degree level, major, program and student
 
 ## Manage a personal calendar
 
-On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `Hộp tin` → `Cần chú ý` across all dates and calendar filters. Both count each open school event once if it lacks a date, has unclear eligibility, awaits a merge decision or needs a date or status check. The button is yellow while any events need review and green at zero. The badge on the `Hộp tin` tab counts unread changes separately.
+On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `Hộp tin` → `Cần chú ý` across all dates and calendar filters. Both count each open school event once if it lacks a date, has unclear eligibility, awaits a merge decision or needs a date or status check. The button is yellow while any events need review and green at zero. The badge on the `Hộp tin` tab counts unread changes separately. After you open the inbox, the tab remembers which changes you have seen across reloads until you sign out.
 
 Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place. An event stays on both review lists until all outstanding issues are resolved or the task is closed.
 
@@ -52,9 +52,11 @@ An account link asks the visitor to sign in if needed. The visitor can open a li
 
 Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision, re-extraction or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
 
-`Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline when it finds changes or the server reports discarded history. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` for a full refresh, including changes without a history entry such as a rotated calendar link.
+`Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline when it finds changes or the server reports discarded history. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` to check for changes without a history entry, such as a rotated calendar link.
 
-Run `uv run node --test tests/frontend.test.mjs tests/dashboard.test.mjs tests/routes.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, calendar and inbox review counts, and refresh behavior. The app itself runs directly from FastAPI.
+The dashboard reuses task details while their versions and the student profile stay the same. If the server saves a change but the dashboard cannot load its details, select `Thử lại`. The dashboard reads the timeline again without repeating the change.
+
+Run `uv run node --test tests/frontend.test.mjs tests/dashboard.test.mjs tests/routes.test.mjs tests/session.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, review counts, session recovery and refresh behavior. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 
@@ -318,7 +320,7 @@ Calendar apps on another machine, including Google Calendar, need a public HTTPS
 
 Earlier versions saved a timeline under a workspace key in an unencrypted file at `SMARTNOTICE_STORE`, by default `data/tracker/workspaces.sqlite3`. The service writes no new rows to it. Existing calendar URLs keep working until a row ends, 90 days after its last change.
 
-A user with an empty account timeline can enter the key under `Đồng bộ lịch` → `Khóa lịch cũ` in the `Tài khoản sinh viên` menu. The dashboard fills in a key that the browser remembers. The move keeps the tasks, history and calendar URL and deletes the old row. Profile fields already set in the account stay, and the old profile fills the empty ones. An account that has a calendar link gets a `conflict`, because each account has one link. Remove the new link first; the old URL then works for the account. If the account had tasks before, clients that follow its changes get `history_removed` and load the timeline again. After ten unknown keys within 15 minutes, the account has to wait. Without a data key file, the service has no accounts, so old timelines cannot be opened, only their calendars.
+A user with an empty account timeline can enter the key under `Đồng bộ lịch` → `Khóa lịch cũ` in the `Tài khoản sinh viên` menu. If the browser remembers a key, the dashboard offers to move the old timeline as soon as you accept the storage notice. Select `Chuyển lịch vào tài khoản` to confirm. The move keeps the tasks, history and calendar URL and deletes the old row. Profile fields already set in the account stay, and the old profile fills the empty ones. An account that has a calendar link gets a `conflict`, because each account has one link. Remove the new link first; the old URL then works for the account. If the account had tasks before, clients that follow its changes get `history_removed` and load the timeline again. After ten unknown keys within 15 minutes, the account has to wait. Without a data key file, the service has no accounts, so old timelines cannot be opened, only their calendars.
 
 ## Handle errors
 

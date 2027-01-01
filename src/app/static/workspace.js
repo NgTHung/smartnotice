@@ -3,7 +3,7 @@ import { feedLinks } from './calendar.js';
 import { btn, dialog, el, icon, show } from './ui.js';
 import { esc } from './model.js';
 
-export function workspace(board, run, render) {
+export function workspace(board, run, render, offerMove = false) {
   if (!loggedIn()) return show('Đồng bộ lịch', '<p>Liên kết lịch chỉ dành cho tài khoản đã đăng nhập. Trong phiên mẫu, bạn có thể tải từng sự kiện.</p>');
   const links = board.calendar && feedLinks(board.calendar);
   const settings = links
@@ -13,7 +13,7 @@ export function workspace(board, run, render) {
       ${btn('copyLink', 'Sao chép liên kết', 'box')}${btn('rotate', 'Đổi liên kết', 'box')}${btn('stop', 'Ngừng chia sẻ', 'box')}</div>`
     : `<p class="hint">Lịch trường được lưu trong tài khoản. Lịch tự nhập chỉ ở trong thẻ này.</p>
       ${btn('saveCalendar', 'Tạo liên kết', 'primary')}`;
-  show('Đồng bộ lịch', `${settings}
+  show(offerMove ? 'Tìm thấy lịch cũ trên trình duyệt này' : 'Đồng bộ lịch', `${settings}
     <details class="notice"><summary>Đặt tên liên kết${icon('down')}</summary>
       <form class="stack" id="calendarName">
         <label class="field">Tên liên kết<input name="name" required minlength="12" maxlength="40"
@@ -66,6 +66,7 @@ export function workspace(board, run, render) {
     if (confirm('Vô hiệu hóa liên kết? Lịch trong tài khoản vẫn được giữ lại.')) update('calendar', 'DELETE');
   });
   const move = el('#move');
+  if (offerMove) move.elements.key.focus();
   if (move) move.onsubmit = event => {
     event.preventDefault();
     const key = move.elements.key.value.trim();
@@ -76,6 +77,6 @@ export function workspace(board, run, render) {
     }, () => {
       dialog.close();
       render();
-    });
+    }, true);
   };
 }

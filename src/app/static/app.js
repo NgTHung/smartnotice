@@ -4,7 +4,7 @@ import { workspace } from './workspace.js';
 import { signIn, storageNotice } from './auth.js';
 import {
   request, loggedIn, logout, enter, closeDemo, openDemo, forgetLogin,
-  serviceAvailable, expandBoard, copyToken, bearer,
+  serviceAvailable, expandBoard, copyToken, bearer, lastSeen, rememberSeen, oldKey,
 } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
@@ -26,7 +26,8 @@ import {
 import { btn, icon, el, dialog, show, notify, names, navIcons, logo, campus, profileFields } from './ui.js';
 
 const PROFILE = 3;
-let service, username, pendingProfile, pendingNavigation = false;
+const extractionTimeout = 'Phân tích thông báo quá thời gian cho phép. Vui lòng thử lại.';
+let service, username, pendingProfile, retrySaved, pendingNavigation = false;
 let board,
   events = [],
   personal = [],
@@ -46,6 +47,7 @@ let automatic = true,
   lastCheck = '';
 const overrides = new Map();
 const importing = new Set();
+const asking = new Set();
 let refreshAfterImport = false;
 const find = (id) => events.find((e) => e.id === id);
 const revisions = () =>
@@ -190,7 +192,10 @@ function render() {
   events = board.events
     .map((task) => schoolEvent(task, overrides.get(task.id), board.events))
     .concat(personal);
-  if (page === 1) seen = board.changes.at(-1)?.seq || 0;
+  if (page === 1) {
+    seen = board.last_change;
+    rememberSeen(seen);
+  }
   unread = board.changes.filter(
     (c) => c.seq > seen && ['created', 'revised', 'reextracted', 'merged', 'ignored'].includes(c.kind)
   ).length;
@@ -218,7 +223,8 @@ function render() {
     button.setAttribute('aria-pressed', String(button.classList.contains('on')));
 }
 function clearSession(message = '') {
-  board = null;
+  board = retrySaved = null;
+  asking.clear();
   refreshAfterImport = false;
   automatic = true;
   lastCheck = '';
@@ -237,9 +243,14 @@ function clearSession(message = '') {
   dialog.replaceChildren();
   el('#message').textContent = '';
   document.title = 'SmartNotice · Lịch sinh viên';
-  el('#app').innerHTML = `<main class="wide"><section class="card panelBox"><h1>SmartNotice</h1>
+  showRetry(message);
+}
+
+function showRetry(message, title = 'SmartNotice', resettable = false) {
+  el('#app').innerHTML = `<main class="wide"><section class="card panelBox"><h1>${esc(title)}</h1>
     <p role="status">${esc(message)}</p><div class="actions">${btn('retry', 'Thử lại', 'primary')}
-    ${loggedIn() ? btn('signOut', 'Đăng xuất', 'box') : ''}</div></section></main>`;
+    ${loggedIn() ? btn('signOut', 'Đăng xuất', 'box') : ''}
+    ${resettable ? btn('deleteData', 'Xóa dữ liệu lịch', 'trash') : ''}</div></section></main>`;
 }
 
 function entry(register = false, message = '', keepTarget = false) {
@@ -248,7 +259,7 @@ function entry(register = false, message = '', keepTarget = false) {
   if (!service?.accounts) return;
   register = register && service.registration;
   const target = keepTarget && parseRoute(location.hash, now);
-  updateHistory(target ? viewHash(target) : register ? '#register' : '#login', true);
+  updateHistory(target && !target.demo ? viewHash(target) : register ? '#register' : '#login', true);
   signIn(service, register, authenticate, message);
 }
 
@@ -259,18 +270,30 @@ function expired(error) {
   } else entry(false, 'Phiên đã hết hạn. Vui lòng mở lại lịch.', true);
 }
 
-async function run(action, success) {
+async function run(action, success, writesBoard = false) {
   if (busy) return;
   busy = true;
   const root = dialog.open ? dialog : el('#app');
   root.inert = true;
   root.setAttribute('aria-busy', 'true');
+  const waiting = setTimeout(() => {
+    root.insertAdjacentHTML('afterbegin', '<p class="waiting" role="status">Đang xử lý, vui lòng chờ…</p>');
+  }, 300);
+  let saved;
   try {
     const next = await action();
-    if (next) board = await expandBoard(next);
+    if (writesBoard) saved = next;
+    if (next) board = await expandBoard(next, board ?? retrySaved?.previous);
+    saved = retrySaved = null;
     success?.(board);
   } catch (error) {
     if (['login_required', 'session_required', 'workspace_required'].includes(error.code)) return expired(error);
+    if (saved || (retrySaved && action !== logout)) {
+      retrySaved ??= {previous: board, success, changed: saved.changed};
+      board = null;
+      dialog.close();
+      return showRetry('Chưa tải lại được lịch. Thử lại để xem dữ liệu mới nhất.', 'Đã lưu thay đổi');
+    }
     let msg =
       {
         registration_closed: 'Máy chủ đã đóng đăng ký.',
@@ -282,6 +305,7 @@ async function run(action, success) {
         page_rejected: 'Địa chỉ không thuộc nguồn được hỗ trợ hoặc trang không cho phép đọc.',
         page_unavailable: 'Chưa đọc được trang. Hãy thử lại sau.',
         no_events: 'Đọc được thông báo nhưng không tìm thấy hoạt động. Kiểm tra lại nội dung.',
+        extraction_timeout: extractionTimeout,
         model_invalid_output: 'Kết quả phân tích không hợp lệ. Hãy báo cho quản trị viên.',
         model_unavailable: 'Chưa thể phân tích thông báo. Vui lòng thử lại sau.',
         storage_unavailable: 'Chưa lưu được lịch trên máy chủ. Hãy thử lại sau.',
@@ -306,7 +330,7 @@ async function run(action, success) {
     const staleMerge = el('#mergeForm') && (error.status === 404 || conflict);
     if (board && (staleMerge || (conflict && dialog.open && dialog.dataset.event))) {
       try {
-        board = await expandBoard(await request('timeline'));
+        board = await expandBoard(await request('timeline'), board);
         render();
         if (staleMerge) {
           const source = find(dialog.dataset.event);
@@ -352,6 +376,8 @@ async function run(action, success) {
       alert.scrollIntoView({ block: 'nearest' });
     } else notify(msg);
   } finally {
+    clearTimeout(waiting);
+    el('.waiting')?.remove();
     root.inert = false;
     root.removeAttribute('aria-busy');
     busy = false;
@@ -363,6 +389,7 @@ async function run(action, success) {
 }
 function opened(next) {
   if (!next) return;
+  seen = Math.min(lastSeen(), next.last_change);
   checked();
   now = todayInVietnam();
   selectDay(now);
@@ -375,7 +402,13 @@ async function openAccount() {
   const me = await request('me');
   username = me.username;
   if (!me.workspace) return storageNotice(username);
-  return request('timeline');
+  try {
+    return await request('timeline');
+  } catch (error) {
+    if (error.code !== 'storage_unavailable') throw error;
+    showRetry('Hãy thử lại hoặc liên hệ quản trị viên để khôi phục dữ liệu. Chỉ xóa lịch nếu bạn muốn bắt đầu lại. Không thể hoàn tác.',
+      'Không đọc được lịch đã lưu', true);
+  }
 }
 
 function authenticate(route, name, password, profile) {
@@ -414,6 +447,7 @@ function confirmDeletion(account) {
         forgetLogin();
         entry(false, 'Đã xóa tài khoản.');
       } else {
+        rememberSeen(0);
         clearSession();
         storageNotice(username);
       }
@@ -447,7 +481,7 @@ function saveEdit(e, fields) {
     if (latest.events.find((t) => t.id === e.id)?.version !== e.task.version)
       throw Object.assign(new Error('changed'), { status: 409, code: 'conflict' });
     return latest;
-  }, apply);
+  }, apply, patch);
 }
 function resolveMerge(e, into) {
   const cmd = into ? 'merge' : 'separate';
@@ -457,26 +491,75 @@ function resolveMerge(e, into) {
       render();
       const change = into && next.changes.findLast(c => c.event_id === into);
       openDetail(find(change?.event_id || e.id), change?.seq);
-    }
+    }, true
   );
 }
+function checklistButton(message = '') {
+  const button = el('dialog [data-act=makeChecklist]');
+  if (!button) return;
+  button.disabled = asking.has(dialog.dataset.event);
+  el('#checklistStatus').textContent = button.disabled ? 'Đang tạo câu hỏi… Bạn có thể đóng cửa sổ này.' : message;
+}
+
+async function backgroundDetail({id, version, doc_id}, route) {
+  const token = bearer();
+  const checklist = route === 'checklist';
+  let message = '';
+  if (checklist) {
+    if (asking.has(id)) return;
+    asking.add(id);
+    checklistButton();
+  }
+  try {
+    const result = await request('events/' + id + '/' + route, 'POST', {version});
+    if (!board || token !== bearer()) return;
+    const task = board.events.find(t => t.id === id);
+    if (task?.version !== version || task.doc_id !== doc_id) return;
+    if (!checklist) {
+      const updated = result.events.find(t => t.id === id);
+      if (updated?.version !== version) return;
+      task.attention = updated.attention;
+      if (page !== PROFILE) render();
+      return;
+    }
+    if (result.task.id !== id || result.task.version !== version || result.task.doc_id !== doc_id) return;
+    const fields = {checklist: result.task.checklist, checklist_available: result.checklist_available,
+      profile_answers: result.profile_answers};
+    Object.assign(task, fields);
+    Object.assign(find(id).task, fields);
+    if (dialog.open && dialog.dataset.event === id && el('dialog [data-act=makeChecklist]') &&
+        !busy && !el('dialog form[data-edited]')) openDetail(find(id), undefined, true);
+    else message = 'Đã tạo câu hỏi. Mở lại sự kiện để xem.';
+  } catch (error) {
+    if (!board || error.stale) return;
+    if (error.status === 401 || error.code === 'workspace_required') return expired(error);
+    if (find(id)?.task?.version !== version) return;
+    if (checklist) message = 'Chưa tạo được câu hỏi. Hãy thử lại.';
+    else if (error.status !== 409) notify('Chưa đánh dấu được thông báo đã xem.');
+  } finally {
+    if (checklist && token === bearer()) {
+      asking.delete(id);
+      if (dialog.open && dialog.dataset.event === id) checklistButton(message);
+      else if (message) notify(message);
+    }
+  }
+}
+
 function openDetail(e, seq, restoring = false) {
   if (!e) return;
   if (e.task && !restoring && !pendingNavigation)
     updateHistory(currentHash(e.id), !!parseRoute(location.hash, now)?.event);
-  if (!restoring && e.task?.attention.length && !busy) {
-    run(() => request('events/' + e.id + '/seen', 'POST', { version: e.task.version }), render);
-  }
-  detail(e, board.changes, (route, method, values) =>
-    run(async () => {
-      const path = 'events/' + e.id + (route ? '/' + route : '');
-      const result = await request(path, method, {version:e.task.version, ...values});
-      return result.task ? request('timeline') : result;
-    }, () => {
+  if (!restoring && e.task?.attention.length && !busy) backgroundDetail(e.task, 'seen');
+  detail(e, board.changes, (route, method, values) => {
+    if (route === 'checklist' && method === 'POST') return backgroundDetail(e.task, route);
+    const path = 'events/' + e.id + (route ? '/' + route : '');
+    return run(() => request(path, method, {version:e.task.version, ...values}), () => {
       render();
       openDetail(find(e.id));
-    }), seq);
+    }, true);
+  }, seq);
   dialog.dataset.event = e.id;
+  if (asking.has(e.id)) checklistButton();
 }
 function confirmLogout() {
   show(
@@ -502,16 +585,16 @@ async function importNotice(data, form) {
   try {
     const next = await request('notices', 'POST', data);
     if (token !== bearer() || !board) return;
-    if (dialog.open && form.isConnected) return run(() => next, receive);
+    if (dialog.open && form.isConnected) return run(() => next, receive, true);
     if (!next.changed.length) return notify('Không có thay đổi mới');
     refreshAfterImport = true;
     checkChanges();
     notify('Đã nhập thông báo. Xem kết quả trong Hộp tin.');
   } catch (error) {
-    if (!board || (token !== bearer() && bearer())) return;
+    if (!board || error.stale || (token !== bearer() && error.status !== 401)) return;
     if (dialog.open && form.isConnected) return run(() => Promise.reject(error));
     if (error.status === 401 || error.code === 'workspace_required') return expired(error);
-    notify('Chưa thể nhập thông báo. Vui lòng thử lại.');
+    notify(error.code === 'extraction_timeout' ? extractionTimeout : 'Chưa thể nhập thông báo. Vui lòng thử lại.');
   } finally {
     importing.delete(token);
     form.inert = false;
@@ -556,7 +639,10 @@ document.addEventListener('click', (ev) => {
     e = find(arg);
   if (busy) return;
   if (cmd === 'close') return dialog.close();
-  if (cmd === 'retry') return boot();
+  if (cmd === 'retry') {
+    if (!retrySaved) return boot();
+    return run(async () => ({...await request('timeline'), changed: retrySaved.changed}), retrySaved.success);
+  }
   if (cmd === 'login' || cmd === 'register' || cmd === 'restart' || cmd === 'start') {
     if (board && !confirm('Rời phiên này và bỏ dữ liệu mẫu, sự kiện cá nhân và ghi chú trong thẻ?')) return;
     if (cmd === 'login' || cmd === 'register') return leaveDemo('#' + cmd, true);
@@ -580,7 +666,10 @@ document.addEventListener('click', (ev) => {
       notify('Đã tạo lịch. Chưa lưu được hồ sơ, hãy cập nhật ở mục tài khoản.');
       return initial;
     }
-  }, opened);
+  }, next => {
+    opened(next);
+    if (oldKey() && !next.calendar && !next.events.length) workspace(next, run, render, true);
+  }, true);
   if (cmd === 'logout') return confirmLogout();
   if (cmd === 'signOut') return run(logout, () => entry(false, 'Đã đăng xuất.'));
   if (cmd === 'deleteAccount' || cmd === 'deleteData') return confirmDeletion(cmd === 'deleteAccount');
@@ -614,7 +703,7 @@ document.addEventListener('click', (ev) => {
         notify('Đã làm mới lịch');
       }
     );
-  if (cmd === 'receive') return run(() => request('watchers/' + arg + '/poll', 'POST'), receive);
+  if (cmd === 'receive') return run(() => request('watchers/' + arg + '/poll', 'POST'), receive, true);
   if (e && !e.task && ['done', 'open'].includes(cmd)) {
     e.done = cmd === 'done';
     render();
@@ -632,7 +721,7 @@ document.addEventListener('click', (ev) => {
       () => {
         render();
         if (dialog.open) openDetail(find(e.id));
-      }
+      }, true
     );
   if (['manual', 'email', 'sample', 'backMail'].includes(cmd)) return;
   if (cmd === 'account') {
@@ -671,7 +760,7 @@ document.addEventListener('click', (ev) => {
       dialog.close();
       overrides.delete(e.id);
       render();
-    });
+    }, true);
   if (cmd === 'removeTask') return;
   if (cmd === 'edit' || cmd === 'addDate') {
     if (cmd === 'addDate') addDate(e, saveEdit);
@@ -768,7 +857,7 @@ document.addEventListener('submit', (ev) => {
     notify(loggedIn() ? 'Đã lưu hồ sơ. Ghi chú chỉ ở thẻ này.' : 'Đã lưu hồ sơ và ghi chú trong phiên');
   };
   if (Object.keys(profile).every((key) => profile[key] === board.profile[key])) save();
-  else run(() => request('profile', 'PUT', profile), save);
+  else run(() => request('profile', 'PUT', profile), save, true);
 });
 dialog.addEventListener('close', () => {
   if (dialog.open) return;
@@ -831,10 +920,11 @@ const checkChanges = monitorChanges({
     (refreshAfterImport || Date.now() - lastActivity < idleLimit)
       ? board
       : null,
-  async read(path) {
-    const signal = AbortSignal.timeout(10000);
-    const data = await request(path, 'GET', undefined, signal);
-    return path === 'timeline' ? expandBoard(data, signal) : data;
+  async read(path, changes) {
+    const previous = board;
+    const data = await request(path, 'GET', undefined, AbortSignal.timeout(10000));
+    if (path !== 'timeline' || previous !== board) return data;
+    return expandBoard(data, changes ? previous : null, changes);
   },
   update(next, after) {
     refreshAfterImport = false;

@@ -1,5 +1,6 @@
 // A login lasts until this tab closes. A demo token stays in memory, and no secret goes into a URL.
 const LOGIN = 'smartnotice.login';
+const SEEN = 'smartnotice.seen';
 const OLD_KEY = 'smartnotice.workspace';
 let demo = null;
 let login = read('sessionStorage', LOGIN);
@@ -23,6 +24,7 @@ function write(area, name, value) {
 }
 
 function setLogin(value) {
+  write('sessionStorage', SEEN, null);
   login = value;
   write('sessionStorage', LOGIN, value);
 }
@@ -30,6 +32,10 @@ function setLogin(value) {
 // Compare it to ignore a late answer to an earlier demo or login.
 export const bearer = () => demo || login;
 export const loggedIn = () => !demo && Boolean(login);
+export const lastSeen = () => loggedIn() ? Number(read('sessionStorage', SEEN)) || 0 : 0;
+export const rememberSeen = seq => {
+  if (loggedIn()) write('sessionStorage', SEEN, seq);
+};
 
 // Uvicorn and proxies can answer without JSON, for example at their connection limit.
 async function failure(response) {
@@ -46,7 +52,7 @@ async function send(path, method = 'GET', body, signal) {
   if (response.ok) return response;
   const error = await failure(response);
   // A late answer to an earlier login must not end the current one.
-  if (bearer() !== sent) throw error;
+  if (bearer() !== sent) throw Object.assign(error, {stale:true});
   // A wrong password also returns 401, but it does not end the login.
   if (error.code === 'session_required') demo = null;
   if (error.code === 'login_required') setLogin(null);
@@ -64,18 +70,36 @@ export async function serviceAvailable() {
 }
 
 // The inbox groups by document and the calendar uses evidence from the same task versions.
-export async function expandBoard(board, signal) {
-  const events = [], changes = [];
+export async function expandBoard(board, previous, updates = []) {
+  // Profile changes can replace a question without increasing the task version.
+  const reuse = previous && board.last_change >= previous.last_change &&
+    JSON.stringify(board.profile) === JSON.stringify(previous.profile);
+  const cached = new Map(reuse ? previous.events.map(task => [task.id, task]) : []);
+  const changed = new Set([...(board.changed || []), ...updates.map(change => change.event_id)]);
+  const retained = new Set(), missing = [];
+  const events = board.events.map((item, index) => {
+    const task = cached.get(item.id);
+    if (!task || task.version !== item.version || changed.has(item.id)) {
+      missing.push(index);
+      return null;
+    }
+    retained.add(item.id);
+    for (const id of task.merged || []) retained.add(id);
+    return {...task, ...item};
+  });
+  const changes = reuse ? previous.changes.filter(c => retained.has(c.event_id)) : [];
   const token = bearer();
-  for (let i = 0; i < board.events.length; i += 4) {
-    const batch = board.events.slice(i, i + 4);
-    const details = await Promise.all(batch.map(({id}) => request('events/' + id, 'GET', undefined, signal)));
+  for (let i = 0; i < missing.length; i += 4) {
+    const batch = missing.slice(i, i + 4);
+    const details = await Promise.all(batch.map(index =>
+      request('events/' + board.events[index].id, 'GET', undefined, AbortSignal.timeout(10000))));
     if (token !== bearer()) throw new Error('Session changed');
     for (const [j, {task, changes: history, checklist_available, profile_answers}] of details.entries()) {
-      if (task.id !== batch[j].id || task.version !== batch[j].version ||
+      const item = board.events[batch[j]];
+      if (task.id !== item.id || task.version !== item.version ||
           history.some(change => change.seq > board.last_change))
         throw Object.assign(new Error('Timeline changed'), {status:409, code:'conflict'});
-      events.push({...task, checklist_available, profile_answers});
+      events[batch[j]] = {...task, checklist_available, profile_answers};
       changes.push(...history);
     }
   }
