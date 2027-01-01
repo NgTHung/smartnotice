@@ -203,7 +203,9 @@ def test_a_caller_without_the_token_is_refused(client, headers):
     assert calls == []
 
 
-def test_a_failure_reveals_no_text(failing_client, caplog):  # extract raises ValueError("private-detail")
+def test_a_failure_reveals_no_text(
+    failing_client, caplog
+):  # extract raises ValueError("private-detail")
     response = failing_client.post("/v1/extract", json={"text": "private-detail"}, headers=AUTH)
     assert response.status_code == 503
     assert "private-detail" not in response.text + caplog.text
@@ -289,7 +291,9 @@ Also assert that the worker request has exactly the keys `text` and `reference_d
 ```python
 def test_a_school_page_can_use_bamibert(client, worker):
     response = client.post(
-        "/v1/notices", json={"kind": "url", "url": URL, "use_bamibert": True}, headers=bearer(client)
+        "/v1/notices",
+        json={"kind": "url", "url": URL, "use_bamibert": True},
+        headers=bearer(client),
     )
     assert response.status_code == 200 and len(worker.notices) == 1
     assert worker.notices[0].reference_date is None
