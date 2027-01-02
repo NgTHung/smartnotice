@@ -18,6 +18,25 @@ from smartnotice.schemas import Notice
 TOKEN = re.compile(r"\w+|[^\w\s]")
 
 
+class _FeatureVectorizer(DictVectorizer):
+    """Return 32-bit sparse indices, which the linear models in scikit-learn require.
+
+    DictVectorizer returns 64-bit indices with SciPy 1.18.
+    """
+
+    def fit_transform(self, X, y=None):
+        return _narrow(super().fit_transform(X, y))
+
+    def transform(self, X):
+        return _narrow(super().transform(X))
+
+
+def _narrow(matrix):
+    matrix.indices = matrix.indices.astype(np.int32, copy=False)
+    matrix.indptr = matrix.indptr.astype(np.int32, copy=False)
+    return matrix
+
+
 def _word(raw):
     return re.sub(r"\d", "0", raw.casefold())
 
@@ -108,7 +127,7 @@ class ContextExtractor:
 
     def __init__(self, seed: int):
         self.seed = seed
-        self.vectorizer = DictVectorizer()
+        self.vectorizer = _FeatureVectorizer()
         self.taggers = {}
         self.linkers = {}
 
@@ -138,7 +157,7 @@ class ContextExtractor:
         for label, (xs, ys) in pairs.items():
             if len(set(ys)) > 1:
                 self.linkers[label] = make_pipeline(
-                    DictVectorizer(), LogisticRegression(C=2, max_iter=300)
+                    _FeatureVectorizer(), LogisticRegression(C=2, max_iter=300)
                 ).fit(xs, ys)
             elif ys:
                 self.linkers[label] = ys[0]
