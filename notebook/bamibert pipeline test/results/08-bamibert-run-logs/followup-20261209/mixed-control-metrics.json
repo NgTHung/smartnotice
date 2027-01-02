@@ -1,0 +1,1448 @@
+{
+  "run": {
+    "span_cuts": {
+      "ACTION": 0.55,
+      "TIME": 0.55,
+      "AUDIENCE": 0.55,
+      "CONDITION": 0.55,
+      "CHANNEL": 0.55,
+      "DOCUMENT": 0.55
+    },
+    "role_cuts": {
+      "START": 0.55,
+      "DEADLINE": 0.65,
+      "EVENT_TIME": 0.55,
+      "AUDIENCE": 0.65,
+      "CONDITION": 0.65,
+      "CHANNEL": 0.65,
+      "DOCUMENT": 0.55
+    },
+    "training_documents": 403,
+    "training_sources": {
+      "email": 281,
+      "web": 122
+    },
+    "validation_documents": 93,
+    "seed": 42,
+    "batch": 8,
+    "epochs_each": 4,
+    "train_loss_probe_documents": 64,
+    "validation_loss_probe_documents": 40,
+    "torch": "2.12.1+cu132",
+    "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU"
+  },
+  "provenance": {
+    "hashes": {
+      "record.json": "5acc26f107d823ab51397f63c411c5557142938bf2df8c398b51f84140ff0188",
+      "assignments.jsonl": "81ffaddf337269cb74897ec7512432ee3209331f17fe54d5e78d7be7b7376fac",
+      "train/notices.jsonl": "b8ecae24944e97f6f9cdaecc0c2774392b93f3eb93c62651ae8fad53a622994d",
+      "train/annotations.jsonl": "209eb56a8ee49a4d2caefb47723bfb03546d03b9fe769a5e691fc28e4aeb0717",
+      "validation/notices.jsonl": "4fea800cbd6be2b2326807912de0dcd0d2c2b2da25a4ae786f93d857105ce62a",
+      "validation/annotations.jsonl": "7232cf78b55aa97e1baef02f569d0ac66ce2a56a80caaa14db6651cd2bf678e8"
+    },
+    "split_counts": {
+      "train": 403,
+      "test": 126,
+      "validation": 93,
+      "domain_test": 62
+    },
+    "annotation_origin": "local_assistant_curated_rule_draft (534 inherited, v3.2 audience rules) + assistant_draft gpt-6.1-sol (150 new web)",
+    "gold_ready": false,
+    "manual_group_review_completed": false
+  },
+  "web_notice_sha256": "bb8f74b857d1602485b86c4a3263158a74704a78f09a9c06269fbe841f5da5e9",
+  "checkpoints_sha256": {
+    "span": "9cf37ca628ae439624277fb9da69ba5122d3258d14d0e53869008b818c0867e6",
+    "role": "290abde034198229483d54037c91e3e0cfa90c55c0bbb5322222c65ee6e730bb"
+  },
+  "scores": {
+    "validation": {
+      "documents": 93,
+      "groups": 77,
+      "all": {
+        "metrics": {
+          "span": {
+            "micro": {
+              "precision": 0.4011585807385952,
+              "recall": 0.5139146567717996,
+              "f1": 0.45058967059780397,
+              "matched": 554,
+              "predicted": 1381,
+              "expected": 1078
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.3949367088607595,
+                "recall": 0.4369747899159664,
+                "f1": 0.4148936170212766,
+                "matched": 156,
+                "predicted": 395,
+                "expected": 357
+              },
+              "TIME": {
+                "precision": 0.3701492537313433,
+                "recall": 0.5511111111111111,
+                "f1": 0.44285714285714284,
+                "matched": 124,
+                "predicted": 335,
+                "expected": 225
+              },
+              "AUDIENCE": {
+                "precision": 0.47513812154696133,
+                "recall": 0.5850340136054422,
+                "f1": 0.524390243902439,
+                "matched": 86,
+                "predicted": 181,
+                "expected": 147
+              },
+              "CONDITION": {
+                "precision": 0.41237113402061853,
+                "recall": 0.5194805194805194,
+                "f1": 0.45977011494252873,
+                "matched": 40,
+                "predicted": 97,
+                "expected": 77
+              },
+              "CHANNEL": {
+                "precision": 0.44660194174757284,
+                "recall": 0.6174496644295302,
+                "f1": 0.5183098591549296,
+                "matched": 92,
+                "predicted": 206,
+                "expected": 149
+              },
+              "DOCUMENT": {
+                "precision": 0.33532934131736525,
+                "recall": 0.45528455284552843,
+                "f1": 0.38620689655172413,
+                "matched": 56,
+                "predicted": 167,
+                "expected": 123
+              }
+            }
+          },
+          "link": {
+            "micro": {
+              "precision": 0.25,
+              "recall": 0.2611683848797251,
+              "f1": 0.25546218487394956,
+              "matched": 228,
+              "predicted": 912,
+              "expected": 873
+            },
+            "by_role": {
+              "START": {
+                "precision": 0.08,
+                "recall": 0.1,
+                "f1": 0.08888888888888889,
+                "matched": 6,
+                "predicted": 75,
+                "expected": 60
+              },
+              "DEADLINE": {
+                "precision": 0.2446043165467626,
+                "recall": 0.39080459770114945,
+                "f1": 0.3008849557522124,
+                "matched": 34,
+                "predicted": 139,
+                "expected": 87
+              },
+              "EVENT_TIME": {
+                "precision": 0.15053763440860216,
+                "recall": 0.15555555555555556,
+                "f1": 0.15300546448087432,
+                "matched": 14,
+                "predicted": 93,
+                "expected": 90
+              },
+              "AUDIENCE": {
+                "precision": 0.32926829268292684,
+                "recall": 0.21862348178137653,
+                "f1": 0.26277372262773724,
+                "matched": 54,
+                "predicted": 164,
+                "expected": 247
+              },
+              "CONDITION": {
+                "precision": 0.32323232323232326,
+                "recall": 0.34408602150537637,
+                "f1": 0.3333333333333333,
+                "matched": 32,
+                "predicted": 99,
+                "expected": 93
+              },
+              "CHANNEL": {
+                "precision": 0.3602941176470588,
+                "recall": 0.310126582278481,
+                "f1": 0.3333333333333333,
+                "matched": 49,
+                "predicted": 136,
+                "expected": 158
+              },
+              "DOCUMENT": {
+                "precision": 0.18932038834951456,
+                "recall": 0.2826086956521739,
+                "f1": 0.22674418604651161,
+                "matched": 39,
+                "predicted": 206,
+                "expected": 138
+              }
+            },
+            "macro_f1": 0.24270912635184158,
+            "time_role_macro_f1": 0.18092643637399186
+          },
+          "event": {
+            "precision": 0.05569620253164557,
+            "recall": 0.06162464985994398,
+            "f1": 0.05851063829787234,
+            "matched": 22,
+            "predicted": 395,
+            "expected": 357
+          },
+          "dates": {
+            "explicit": {
+              "expected_links": 135,
+              "matched_links": 33,
+              "correct_dates": 19,
+              "matched_date_accuracy": 0.5757575757575758,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.14074074074074075
+            },
+            "inferred": {
+              "expected_links": 3,
+              "matched_links": 0,
+              "correct_dates": 0,
+              "matched_date_accuracy": null,
+              "matched_inferred_flag_accuracy": null,
+              "end_to_end_date_accuracy": 0.0
+            },
+            "unresolved": {
+              "expected_links": 99,
+              "matched_links": 21,
+              "correct_dates": 21,
+              "matched_date_accuracy": 1.0,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.21212121212121213
+            }
+          },
+          "stage_one_spans": {
+            "micro": {
+              "precision": 0.4124903623747109,
+              "recall": 0.4962894248608534,
+              "f1": 0.45052631578947366,
+              "matched": 535,
+              "predicted": 1297,
+              "expected": 1078
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.3949367088607595,
+                "recall": 0.4369747899159664,
+                "f1": 0.4148936170212766,
+                "matched": 156,
+                "predicted": 395,
+                "expected": 357
+              },
+              "TIME": {
+                "precision": 0.3872053872053872,
+                "recall": 0.5111111111111111,
+                "f1": 0.44061302681992337,
+                "matched": 115,
+                "predicted": 297,
+                "expected": 225
+              },
+              "AUDIENCE": {
+                "precision": 0.4764705882352941,
+                "recall": 0.5510204081632653,
+                "f1": 0.5110410094637224,
+                "matched": 81,
+                "predicted": 170,
+                "expected": 147
+              },
+              "CONDITION": {
+                "precision": 0.4148936170212766,
+                "recall": 0.5064935064935064,
+                "f1": 0.45614035087719296,
+                "matched": 39,
+                "predicted": 94,
+                "expected": 77
+              },
+              "CHANNEL": {
+                "precision": 0.45685279187817257,
+                "recall": 0.6040268456375839,
+                "f1": 0.5202312138728323,
+                "matched": 90,
+                "predicted": 197,
+                "expected": 149
+              },
+              "DOCUMENT": {
+                "precision": 0.375,
+                "recall": 0.43902439024390244,
+                "f1": 0.4044943820224719,
+                "matched": 54,
+                "predicted": 144,
+                "expected": 123
+              }
+            }
+          },
+          "untyped_boundary": {
+            "precision": 0.4124087591240876,
+            "recall": 0.5241187384044527,
+            "f1": 0.4616013071895425,
+            "matched": 565,
+            "predicted": 1370,
+            "expected": 1078
+          },
+          "correct_label_sets_on_matching_boundaries": 547,
+          "ambiguous_pairs_omitted": 16,
+          "reference_links_with_predicted_action": 464,
+          "reference_links_with_both_stage_one_spans": 290,
+          "correct_links_to_arguments_missed_by_stage_one": 11,
+          "cross_sentence_links_matched_expected": [
+            133,
+            532
+          ],
+          "documents": 93,
+          "groups": 77,
+          "temporal": {
+            "precision": 0.1758957654723127,
+            "recall": 0.22784810126582278,
+            "f1": 0.19852941176470587,
+            "matched": 54,
+            "predicted": 307,
+            "expected": 237
+          },
+          "avg_action_queries": 4.247311827956989,
+          "event_structure": {
+            "precision": 0.060759493670886074,
+            "recall": 0.06722689075630252,
+            "f1": 0.06382978723404255,
+            "matched": 24,
+            "predicted": 395,
+            "expected": 357
+          }
+        },
+        "typed_span_overlap": {
+          "precision": 0.5112237509051412,
+          "recall": 0.6549165120593692,
+          "f1": 0.5742171614477429,
+          "matched": 706,
+          "predicted": 1381,
+          "expected": 1078
+        },
+        "link_without_role": {
+          "precision": 0.25219298245614036,
+          "recall": 0.2634593356242841,
+          "f1": 0.25770308123249297,
+          "matched": 230,
+          "predicted": 912,
+          "expected": 873
+        },
+        "conditional_temporal_role": {
+          "examples": 56,
+          "macro_f1": 0.9301587301587301,
+          "classes": {
+            "START": {
+              "precision": 1.0,
+              "recall": 0.75,
+              "f1-score": 0.8571428571428571,
+              "support": 8.0
+            },
+            "DEADLINE": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1-score": 1.0,
+              "support": 34.0
+            },
+            "EVENT_TIME": {
+              "precision": 0.875,
+              "recall": 1.0,
+              "f1-score": 0.9333333333333333,
+              "support": 14.0
+            }
+          },
+          "labels": [
+            "START",
+            "DEADLINE",
+            "EVENT_TIME"
+          ],
+          "confusion": [
+            [
+              6,
+              0,
+              2
+            ],
+            [
+              0,
+              34,
+              0
+            ],
+            [
+              0,
+              0,
+              14
+            ]
+          ]
+        },
+        "dates_total": {
+          "expected_links": 138,
+          "matched_links": 33,
+          "correct_dates": 19
+        },
+        "link_group_bootstrap_95": {
+          "precision": [
+            0.18898319269173802,
+            0.31501174499577117
+          ],
+          "recall": [
+            0.17407463676039997,
+            0.3561511157650674
+          ],
+          "f1": [
+            0.18435005843212032,
+            0.3240188566634442
+          ]
+        }
+      },
+      "email": {
+        "metrics": {
+          "span": {
+            "micro": {
+              "precision": 0.38961038961038963,
+              "recall": 0.4755043227665706,
+              "f1": 0.42829331602855286,
+              "matched": 330,
+              "predicted": 847,
+              "expected": 694
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.3829787234042553,
+                "recall": 0.4122137404580153,
+                "f1": 0.39705882352941174,
+                "matched": 108,
+                "predicted": 282,
+                "expected": 262
+              },
+              "TIME": {
+                "precision": 0.36633663366336633,
+                "recall": 0.5692307692307692,
+                "f1": 0.4457831325301205,
+                "matched": 74,
+                "predicted": 202,
+                "expected": 130
+              },
+              "AUDIENCE": {
+                "precision": 0.544,
+                "recall": 0.6355140186915887,
+                "f1": 0.5862068965517241,
+                "matched": 68,
+                "predicted": 125,
+                "expected": 107
+              },
+              "CONDITION": {
+                "precision": 0.2222222222222222,
+                "recall": 0.07142857142857142,
+                "f1": 0.10810810810810811,
+                "matched": 2,
+                "predicted": 9,
+                "expected": 28
+              },
+              "CHANNEL": {
+                "precision": 0.4027777777777778,
+                "recall": 0.6041666666666666,
+                "f1": 0.48333333333333334,
+                "matched": 58,
+                "predicted": 144,
+                "expected": 96
+              },
+              "DOCUMENT": {
+                "precision": 0.23529411764705882,
+                "recall": 0.28169014084507044,
+                "f1": 0.2564102564102564,
+                "matched": 20,
+                "predicted": 85,
+                "expected": 71
+              }
+            }
+          },
+          "link": {
+            "micro": {
+              "precision": 0.2376470588235294,
+              "recall": 0.20570264765784113,
+              "f1": 0.2205240174672489,
+              "matched": 101,
+              "predicted": 425,
+              "expected": 491
+            },
+            "by_role": {
+              "START": {
+                "precision": 0.0975609756097561,
+                "recall": 0.125,
+                "f1": 0.1095890410958904,
+                "matched": 4,
+                "predicted": 41,
+                "expected": 32
+              },
+              "DEADLINE": {
+                "precision": 0.20588235294117646,
+                "recall": 0.3111111111111111,
+                "f1": 0.24778761061946902,
+                "matched": 14,
+                "predicted": 68,
+                "expected": 45
+              },
+              "EVENT_TIME": {
+                "precision": 0.18309859154929578,
+                "recall": 0.24074074074074073,
+                "f1": 0.208,
+                "matched": 13,
+                "predicted": 71,
+                "expected": 54
+              },
+              "AUDIENCE": {
+                "precision": 0.3368421052631579,
+                "recall": 0.19875776397515527,
+                "f1": 0.25,
+                "matched": 32,
+                "predicted": 95,
+                "expected": 161
+              },
+              "CONDITION": {
+                "precision": 0.0,
+                "recall": 0.0,
+                "f1": 0.0,
+                "matched": 0,
+                "predicted": 2,
+                "expected": 28
+              },
+              "CHANNEL": {
+                "precision": 0.3181818181818182,
+                "recall": 0.2857142857142857,
+                "f1": 0.3010752688172043,
+                "matched": 28,
+                "predicted": 88,
+                "expected": 98
+              },
+              "DOCUMENT": {
+                "precision": 0.16666666666666666,
+                "recall": 0.136986301369863,
+                "f1": 0.15037593984962405,
+                "matched": 10,
+                "predicted": 60,
+                "expected": 73
+              }
+            },
+            "macro_f1": 0.18097540862602685,
+            "time_role_macro_f1": 0.1884588839051198
+          },
+          "event": {
+            "precision": 0.06028368794326241,
+            "recall": 0.0648854961832061,
+            "f1": 0.0625,
+            "matched": 17,
+            "predicted": 282,
+            "expected": 262
+          },
+          "dates": {
+            "explicit": {
+              "expected_links": 72,
+              "matched_links": 20,
+              "correct_dates": 6,
+              "matched_date_accuracy": 0.3,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.08333333333333333
+            },
+            "inferred": {
+              "expected_links": 1,
+              "matched_links": 0,
+              "correct_dates": 0,
+              "matched_date_accuracy": null,
+              "matched_inferred_flag_accuracy": null,
+              "end_to_end_date_accuracy": 0.0
+            },
+            "unresolved": {
+              "expected_links": 58,
+              "matched_links": 11,
+              "correct_dates": 11,
+              "matched_date_accuracy": 1.0,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.1896551724137931
+            }
+          },
+          "stage_one_spans": {
+            "micro": {
+              "precision": 0.40225563909774437,
+              "recall": 0.46253602305475505,
+              "f1": 0.43029490616621985,
+              "matched": 321,
+              "predicted": 798,
+              "expected": 694
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.3829787234042553,
+                "recall": 0.4122137404580153,
+                "f1": 0.39705882352941174,
+                "matched": 108,
+                "predicted": 282,
+                "expected": 262
+              },
+              "TIME": {
+                "precision": 0.39325842696629215,
+                "recall": 0.5384615384615384,
+                "f1": 0.45454545454545453,
+                "matched": 70,
+                "predicted": 178,
+                "expected": 130
+              },
+              "AUDIENCE": {
+                "precision": 0.5454545454545454,
+                "recall": 0.616822429906542,
+                "f1": 0.5789473684210527,
+                "matched": 66,
+                "predicted": 121,
+                "expected": 107
+              },
+              "CONDITION": {
+                "precision": 0.2222222222222222,
+                "recall": 0.07142857142857142,
+                "f1": 0.10810810810810811,
+                "matched": 2,
+                "predicted": 9,
+                "expected": 28
+              },
+              "CHANNEL": {
+                "precision": 0.41007194244604317,
+                "recall": 0.59375,
+                "f1": 0.4851063829787234,
+                "matched": 57,
+                "predicted": 139,
+                "expected": 96
+              },
+              "DOCUMENT": {
+                "precision": 0.2608695652173913,
+                "recall": 0.2535211267605634,
+                "f1": 0.2571428571428571,
+                "matched": 18,
+                "predicted": 69,
+                "expected": 71
+              }
+            }
+          },
+          "untyped_boundary": {
+            "precision": 0.4026284348864994,
+            "recall": 0.48559077809798273,
+            "f1": 0.4402351404310908,
+            "matched": 337,
+            "predicted": 837,
+            "expected": 694
+          },
+          "correct_label_sets_on_matching_boundaries": 323,
+          "ambiguous_pairs_omitted": 10,
+          "reference_links_with_predicted_action": 224,
+          "reference_links_with_both_stage_one_spans": 132,
+          "correct_links_to_arguments_missed_by_stage_one": 5,
+          "cross_sentence_links_matched_expected": [
+            46,
+            279
+          ],
+          "documents": 65,
+          "groups": 55,
+          "temporal": {
+            "precision": 0.17222222222222222,
+            "recall": 0.2366412213740458,
+            "f1": 0.19935691318327975,
+            "matched": 31,
+            "predicted": 180,
+            "expected": 131
+          },
+          "avg_action_queries": 4.338461538461538,
+          "event_structure": {
+            "precision": 0.0673758865248227,
+            "recall": 0.07251908396946564,
+            "f1": 0.06985294117647059,
+            "matched": 19,
+            "predicted": 282,
+            "expected": 262
+          }
+        },
+        "typed_span_overlap": {
+          "precision": 0.5017709563164109,
+          "recall": 0.6123919308357348,
+          "f1": 0.5515898767034393,
+          "matched": 425,
+          "predicted": 847,
+          "expected": 694
+        },
+        "link_without_role": {
+          "precision": 0.24235294117647058,
+          "recall": 0.20977596741344195,
+          "f1": 0.22489082969432314,
+          "matched": 103,
+          "predicted": 425,
+          "expected": 491
+        },
+        "conditional_temporal_role": {
+          "examples": 33,
+          "macro_f1": 0.9095238095238095,
+          "classes": {
+            "START": {
+              "precision": 1.0,
+              "recall": 0.6666666666666666,
+              "f1-score": 0.8,
+              "support": 6.0
+            },
+            "DEADLINE": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1-score": 1.0,
+              "support": 14.0
+            },
+            "EVENT_TIME": {
+              "precision": 0.8666666666666667,
+              "recall": 1.0,
+              "f1-score": 0.9285714285714286,
+              "support": 13.0
+            }
+          },
+          "labels": [
+            "START",
+            "DEADLINE",
+            "EVENT_TIME"
+          ],
+          "confusion": [
+            [
+              4,
+              0,
+              2
+            ],
+            [
+              0,
+              14,
+              0
+            ],
+            [
+              0,
+              0,
+              13
+            ]
+          ]
+        },
+        "dates_total": {
+          "expected_links": 73,
+          "matched_links": 20,
+          "correct_dates": 6
+        },
+        "link_group_bootstrap_95": {
+          "precision": [
+            0.19148936170212766,
+            0.2886085433286901
+          ],
+          "recall": [
+            0.15708572502753537,
+            0.26804593535223364
+          ],
+          "f1": [
+            0.17716426475288374,
+            0.273687343358396
+          ]
+        }
+      },
+      "web": {
+        "metrics": {
+          "span": {
+            "micro": {
+              "precision": 0.41947565543071164,
+              "recall": 0.5833333333333334,
+              "f1": 0.4880174291938998,
+              "matched": 224,
+              "predicted": 534,
+              "expected": 384
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.4247787610619469,
+                "recall": 0.5052631578947369,
+                "f1": 0.46153846153846156,
+                "matched": 48,
+                "predicted": 113,
+                "expected": 95
+              },
+              "TIME": {
+                "precision": 0.37593984962406013,
+                "recall": 0.5263157894736842,
+                "f1": 0.43859649122807015,
+                "matched": 50,
+                "predicted": 133,
+                "expected": 95
+              },
+              "AUDIENCE": {
+                "precision": 0.32142857142857145,
+                "recall": 0.45,
+                "f1": 0.375,
+                "matched": 18,
+                "predicted": 56,
+                "expected": 40
+              },
+              "CONDITION": {
+                "precision": 0.4318181818181818,
+                "recall": 0.7755102040816326,
+                "f1": 0.5547445255474452,
+                "matched": 38,
+                "predicted": 88,
+                "expected": 49
+              },
+              "CHANNEL": {
+                "precision": 0.5483870967741935,
+                "recall": 0.6415094339622641,
+                "f1": 0.591304347826087,
+                "matched": 34,
+                "predicted": 62,
+                "expected": 53
+              },
+              "DOCUMENT": {
+                "precision": 0.43902439024390244,
+                "recall": 0.6923076923076923,
+                "f1": 0.5373134328358209,
+                "matched": 36,
+                "predicted": 82,
+                "expected": 52
+              }
+            }
+          },
+          "link": {
+            "micro": {
+              "precision": 0.26078028747433263,
+              "recall": 0.3324607329842932,
+              "f1": 0.29228998849252014,
+              "matched": 127,
+              "predicted": 487,
+              "expected": 382
+            },
+            "by_role": {
+              "START": {
+                "precision": 0.058823529411764705,
+                "recall": 0.07142857142857142,
+                "f1": 0.06451612903225806,
+                "matched": 2,
+                "predicted": 34,
+                "expected": 28
+              },
+              "DEADLINE": {
+                "precision": 0.28169014084507044,
+                "recall": 0.47619047619047616,
+                "f1": 0.35398230088495575,
+                "matched": 20,
+                "predicted": 71,
+                "expected": 42
+              },
+              "EVENT_TIME": {
+                "precision": 0.045454545454545456,
+                "recall": 0.027777777777777776,
+                "f1": 0.034482758620689655,
+                "matched": 1,
+                "predicted": 22,
+                "expected": 36
+              },
+              "AUDIENCE": {
+                "precision": 0.3188405797101449,
+                "recall": 0.2558139534883721,
+                "f1": 0.2838709677419355,
+                "matched": 22,
+                "predicted": 69,
+                "expected": 86
+              },
+              "CONDITION": {
+                "precision": 0.32989690721649484,
+                "recall": 0.49230769230769234,
+                "f1": 0.3950617283950617,
+                "matched": 32,
+                "predicted": 97,
+                "expected": 65
+              },
+              "CHANNEL": {
+                "precision": 0.4375,
+                "recall": 0.35,
+                "f1": 0.3888888888888889,
+                "matched": 21,
+                "predicted": 48,
+                "expected": 60
+              },
+              "DOCUMENT": {
+                "precision": 0.19863013698630136,
+                "recall": 0.4461538461538462,
+                "f1": 0.27488151658767773,
+                "matched": 29,
+                "predicted": 146,
+                "expected": 65
+              }
+            },
+            "macro_f1": 0.25652632716449536,
+            "time_role_macro_f1": 0.15099372951263448
+          },
+          "event": {
+            "precision": 0.04424778761061947,
+            "recall": 0.05263157894736842,
+            "f1": 0.04807692307692308,
+            "matched": 5,
+            "predicted": 113,
+            "expected": 95
+          },
+          "dates": {
+            "explicit": {
+              "expected_links": 63,
+              "matched_links": 13,
+              "correct_dates": 13,
+              "matched_date_accuracy": 1.0,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.20634920634920634
+            },
+            "inferred": {
+              "expected_links": 2,
+              "matched_links": 0,
+              "correct_dates": 0,
+              "matched_date_accuracy": null,
+              "matched_inferred_flag_accuracy": null,
+              "end_to_end_date_accuracy": 0.0
+            },
+            "unresolved": {
+              "expected_links": 41,
+              "matched_links": 10,
+              "correct_dates": 10,
+              "matched_date_accuracy": 1.0,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.24390243902439024
+            }
+          },
+          "stage_one_spans": {
+            "micro": {
+              "precision": 0.4288577154308617,
+              "recall": 0.5572916666666666,
+              "f1": 0.48471121177802945,
+              "matched": 214,
+              "predicted": 499,
+              "expected": 384
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.4247787610619469,
+                "recall": 0.5052631578947369,
+                "f1": 0.46153846153846156,
+                "matched": 48,
+                "predicted": 113,
+                "expected": 95
+              },
+              "TIME": {
+                "precision": 0.37815126050420167,
+                "recall": 0.47368421052631576,
+                "f1": 0.4205607476635514,
+                "matched": 45,
+                "predicted": 119,
+                "expected": 95
+              },
+              "AUDIENCE": {
+                "precision": 0.30612244897959184,
+                "recall": 0.375,
+                "f1": 0.33707865168539325,
+                "matched": 15,
+                "predicted": 49,
+                "expected": 40
+              },
+              "CONDITION": {
+                "precision": 0.43529411764705883,
+                "recall": 0.7551020408163265,
+                "f1": 0.5522388059701493,
+                "matched": 37,
+                "predicted": 85,
+                "expected": 49
+              },
+              "CHANNEL": {
+                "precision": 0.5689655172413793,
+                "recall": 0.6226415094339622,
+                "f1": 0.5945945945945946,
+                "matched": 33,
+                "predicted": 58,
+                "expected": 53
+              },
+              "DOCUMENT": {
+                "precision": 0.48,
+                "recall": 0.6923076923076923,
+                "f1": 0.5669291338582677,
+                "matched": 36,
+                "predicted": 75,
+                "expected": 52
+              }
+            }
+          },
+          "untyped_boundary": {
+            "precision": 0.4277673545966229,
+            "recall": 0.59375,
+            "f1": 0.49727371864776443,
+            "matched": 228,
+            "predicted": 533,
+            "expected": 384
+          },
+          "correct_label_sets_on_matching_boundaries": 224,
+          "ambiguous_pairs_omitted": 6,
+          "reference_links_with_predicted_action": 240,
+          "reference_links_with_both_stage_one_spans": 158,
+          "correct_links_to_arguments_missed_by_stage_one": 6,
+          "cross_sentence_links_matched_expected": [
+            87,
+            253
+          ],
+          "documents": 28,
+          "groups": 22,
+          "temporal": {
+            "precision": 0.18110236220472442,
+            "recall": 0.2169811320754717,
+            "f1": 0.19742489270386265,
+            "matched": 23,
+            "predicted": 127,
+            "expected": 106
+          },
+          "avg_action_queries": 4.035714285714286,
+          "event_structure": {
+            "precision": 0.04424778761061947,
+            "recall": 0.05263157894736842,
+            "f1": 0.04807692307692308,
+            "matched": 5,
+            "predicted": 113,
+            "expected": 95
+          }
+        },
+        "typed_span_overlap": {
+          "precision": 0.5262172284644194,
+          "recall": 0.7317708333333334,
+          "f1": 0.6122004357298475,
+          "matched": 281,
+          "predicted": 534,
+          "expected": 384
+        },
+        "link_without_role": {
+          "precision": 0.26078028747433263,
+          "recall": 0.3324607329842932,
+          "f1": 0.29228998849252014,
+          "matched": 127,
+          "predicted": 487,
+          "expected": 382
+        },
+        "conditional_temporal_role": {
+          "examples": 23,
+          "macro_f1": 1.0,
+          "classes": {
+            "START": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1-score": 1.0,
+              "support": 2.0
+            },
+            "DEADLINE": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1-score": 1.0,
+              "support": 20.0
+            },
+            "EVENT_TIME": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1-score": 1.0,
+              "support": 1.0
+            }
+          },
+          "labels": [
+            "START",
+            "DEADLINE",
+            "EVENT_TIME"
+          ],
+          "confusion": [
+            [
+              2,
+              0,
+              0
+            ],
+            [
+              0,
+              20,
+              0
+            ],
+            [
+              0,
+              0,
+              1
+            ]
+          ]
+        },
+        "dates_total": {
+          "expected_links": 65,
+          "matched_links": 13,
+          "correct_dates": 13
+        },
+        "link_group_bootstrap_95": {
+          "precision": [
+            0.13525386587281898,
+            0.3697597348798674
+          ],
+          "recall": [
+            0.14705882352941177,
+            0.4681908794358956
+          ],
+          "f1": [
+            0.14065430752453653,
+            0.3891588246792231
+          ]
+        }
+      }
+    },
+    "domain_test": {
+      "documents": 62,
+      "groups": 29,
+      "all": {
+        "metrics": {
+          "span": {
+            "micro": {
+              "precision": 0.29427980702963474,
+              "recall": 0.4198623402163225,
+              "f1": 0.3460291734197731,
+              "matched": 427,
+              "predicted": 1451,
+              "expected": 1017
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.4601449275362319,
+                "recall": 0.43944636678200694,
+                "f1": 0.4495575221238938,
+                "matched": 127,
+                "predicted": 276,
+                "expected": 289
+              },
+              "TIME": {
+                "precision": 0.21544715447154472,
+                "recall": 0.343042071197411,
+                "f1": 0.264669163545568,
+                "matched": 106,
+                "predicted": 492,
+                "expected": 309
+              },
+              "AUDIENCE": {
+                "precision": 0.43333333333333335,
+                "recall": 0.527027027027027,
+                "f1": 0.47560975609756095,
+                "matched": 78,
+                "predicted": 180,
+                "expected": 148
+              },
+              "CONDITION": {
+                "precision": 0.21142857142857144,
+                "recall": 0.4065934065934066,
+                "f1": 0.2781954887218045,
+                "matched": 37,
+                "predicted": 175,
+                "expected": 91
+              },
+              "CHANNEL": {
+                "precision": 0.3312883435582822,
+                "recall": 0.5192307692307693,
+                "f1": 0.4044943820224719,
+                "matched": 54,
+                "predicted": 163,
+                "expected": 104
+              },
+              "DOCUMENT": {
+                "precision": 0.15151515151515152,
+                "recall": 0.32894736842105265,
+                "f1": 0.2074688796680498,
+                "matched": 25,
+                "predicted": 165,
+                "expected": 76
+              }
+            }
+          },
+          "link": {
+            "micro": {
+              "precision": 0.17023445463812437,
+              "recall": 0.17784877529286475,
+              "f1": 0.17395833333333333,
+              "matched": 167,
+              "predicted": 981,
+              "expected": 939
+            },
+            "by_role": {
+              "START": {
+                "precision": 0.13821138211382114,
+                "recall": 0.16037735849056603,
+                "f1": 0.14847161572052403,
+                "matched": 17,
+                "predicted": 123,
+                "expected": 106
+              },
+              "DEADLINE": {
+                "precision": 0.15151515151515152,
+                "recall": 0.03937007874015748,
+                "f1": 0.0625,
+                "matched": 5,
+                "predicted": 33,
+                "expected": 127
+              },
+              "EVENT_TIME": {
+                "precision": 0.21739130434782608,
+                "recall": 0.11627906976744186,
+                "f1": 0.15151515151515152,
+                "matched": 10,
+                "predicted": 46,
+                "expected": 86
+              },
+              "AUDIENCE": {
+                "precision": 0.21621621621621623,
+                "recall": 0.2204724409448819,
+                "f1": 0.21832358674463936,
+                "matched": 56,
+                "predicted": 259,
+                "expected": 254
+              },
+              "CONDITION": {
+                "precision": 0.17803030303030304,
+                "recall": 0.2640449438202247,
+                "f1": 0.21266968325791855,
+                "matched": 47,
+                "predicted": 264,
+                "expected": 178
+              },
+              "CHANNEL": {
+                "precision": 0.2911392405063291,
+                "recall": 0.22115384615384615,
+                "f1": 0.25136612021857924,
+                "matched": 23,
+                "predicted": 79,
+                "expected": 104
+              },
+              "DOCUMENT": {
+                "precision": 0.05084745762711865,
+                "recall": 0.10714285714285714,
+                "f1": 0.06896551724137931,
+                "matched": 9,
+                "predicted": 177,
+                "expected": 84
+              }
+            },
+            "macro_f1": 0.15911595352831315,
+            "time_role_macro_f1": 0.12082892241189185
+          },
+          "event": {
+            "precision": 0.014492753623188406,
+            "recall": 0.01384083044982699,
+            "f1": 0.01415929203539823,
+            "matched": 4,
+            "predicted": 276,
+            "expected": 289
+          },
+          "dates": {
+            "explicit": {
+              "expected_links": 164,
+              "matched_links": 21,
+              "correct_dates": 16,
+              "matched_date_accuracy": 0.7619047619047619,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.0975609756097561
+            },
+            "inferred": {
+              "expected_links": 0,
+              "matched_links": 0,
+              "correct_dates": 0,
+              "matched_date_accuracy": null,
+              "matched_inferred_flag_accuracy": null,
+              "end_to_end_date_accuracy": null
+            },
+            "unresolved": {
+              "expected_links": 155,
+              "matched_links": 11,
+              "correct_dates": 11,
+              "matched_date_accuracy": 1.0,
+              "matched_inferred_flag_accuracy": 1.0,
+              "end_to_end_date_accuracy": 0.07096774193548387
+            }
+          },
+          "stage_one_spans": {
+            "micro": {
+              "precision": 0.3007299270072993,
+              "recall": 0.4051130776794494,
+              "f1": 0.3452031839128613,
+              "matched": 412,
+              "predicted": 1370,
+              "expected": 1017
+            },
+            "by_type": {
+              "ACTION": {
+                "precision": 0.4601449275362319,
+                "recall": 0.43944636678200694,
+                "f1": 0.4495575221238938,
+                "matched": 127,
+                "predicted": 276,
+                "expected": 289
+              },
+              "TIME": {
+                "precision": 0.22417582417582418,
+                "recall": 0.3300970873786408,
+                "f1": 0.2670157068062827,
+                "matched": 102,
+                "predicted": 455,
+                "expected": 309
+              },
+              "AUDIENCE": {
+                "precision": 0.436046511627907,
+                "recall": 0.5067567567567568,
+                "f1": 0.46875,
+                "matched": 75,
+                "predicted": 172,
+                "expected": 148
+              },
+              "CONDITION": {
+                "precision": 0.2,
+                "recall": 0.37362637362637363,
+                "f1": 0.26053639846743293,
+                "matched": 34,
+                "predicted": 170,
+                "expected": 91
+              },
+              "CHANNEL": {
+                "precision": 0.3422818791946309,
+                "recall": 0.49038461538461536,
+                "f1": 0.4031620553359684,
+                "matched": 51,
+                "predicted": 149,
+                "expected": 104
+              },
+              "DOCUMENT": {
+                "precision": 0.1554054054054054,
+                "recall": 0.3026315789473684,
+                "f1": 0.20535714285714285,
+                "matched": 23,
+                "predicted": 148,
+                "expected": 76
+              }
+            }
+          },
+          "untyped_boundary": {
+            "precision": 0.29806362378976486,
+            "recall": 0.42379547689282204,
+            "f1": 0.3499796995533902,
+            "matched": 431,
+            "predicted": 1446,
+            "expected": 1017
+          },
+          "correct_label_sets_on_matching_boundaries": 425,
+          "ambiguous_pairs_omitted": 1,
+          "reference_links_with_predicted_action": 431,
+          "reference_links_with_both_stage_one_spans": 228,
+          "correct_links_to_arguments_missed_by_stage_one": 16,
+          "cross_sentence_links_matched_expected": [
+            97,
+            509
+          ],
+          "documents": 62,
+          "groups": 29,
+          "temporal": {
+            "precision": 0.15841584158415842,
+            "recall": 0.10031347962382445,
+            "f1": 0.12284069097888675,
+            "matched": 32,
+            "predicted": 202,
+            "expected": 319
+          },
+          "avg_action_queries": 4.451612903225806,
+          "event_structure": {
+            "precision": 0.014492753623188406,
+            "recall": 0.01384083044982699,
+            "f1": 0.01415929203539823,
+            "matched": 4,
+            "predicted": 276,
+            "expected": 289
+          }
+        },
+        "typed_span_overlap": {
+          "precision": 0.4169538249483115,
+          "recall": 0.5948869223205506,
+          "f1": 0.49027552674230146,
+          "matched": 605,
+          "predicted": 1451,
+          "expected": 1017
+        },
+        "link_without_role": {
+          "precision": 0.1712538226299694,
+          "recall": 0.17891373801916932,
+          "f1": 0.175,
+          "matched": 168,
+          "predicted": 981,
+          "expected": 939
+        },
+        "conditional_temporal_role": {
+          "examples": 33,
+          "macro_f1": 0.9601731601731602,
+          "classes": {
+            "START": {
+              "precision": 0.9444444444444444,
+              "recall": 1.0,
+              "f1-score": 0.9714285714285714,
+              "support": 17.0
+            },
+            "DEADLINE": {
+              "precision": 1.0,
+              "recall": 0.8333333333333334,
+              "f1-score": 0.9090909090909091,
+              "support": 6.0
+            },
+            "EVENT_TIME": {
+              "precision": 1.0,
+              "recall": 1.0,
+              "f1-score": 1.0,
+              "support": 10.0
+            }
+          },
+          "labels": [
+            "START",
+            "DEADLINE",
+            "EVENT_TIME"
+          ],
+          "confusion": [
+            [
+              17,
+              0,
+              0
+            ],
+            [
+              1,
+              5,
+              0
+            ],
+            [
+              0,
+              0,
+              10
+            ]
+          ]
+        },
+        "dates_total": {
+          "expected_links": 164,
+          "matched_links": 21,
+          "correct_dates": 16
+        },
+        "link_group_bootstrap_95": {
+          "precision": [
+            0.09764508677430243,
+            0.24701346951635764
+          ],
+          "recall": [
+            0.125,
+            0.2147680176606211
+          ],
+          "f1": [
+            0.111676676992739,
+            0.22388973167814097
+          ]
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "checkpoint_hashes": {
+    "span": "2aeb31e69a949f93ffdccc38a7b3a2be91e0310d9ec2e243b348fb26e083fcbc",
+    "role": "b3af2989bbcaf1c33aa249fae2253012c5b219814bb3f3cfaea6d2a0981e0da9"
+  },
+  "gpu": "NVIDIA GeForce RTX 3050 Ti Laptop GPU",
+  "exact_spans_and_links_match": false,
+  "spans": 16,
+  "links": 11,
+  "five_notice_comparison": {
+    "span": {
+      "common": 53,
+      "local": 53,
+      "kaggle": 53
+    },
+    "role": {
+      "common": 25,
+      "local": 26,
+      "kaggle": 25
+    }
+  }
+}
