@@ -147,8 +147,15 @@ fallback, or if both hosts fail, the service returns retryable HTTP 503
 evidence returns HTTP 502 `model_invalid_output`. Both results end the request
 without another host call. Each event supplies an argument list. Each `TIME`
 argument supplies the ISO date or `null` and the boolean `inferred_year` derived
-from its exact span text and the notice's reference date. The tracker recomputes
-both fields using the shared date normalizer and rejects discrepancies.
+from its exact span text and the notice's reference date. The tracker reads the date
+from the span text itself and uses only its own result. An answer that states another
+date for the same text is rejected. If only one side reads a date, the hosts run
+different versions of the normalizer, and the answer stays valid.
+
+The normalizer accepts one date per span, in digits or as `ngày 25 tháng 12 năm 2026`.
+Cues such as `trước` and `đến hết`, a clock time or range, a weekday, a part of the day
+and Markdown emphasis can surround it. Intervals, several dates, durations and other
+wording stay unresolved.
 
 The Space refuses a notice when the number of predicted actions multiplied by the
 number of token windows exceeds 256. It can also refuse a request when its ZeroGPU
