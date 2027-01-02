@@ -4,8 +4,16 @@ import imaplib
 import json
 import os
 import ssl
+import sys
+import time
+from base64 import b64encode
+from dataclasses import replace
 from datetime import date
+from email import errors as email_errors
 from email.header import Header
+from hashlib import sha256
+from string import ascii_lowercase
+from threading import Event, Thread
 
 import keyring.backends.fail
 import keyring.backends.null
@@ -13,12 +21,22 @@ import pytest
 from imap_server import FakeImap
 from keyring.backend import KeyringBackend
 from smartnotice.agent import cli as agent_cli
+from smartnotice.agent import errors, messages
+from smartnotice.agent import state as agent_state
 from smartnotice.agent.delivery import ServiceRefused, deliver
-from smartnotice.agent.errors import AgentError, MailRejected
+from smartnotice.agent.errors import (
+    AgentError,
+    MailRejected,
+    NotPaired,
+    PassEnded,
+    SourceUnavailable,
+    Unpaired,
+)
 from smartnotice.agent.messages import MAX_RAW_BYTES, prepare_upload
 from smartnotice.agent.secrets import SecretStore, system_backend
 from smartnotice.agent.sources import FolderSource, GmailSource, connect_gmail, encode_label
 from smartnotice.agent.state import AgentState
+from smartnotice.app.contracts import AgentStatus, MailUpload
 from smartnotice.cli import main
 
 KEY = b"k" * 32
@@ -42,18 +60,23 @@ def mail(number=1, body="Nộp hồ sơ trước ngày 05/01/2027.", extra=""):
 # Uploads
 
 
-def test_upload_holds_redacted_text_and_no_header_or_attachment():
+@pytest.mark.parametrize("prefix", [b"", b"\xef\xbb\xbf", b"\r\n", b"\xef\xbb\xbf\n \t\n"])
+def test_upload_holds_redacted_text_and_no_header_or_attachment(prefix):
     raw = (
-        "Message-ID: <1@example.invalid>\r\n"
-        "From: Phòng Đào tạo <office@example.invalid>\r\n"
-        "To: Trần Thị Bích <20999999@student.hcmus.edu.vn>\r\n"
-        "Subject: Private subject\r\nDate: Wed, 30 Dec 2026 08:00:00 +0700\r\n"
-        'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
-        "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
-        "Chào Trần Thị Bích, MSSV 20999999. Nộp đơn trước 05/01/2027.\r\n"
-        "--b\r\nContent-Type: text/plain; name=secret.txt\r\n"
-        "Content-Disposition: attachment; filename=secret.txt\r\n\r\nAttached secret\r\n--b--\r\n"
-    ).encode()
+        prefix
+        + (
+            "Message-ID: <1@example.invalid>\r\n"
+            "From: Phòng Đào tạo <office@example.invalid>\r\n"
+            "To: Trần Thị Bích <20999999@student.hcmus.edu.vn>\r\n"
+            "Subject: Private subject\r\nDate: Wed, 30 Dec 2026 08:00:00 +0700\r\n"
+            'MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n'
+            "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+            "Chào Trần Thị Bích, MSSV 20999999. Nộp đơn trước 05/01/2027.\r\n"
+            "--b\r\nContent-Type: text/plain; name=secret.txt\r\n"
+            "Content-Disposition: attachment; filename=secret.txt\r\n\r\n"
+            "Attached secret\r\n--b--\r\n"
+        ).encode()
+    )
     upload = prepare_upload(raw, KEY)
     sent = upload.model_dump_json()
     assert "Nộp đơn trước 05/01/2027." in upload.text
@@ -69,6 +92,46 @@ def test_upload_holds_redacted_text_and_no_header_or_attachment():
         "parser_warnings",
         "filter_version",
     }
+
+
+def test_upload_rejects_a_file_without_headers():
+    with pytest.raises(MailRejected, match="unreadable"):
+        prepare_upload(b"Nop ho so. This file has no headers.", KEY)
+
+
+def test_upload_preserves_the_mime_defect_code():
+    raw = mail(body="Nộp hồ sơ.").replace(b"\r\n\r\n", b"\r\n", 1)
+    upload = prepare_upload(raw, KEY)
+    assert upload.text == "Nộp hồ sơ."
+    assert upload.parser_warnings == ["mime_defect:MissingHeaderBodySeparatorDefect"]
+
+
+def test_upload_accepts_every_standard_library_mime_defect_code():
+    upload = prepare_upload(mail(), KEY).model_dump()
+    for defect in vars(email_errors).values():
+        if isinstance(defect, type) and issubclass(defect, email_errors.MessageDefect):
+            warning = f"mime_defect:{defect.__name__}"
+            assert MailUpload.model_validate(
+                upload | {"parser_warnings": [warning]}
+            ).parser_warnings == [warning]
+
+
+def test_upload_preserves_a_broken_base64_padding_warning():
+    raw = (
+        b"From: office@example.invalid\r\nContent-Type: text/plain; charset=utf-8\r\n"
+        b"Content-Transfer-Encoding: base64\r\n\r\n" + b64encode(b"Nop ho so.").rstrip(b"=")
+    )
+    upload = prepare_upload(raw, KEY)
+    assert upload.text == "Nop ho so."
+    assert upload.parser_warnings == ["mime_defect:InvalidBase64PaddingDefect"]
+
+
+def test_upload_keeps_only_the_first_twenty_warning_codes(monkeypatch):
+    raw = mail()
+    warnings = [f"warning_{letter}" for letter in ascii_lowercase]
+    parsed = replace(messages.parse_email_details(raw), warnings=warnings)
+    monkeypatch.setattr(messages, "parse_email_details", lambda raw, **options: parsed)
+    assert prepare_upload(raw, KEY).parser_warnings == warnings[:20]
 
 
 def test_a_name_known_only_from_the_header_is_masked():
@@ -141,12 +204,13 @@ def test_a_locked_file_is_tried_again(tmp_path, monkeypatch):
 
     with FolderSource(path, START) as source:
         monkeypatch.setattr(source, "_read", locked)
-        assert deliver(source, current, KEY, lambda _: None, lambda: None) == {
-            "file_unavailable": 1,
-            "sent": 1,
-        }
+        uploads = []
+        with pytest.raises(SourceUnavailable, match=r"file_unavailable.*2\.eml"):
+            deliver(source, current, KEY, uploads.append, lambda: None)
+        assert uploads == [] and current.finished == set()
         monkeypatch.undo()
-        assert deliver(source, current, KEY, lambda _: None, lambda: None) == {"sent": 1}
+        assert deliver(source, current, KEY, uploads.append, lambda: None) == {"sent": 2}
+        assert uploads == [prepare_upload(mail(n), KEY) for n in (1, 2)]
 
 
 def test_a_missing_folder_is_reported(tmp_path):
@@ -211,13 +275,17 @@ def test_gmail_accepts_the_uid_after_the_body():
 @pytest.mark.parametrize("extra", [[], UNSOLICITED])
 def test_a_message_without_an_answer_is_tried_again(tmp_path, extra):
     current, sent = state(tmp_path), []
-    with FakeImap({"SmartNotice": [(5, mail(5))]}) as server, gmail(server) as source:
+    messages = [(5, mail(5)), (6, mail(6))]
+    with FakeImap({"SmartNotice": messages}) as server:
         server.vanished.add(5)
         server.unsolicited["SIZE"] = extra
-        assert deliver(source, current, KEY, sent.append, lambda: None) == {"gone": 1}
+        with gmail(server) as source, pytest.raises(SourceUnavailable, match="gone"):
+            deliver(source, current, KEY, sent.append, lambda: None)
         assert not sent and not current.finished
-        server.vanished.clear()
-        assert deliver(source, current, KEY, sent.append, lambda: None) == {"sent": 1}
+        messages.pop(0)
+        with gmail(server) as source:
+            assert deliver(source, current, KEY, sent.append, lambda: None) == {"sent": 1}
+        assert sent == [prepare_upload(mail(6), KEY)]
 
 
 def test_gmail_login_errors_hide_the_server_text_and_password():
@@ -226,15 +294,28 @@ def test_gmail_login_errors_hide_the_server_text_and_password():
             gmail(server, password="wrong").__enter__()
     assert "app password" in str(caught.value)
     assert "Invalid credentials" not in str(caught.value)
+    assert not isinstance(caught.value, errors.SourceUnavailable)
     assert "wrong" not in repr(gmail(server, password="wrong"))
 
 
 def test_gmail_reports_a_missing_label_and_a_lost_connection():
     with FakeImap({"INBOX": []}) as server:
-        with pytest.raises(AgentError, match="label"):
+        with pytest.raises(AgentError, match="label") as caught:
             gmail(server).__enter__()
+        assert not isinstance(caught.value, errors.SourceUnavailable)
     with pytest.raises(AgentError, match="reach"):
         gmail(server).__enter__()
+
+
+@pytest.mark.parametrize("command", ["LOGIN", "EXAMINE"])
+@pytest.mark.parametrize("code", ["unavailable", "Throttled", "INUSE", "SERVERBUG", "LIMIT"])
+def test_gmail_retries_temporary_login_and_label_refusals(command, code):
+    with FakeImap({"SmartNotice": []}) as server:
+        server.refusals[command] = f"NO [{code}] Private server detail for {USER}".encode()
+        with pytest.raises(errors.SourceUnavailable) as caught:
+            with gmail(server):
+                pytest.fail("The server refused the connection")
+    assert str(caught.value) == "Gmail is busy. Try again later"
 
 
 @pytest.mark.parametrize(
@@ -277,17 +358,29 @@ def test_state_round_trips_without_message_content(tmp_path):
     path = tmp_path / "private" / "agent.json"
     saved = state(tmp_path)
     saved.finished.add("abc")
-    saved.save(path)
+    saved.save(path, create=True)
     assert AgentState.load(path) == saved
     assert set(json.loads(path.read_text(encoding="utf-8"))) == {
         "connector",
         "target",
         "since",
         "finished",
+        "confirmed",
+        "connection_id",
     }
     path.write_text("{", encoding="utf-8")
     with pytest.raises(AgentError):
         AgentState.load(path)
+
+
+def test_a_state_without_confirmation_loads(tmp_path):
+    path = tmp_path / "agent.json"
+    path.write_text(
+        '{"connector":"folder","target":"mail","since":"2026-12-01","finished":["abc"]}',
+        encoding="utf-8",
+    )
+    saved = AgentState.load(path)
+    assert saved.confirmed is None and saved.finished == {"abc"}
 
 
 def test_delivery_continues_past_rejected_mail_and_does_not_repeat_it(tmp_path):
@@ -319,7 +412,7 @@ def test_a_malformed_address_header_does_not_stop_later_mail(tmp_path, header):
 
 @pytest.mark.parametrize("value", ["<a@[1.2.3", "<a@[ "])
 def test_a_malformed_message_id_only_loses_the_thread(tmp_path, value):
-    broken = f"Message-ID: {value}\r\n\r\nTask".encode()
+    broken = f"From: office@example.invalid\r\nMessage-ID: {value}\r\n\r\nTask".encode()
     path = folder(tmp_path, broken, mail(2))
     uploads = []
     with FolderSource(path, START) as source:
@@ -399,6 +492,7 @@ def agent(tmp_path, monkeypatch):
     backend = MemoryKeyring()
     monkeypatch.setattr(agent_cli, "open_store", lambda: SecretStore(backend))
     path = tmp_path / "state" / "agent.json"
+    monkeypatch.setattr(agent_state, "default_path", lambda: tmp_path / "locks" / "agent.json")
 
     def run(*args):
         main(["agent", "--state", str(path), *args])
@@ -524,3 +618,578 @@ def test_a_failed_gmail_login_saves_nothing(agent, monkeypatch, capsys):
         with pytest.raises(SystemExit):
             agent("connect", "gmail")
     assert not agent.path.exists() and not agent.backend.values
+
+
+# Confirmed delivery
+
+
+TRACKER = "https://tracker.example.invalid"
+
+
+class FakeService:
+    def __init__(self):
+        self.sent = []
+        self.failures = []
+        self.checks = 0
+        self.status_failures = []
+        self.deletes_on = None
+        self.pairings = 0
+
+    def pair(self, code, name):
+        self.pairings += 1
+        return f"fake-token-{self.pairings}"
+
+    def status(self):
+        self.checks += 1
+        if self.status_failures and (failure := self.status_failures.pop(0)) is not None:
+            raise failure
+        return AgentStatus(name="Test computer", deletes_on=self.deletes_on)
+
+    def send(self, upload):
+        self.sent.append(upload)
+        if self.failures and (failure := self.failures.pop(0)) is not None:
+            raise failure
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    terminal = agent_cli._has_terminal
+    monkeypatch.setattr(agent_cli, "_has_terminal", lambda: True)
+    service = FakeService()
+    service.has_terminal = terminal
+    monkeypatch.setattr(agent_cli, "open_service", lambda url, token="": service)
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: "abcd-efgh")
+    return service
+
+
+@pytest.fixture
+def answers(monkeypatch):
+    def install(*replies):
+        pending = iter(replies)
+        prompts = []
+
+        def reply(prompt):
+            prompts.append(prompt)
+            assert prompt == "Type yes to send: "
+            return next(pending)
+
+        monkeypatch.setattr("builtins.input", reply)
+        return prompts
+
+    return install
+
+
+def connect_and_pair(agent, tmp_path, *bodies):
+    location = folder(tmp_path, *bodies)
+    agent("connect", "folder", str(location))
+    agent("since", START.isoformat())
+    agent("pair", TRACKER, "--name", "Test computer")
+    return location
+
+
+def test_mail_is_sent_only_after_confirmation(agent, fake, tmp_path, answers, capsys):
+    location = connect_and_pair(agent, tmp_path, mail(1, body="Chào Trần Thị Bích. Nộp đơn."))
+    capsys.readouterr()
+    answers("no")
+    with pytest.raises(SystemExit) as caught:
+        agent("run", "--once")
+    shown = capsys.readouterr()
+    assert caught.value.code == 1
+    assert not fake.sent and not fake.checks
+    assert AgentState.load(agent.path).confirmed is None
+    assert "Nộp đơn." in shown.out and "Bích" not in shown.out
+    assert (
+        f"Redacted mail from {location} and later messages there will go to {TRACKER}. "
+        "A computer of the SmartNotice team reads the text. "
+        "If it cannot answer, Hugging Face reads it. "
+        "Nothing is used for research or training."
+    ) in shown.out
+    prompts = answers("yes")
+    agent("run", "--once")
+    agent("run", "--once")
+    assert len(prompts) == len(fake.sent) == 1
+    address, token = SecretStore(agent.backend).service()
+    state = AgentState.load(agent.path)
+    assert (
+        state.confirmed == sha256(f"{address}\0{token}\0{state.connection_id}".encode()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("change", ["folder", "pairing"])
+def test_a_new_folder_or_pairing_asks_again(agent, fake, tmp_path, answers, change):
+    location = connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    agent("run", "--once")
+    if change == "folder":
+        agent("disconnect")
+        another = tmp_path / "another"
+        another.mkdir()
+        agent("connect", "folder", str(folder(another, mail(2))))
+        agent("since", START.isoformat())
+    else:
+        agent("pair", TRACKER, "--name", "Test computer")
+        incoming = location / "new.eml"
+        incoming.write_bytes(mail(2))
+        os.utime(incoming, (1_798_000_001, 1_798_000_001))
+    prompts = answers("no")
+    with pytest.raises(SystemExit) as caught:
+        agent("run", "--once")
+    assert caught.value.code == 1
+    assert len(prompts) == len(fake.sent) == 1
+
+
+@pytest.mark.parametrize("reply", ["", "YES", "yes "])
+def test_only_yes_confirms(agent, fake, tmp_path, answers, capsys, reply):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers(reply)
+    with pytest.raises(SystemExit) as caught:
+        agent("run", "--once")
+    assert caught.value.code == 1
+    assert not fake.sent and "Nothing was sent" in capsys.readouterr().err
+
+
+def test_without_a_keyboard_nothing_is_sent(agent, fake, tmp_path, monkeypatch, capsys):
+    connect_and_pair(agent, tmp_path, mail(1))
+
+    def no_keyboard(_):
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", no_keyboard)
+    with pytest.raises(SystemExit) as caught:
+        agent("run", "--once")
+    assert caught.value.code == 1
+    assert not fake.sent and "Nothing was sent" in capsys.readouterr().err
+
+
+def test_an_outage_keeps_the_order(agent, fake, tmp_path, answers, capsys):
+    connect_and_pair(agent, tmp_path, mail(1), mail(2), mail(3))
+    answers("yes")
+    fake.failures = [None, PassEnded("busy", date(2026, 12, 30))]
+    agent("run", "--once")
+    (summary,) = [line for line in capsys.readouterr().out.splitlines() if "busy" in line]
+    assert "2026-12-30" in summary and "1 sent" in summary
+    agent("run", "--once")
+    first, second, again, third = [upload.stream for upload in fake.sent]
+    assert second == again and len({first, second, third}) == 3
+
+
+def test_a_lost_mail_server_does_not_stop_the_agent(
+    agent, fake, tmp_path, answers, monkeypatch, capsys
+):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    waits = []
+    items = FolderSource.items
+    listings = 0
+
+    def listing(source):
+        nonlocal listings
+        listings += 1
+        if listings == 1:
+            raise errors.SourceUnavailable("The connection to Gmail was lost. Try again later")
+        return items(source)
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(FolderSource, "items", listing)
+    monkeypatch.setattr(time, "sleep", sleep)
+    agent("run")
+    assert len(fake.sent) == 1 and waits == [300, 300]
+    shown = capsys.readouterr()
+    assert "The connection to Gmail was lost. Try again later" in shown.out
+    assert not shown.err
+
+
+def test_full_workspace_tells_the_student_to_remove_tasks(agent, fake, tmp_path, answers, capsys):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    fake.failures = [PassEnded("session_full", date(2026, 12, 30))]
+    agent("run", "--once")
+    shown = capsys.readouterr().out
+    assert "session_full" in shown and "Remove tasks" in shown and "2026-12-30" in shown
+    assert not AgentState.load(agent.path).finished
+
+
+@pytest.mark.parametrize("step", ["status", "send"])
+def test_an_unpaired_agent_stops_and_deletes_the_pairing(
+    agent, fake, tmp_path, answers, monkeypatch, capsys, step
+):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    failures = fake.status_failures if step == "status" else fake.failures
+    failures.append(Unpaired("Pair this computer again with smartnotice agent pair"))
+    monkeypatch.setattr(time, "sleep", lambda _: pytest.fail("An unpaired agent must stop"))
+    with pytest.raises(SystemExit) as caught:
+        agent("run")
+    assert caught.value.code == 1
+    assert "agent pair" in capsys.readouterr().err
+    with pytest.raises(NotPaired):
+        SecretStore(agent.backend).service()
+    assert fake.checks == 1 and len(fake.sent) == (step == "send")
+
+
+def test_run_reports_the_deletion_date_without_printing_mail(
+    agent, fake, tmp_path, answers, capsys
+):
+    location = connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    agent("run", "--once")
+    capsys.readouterr()
+    file = location / "new.eml"
+    file.write_bytes(mail(2, body="Nội dung riêng tư của thư."))
+    os.utime(file, (1_798_000_001, 1_798_000_001))
+    fake.deletes_on = date(2027, 1, 25)
+    agent("run", "--once")
+    shown = capsys.readouterr()
+    assert "2027-01-25" in shown.out and "1 sent" in shown.out
+    for private in ("Nội dung riêng tư", "Private subject", "student.hcmus.edu.vn", "fake-token"):
+        assert private not in shown.out + shown.err
+    assert len(fake.sent) == 2 and fake.sent[-1].text == "Nội dung riêng tư của thư."
+
+
+def test_running_agent_deduplicates_repeated_failures_and_reloads_the_start(
+    agent, fake, tmp_path, answers, monkeypatch, capsys
+):
+    location = connect_and_pair(agent, tmp_path, mail(1), mail(2))
+    os.utime(location / "2.eml", (1_600_000_000, 1_600_000_000))
+    answers("yes")
+    fake.status_failures = [PassEnded("unavailable"), PassEnded("unavailable")]
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) == 2:
+            agent("since", "2020-09-01")
+        if len(waits) == 3:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(time, "sleep", sleep)
+    agent("run")
+    shown = capsys.readouterr()
+    assert shown.out.count("unavailable") == 1 and "2 sent" in shown.out
+    assert not shown.err
+    assert waits == [300, 300, 300] and fake.checks == 3 and len(fake.sent) == 2
+
+
+def test_agent_keeps_a_start_date_changed_during_an_upload(
+    agent, fake, tmp_path, answers, monkeypatch
+):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    send = fake.send
+
+    def change_date(upload):
+        send(upload)
+        agent("since", "2020-09-01")
+
+    monkeypatch.setattr(fake, "send", change_date)
+    agent("run", "--once")
+    saved = AgentState.load(agent.path)
+    assert saved.since == date(2020, 9, 1) and len(saved.finished) == 1
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("connect", "Could not reach Gmail"),
+        ("lost", "The connection to Gmail was lost"),
+        ("refused", "Gmail refused to list or read the label"),
+    ],
+)
+def test_gmail_uses_a_retryable_error_for_outages(failure, message):
+    class UnavailableImap:
+        def login(self, address, password):
+            pass
+
+        def select(self, mailbox, readonly):
+            return "OK", [b"0"]
+
+        def logout(self):
+            pass
+
+        def response(self, code):
+            return code, [b"1"]
+
+        def uid(self, *command):
+            if failure == "lost":
+                raise imaplib.IMAP4.abort(USER)
+            return "NO", [USER.encode()]
+
+    def connect():
+        if failure == "connect":
+            raise OSError(USER)
+        return UnavailableImap()
+
+    with pytest.raises(errors.SourceUnavailable, match=message) as caught:
+        with GmailSource(USER, PASSWORD, "SmartNotice", START, connect=connect) as source:
+            list(source.items())
+    assert "Try again later" in str(caught.value) and USER not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("action", "error"), [("pair", "The pairing changed"), ("disconnect", "No mail is connected")]
+)
+def test_agent_stops_when_the_connection_changes_between_messages(
+    agent, fake, tmp_path, answers, monkeypatch, capsys, action, error
+):
+    connect_and_pair(agent, tmp_path, mail(1), mail(2))
+    answers("yes")
+    read = FolderSource._read
+
+    def change_connection(path):
+        if len(fake.sent) == 1:
+            assert len(AgentState.load(agent.path).finished) == 1
+            if action == "pair":
+                agent("pair", TRACKER, "--name", "Second pairing")
+            else:
+                agent("disconnect")
+        return read(path)
+
+    monkeypatch.setattr(FolderSource, "_read", staticmethod(change_connection))
+    with pytest.raises(SystemExit) as caught:
+        agent("run", "--once")
+    assert caught.value.code == 1 and len(fake.sent) == 1
+    assert error in capsys.readouterr().err
+    assert agent.path.exists() == (action == "pair")
+
+
+NO_READABLE_MAIL = "No readable mail is waiting. The agent asks for confirmation when mail arrives."
+
+
+@pytest.mark.parametrize("contents", ["empty", "unreadable", "finished"])
+def test_run_without_readable_mail_exits_without_prompt(
+    agent, fake, tmp_path, answers, capsys, contents
+):
+    bodies = {"empty": (), "unreadable": (b"\r\n",), "finished": (mail(1),)}
+    connect_and_pair(agent, tmp_path, *bodies[contents])
+    if contents == "finished":
+        answers("yes")
+        agent("run", "--once")
+        agent("pair", TRACKER, "--name", "Second pairing")
+        fake.sent.clear()
+    capsys.readouterr()
+    prompts = answers()
+    agent("run", "--once")
+    shown = capsys.readouterr()
+    assert shown.out.count(NO_READABLE_MAIL) == 1
+    assert not prompts and not fake.sent and not shown.err
+
+
+@pytest.mark.parametrize("arrival", [1, 2])
+def test_agent_previews_new_mail_and_then_asks_for_confirmation(
+    agent, fake, tmp_path, monkeypatch, capsys, arrival
+):
+    location = connect_and_pair(agent, tmp_path)
+    waits = []
+
+    def confirm(prompt):
+        assert prompt == "Type yes to send: "
+        shown = capsys.readouterr().out
+        assert shown.count(NO_READABLE_MAIL) == 1
+        assert "Nộp đơn mới." in shown and not fake.sent
+        return "yes"
+
+    def wait(seconds):
+        waits.append(seconds)
+        if len(waits) == arrival:
+            path = location / "arrived.eml"
+            path.write_bytes(mail(body="Nộp đơn mới."))
+            os.utime(path, (1_798_000_000, 1_798_000_000))
+        if len(waits) == arrival + 1:
+            raise KeyboardInterrupt
+
+    capsys.readouterr()
+    monkeypatch.setattr("builtins.input", confirm)
+    monkeypatch.setattr(time, "sleep", wait)
+    agent("run")
+    assert waits == [300] * (arrival + 1) and len(fake.sent) == 1
+
+
+def test_confirmation_finds_readable_mail_after_the_default_preview_limit(
+    agent, fake, tmp_path, monkeypatch, capsys
+):
+    connect_and_pair(agent, tmp_path, *([b"\r\n"] * 11), mail(body="Nộp đơn mới."))
+    agent("preview", "--limit", "11")
+    assert "Nộp đơn mới." not in capsys.readouterr().out
+
+    def confirm(prompt):
+        assert prompt == "Type yes to send: "
+        assert "Nộp đơn mới." in capsys.readouterr().out
+        assert not fake.sent
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    agent("run", "--once")
+    assert len(fake.sent) == 1
+
+
+@pytest.mark.parametrize("tty_in, tty_out", [(False, True), (True, False), (False, False)])
+def test_first_run_requires_both_terminal_streams(
+    agent, fake, tmp_path, monkeypatch, capsys, tty_in, tty_out
+):
+    connect_and_pair(agent, tmp_path, b"\r\n", mail(body="Private synthetic body."))
+    capsys.readouterr()
+    monkeypatch.setattr(agent_cli, "_has_terminal", fake.has_terminal)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: tty_in)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: tty_out)
+    monkeypatch.setattr("builtins.input", lambda _: "yes")
+    with pytest.raises(SystemExit):
+        agent("run", "--once")
+    shown = capsys.readouterr()
+    assert "agent run" in shown.err and "terminal" in shown.err
+    assert "Private synthetic body." not in shown.out + shown.err
+    assert "1 unreadable" in shown.out and not fake.sent
+    agent("preview")
+    assert "Private synthetic body." in capsys.readouterr().out
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    agent("run", "--once")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("Already confirmed"))
+    agent("run", "--once")
+    assert len(fake.sent) == 1
+
+
+def test_confirmation_remembers_rejections_without_a_preview(
+    agent, fake, tmp_path, answers, capsys
+):
+    connect_and_pair(agent, tmp_path, b"\r\n", b"")
+    answers()
+    capsys.readouterr()
+    agent("run", "--once")
+    assert "2 unreadable" in capsys.readouterr().out
+    assert len(AgentState.load(agent.path).finished) == 2
+    agent("run", "--once")
+    assert "unreadable" not in capsys.readouterr().out and not fake.sent
+
+
+def test_gmail_connection_cannot_inherit_confirmation_or_delete_other_credentials(
+    agent, fake, tmp_path, monkeypatch, capsys
+):
+    first = folder(tmp_path, mail(1))
+    second_dir = tmp_path / "second"
+    second_dir.mkdir()
+    second = folder(second_dir, mail(2))
+    other_state = second_dir / "agent.json"
+    other_address = "other@example.invalid"
+    current_address = USER
+
+    def gmail_source(address, password, label, since):
+        return FolderSource(first if address == USER else second, START)
+
+    def reply(prompt):
+        return "yes" if prompt == "Type yes to send: " else current_address
+
+    def other(*args):
+        main(["agent", "--state", str(other_state), *args])
+
+    monkeypatch.setattr(agent_cli, "GmailSource", gmail_source)
+    monkeypatch.setattr(agent_cli.getpass, "getpass", lambda _: PASSWORD)
+    monkeypatch.setattr("builtins.input", reply)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    agent("connect", "gmail")
+    agent("pair", TRACKER)
+    agent("run", "--once")
+    assert len(fake.sent) == 1
+    current_address = other_address
+    other("connect", "gmail")
+    capsys.readouterr()
+    for command in (("run", "--once"), ("preview",)):
+        with pytest.raises(SystemExit):
+            agent(*command)
+        result = capsys.readouterr()
+        assert "Disconnect and connect" in result.err and "Nộp hồ sơ" not in result.out
+    assert len(fake.sent) == 1
+    agent("disconnect")
+    other("preview")
+    assert "Nộp hồ sơ" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("saved_id", [None, "other"])
+def test_legacy_state_requires_reconnect_and_only_deletes_legacy_mailbox(
+    agent, monkeypatch, capsys, saved_id
+):
+    agent.path.parent.mkdir()
+    agent.path.write_text('{"connector":"gmail","target":"SmartNotice","since":"2026-12-01"}')
+    credential = {"address": USER, "password": PASSWORD}
+    if saved_id is not None:
+        credential["connection_id"] = saved_id
+    agent.backend.set_password("smartnotice-agent", "mailbox", json.dumps(credential))
+    monkeypatch.setattr(
+        agent_cli, "GmailSource", lambda *args: pytest.fail("Legacy credential used")
+    )
+    with pytest.raises(SystemExit):
+        agent("preview")
+    assert "Disconnect and connect" in capsys.readouterr().err
+    agent("disconnect")
+    assert not agent.path.exists()
+    assert bool(agent.backend.get_password("smartnotice-agent", "mailbox")) == bool(saved_id)
+
+
+def test_disconnect_serializes_with_finished_save(agent, tmp_path, monkeypatch):
+    agent("connect", "folder", str(folder(tmp_path, mail(1))))
+    state = AgentState.load(agent.path)
+    state.finished.add("done")
+    entered, resume, disconnected = Event(), Event(), Event()
+    save = AgentState.save
+
+    def pause(current, path, **options):
+        entered.set()
+        assert resume.wait(5)
+        save(current, path, **options)
+
+    def disconnect():
+        agent("disconnect")
+        disconnected.set()
+
+    monkeypatch.setattr(AgentState, "save", pause)
+    store = SecretStore(agent.backend)
+    saving = Thread(target=agent_cli._save_finished, args=(agent.path, state, store))
+    saving.start()
+    removing = Thread(target=disconnect)
+    try:
+        assert entered.wait(5)
+        removing.start()
+        assert not disconnected.wait(0.3)
+    finally:
+        resume.set()
+        saving.join(5)
+        if removing.ident is not None:
+            removing.join(5)
+    assert disconnected.is_set() and not agent.path.exists()
+    with pytest.raises(AgentError, match="No mail is connected"):
+        agent_cli._save_finished(agent.path, state, store)
+    assert not agent.path.exists()
+
+
+def test_disconnect_reports_damaged_state_and_keeps_unidentified_credentials(agent, capsys):
+    agent.path.parent.mkdir()
+    agent.path.write_text("{", encoding="utf-8")
+    store = SecretStore(agent.backend)
+    store.save_mailbox(USER, PASSWORD, "other")
+    agent("disconnect")
+    assert "The damaged state could not identify a mailbox credential." in capsys.readouterr().out
+    assert not agent.path.exists()
+    assert store.mailbox("other") == (USER, PASSWORD)
+
+
+def test_disconnect_during_an_upload_does_not_restore_state(
+    agent, fake, tmp_path, answers, monkeypatch
+):
+    connect_and_pair(agent, tmp_path, mail(1))
+    answers("yes")
+    original = fake.send
+
+    def send(upload):
+        agent("disconnect")
+        original(upload)
+
+    monkeypatch.setattr(fake, "send", send)
+    with pytest.raises(SystemExit):
+        agent("run", "--once")
+    assert len(fake.sent) == 1 and not agent.path.exists()

@@ -90,6 +90,9 @@ a.button.primary:hover{background:#084d44}
 .school-list{max-height:55vh;overflow:auto;margin-top:14px}
 .schools{padding:0;margin:12px 0 0;list-style:none;display:grid;gap:12px;font-size:14px}
 .schools small{display:block;font-size:13px}
+.paired-computers{padding:0}
+.paired-computers .row>div{min-width:0}
+.paired-computers .row>button{flex:none}
 #welcome{max-width:460px;margin:52px auto 20px;padding:28px;background:#fff;border:1px solid var(--line);border-radius:18px}
 #welcome p,#welcome label,#welcome form>button,#welcome .actions,#welcome ul{margin-top:14px}
 #welcome ul{padding-left:20px}

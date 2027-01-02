@@ -198,6 +198,8 @@ The dashboard accepts a URL only when it belongs to an enabled source, and reads
 
 ## Read mail on the student's computer
 
+Status, 2027-01-02. The mail agent implements folder and Gmail connections, pairing, preview and upload. Uploads wait for extraction in the request. See the [tracker guide](tracker.md#connect-mail-from-your-computer) for the implemented workflow and the [upload design](superpowers/specs/2027-01-01-agent-upload-design.md) for the scope of this change.
+
 The mail agent is part of the `smartnotice` package. It reads one chosen folder or label, removes identifiers and uploads the remaining text. These are the planned commands:
 
 ```text

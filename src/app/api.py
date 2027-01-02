@@ -4,9 +4,11 @@ import asyncio
 import logging
 import sqlite3
 from collections import deque
+from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from math import ceil
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -23,6 +25,8 @@ from starlette.exceptions import HTTPException
 
 from .account_routes import Credentials, account_router, address, login_checker
 from .accounts import Accounts
+from .agent_routes import agent_router
+from .agents import Agents
 from .bamibert import (
     SPACE_TEXT,
     check_worker_settings,
@@ -166,6 +170,7 @@ def create_app(
     if (accounts is None) != (workspaces is None):
         raise ValueError("Configure accounts and workspaces together")
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
+    agents = Agents(workspaces.path, clock=workspaces.clock) if workspaces else None
     remote_slots = BoundedSemaphore(max_extractions)
     remote_demo = BoundedSemaphore(1)
     remote_calls: deque[tuple[float, str, bool]] = deque()
@@ -205,7 +210,9 @@ def create_app(
                 ceil(attempts[0] + 3600 - now),
             )
 
-    def run_limited(space: Workspace, notice: Notice, client: str | None) -> Annotation:
+    def run_limited(
+        space: Workspace, notice: Notice, client: str | None, recheck: Callable[[], None] | None
+    ) -> Annotation:
         pool, demo_pool = (remote_slots, remote_demo) if client is not None else (slots, demo_slot)
         with ExitStack() as held:
             for slot in (pool,) if space.account else (demo_pool, pool):
@@ -220,7 +227,12 @@ def create_app(
             if use_worker:
                 held.enter_context(spaces.one_extraction(space))
                 try:
-                    return run_extractor(extract_worker, notice)
+                    extractor = (
+                        extract_worker
+                        if recheck is None
+                        else partial(extract_worker, authorize=recheck)
+                    )
+                    return run_extractor(extractor, notice)
                 except WorkerUnavailable:
                     if not space_configured() or len(notice.text) > SPACE_TEXT:
                         raise
@@ -228,16 +240,24 @@ def create_app(
                 if not space_configured():
                     raise ModelUnavailable("BamiBERT is not configured on this server.")
                 if len(notice.text) > SPACE_TEXT:
-                    raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
+                    raise InvalidInput(f"Expected text up to {SPACE_TEXT} characters")
 
             demo = not space.account
+            if recheck is not None:
+                # An upload whose pairing ended must not use up the shared quota.
+                recheck()
             with guard:
                 now = monotonic()
                 check_space_quota(now, client, demo)
                 if not use_worker:
                     held.enter_context(spaces.one_extraction(space))
                 remote_calls.append((now, client, demo))
-            return run_extractor(extract_bamibert, notice)
+            extractor = (
+                extract_bamibert
+                if recheck is None
+                else partial(extract_bamibert, authorize=recheck)
+            )
+            return run_extractor(extractor, notice)
 
     def import_notice(
         space: Workspace,
@@ -247,8 +267,13 @@ def create_app(
         current: bool = False,
         remote_client: str | None = None,
         preserve_extractor: bool = False,
+        recheck: Callable[[], None] | None = None,
+        agent_id: str | None = None,
     ) -> Board:
-        """Extract and commit a prepared notice. Callers hold the import claim."""
+        """Extract and commit a prepared notice. Callers hold the import claim.
+
+        Run recheck with the workspace locked just before committing extracted tasks.
+        """
         with space.use() as tracker:
             if not tracker.accepts(
                 stream,
@@ -258,12 +283,34 @@ def create_app(
                 preserve_extractor=preserve_extractor,
             ):
                 return space.view()
-        annotation = run_limited(space, notice, remote_client)
+        annotation = run_limited(space, notice, remote_client, recheck)
         with space.use() as tracker:
+            if recheck is not None:
+                recheck()
             changed = tracker.commit(
                 stream, notice, annotation, remote=remote_client is not None, current=current
             )
-            return spaces.publish(space, changed)
+            return spaces.publish(space, changed, agent_id=agent_id)
+
+    def import_mail(
+        space: Workspace,
+        notice: Notice,
+        stream: str,
+        client: str,
+        agent_id: str,
+        recheck: Callable[[], None],
+    ) -> int:
+        with space.use() as tracker:
+            recheck()
+            target, linked = tracker.mail_stream(stream, notice)
+            if target is None:
+                if linked:
+                    spaces.publish(space, agent_id=agent_id)
+                return 0
+        board = import_notice(
+            space, target, notice, remote_client=client, recheck=recheck, agent_id=agent_id
+        )
+        return len(board.changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
         """Return a task detail that tells whether a checklist can be requested."""
@@ -384,6 +431,8 @@ def create_app(
             checklists=checklists is not None,
         )
     )
+
+    app.include_router(agent_router(agents, spaces, logged_in, import_mail))
 
     @app.get("/health", tags=["service"])
     async def health() -> dict[str, str]:

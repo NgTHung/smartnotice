@@ -1,9 +1,11 @@
 """Exercise worker routing with invented notices and mocked HTTP only."""
 
 import asyncio
+import base64
 import json
 import logging
 from contextlib import contextmanager
+from datetime import date
 
 import httpx
 import pytest
@@ -12,6 +14,9 @@ from fastapi.testclient import TestClient
 from smartnotice.app import api as service
 from smartnotice.app import bamibert
 from smartnotice.app.clients import ClientLimit
+from smartnotice.app.contracts import MailUpload
+from smartnotice.app.errors import AgentRevoked
+from smartnotice.app.extraction import prepare_mail
 from smartnotice.modeling.event_extractor import build_payload
 
 WORKER = "http://100.64.0.1:8100"
@@ -136,6 +141,38 @@ def test_the_worker_answers_first(client, upstreams, caplog):
     assert options[0]["timeout"] == httpx.Timeout(30, connect=3)
     assert options[0]["trust_env"] is False
     assert any(record.message == "bamibert: worker answered" for record in caplog.records)
+
+
+def test_worker_and_space_receive_only_mail_text_and_date(upstreams):
+    _, worker, space, _ = upstreams
+    notice = prepare_mail(
+        MailUpload(
+            text=TEXT,
+            redaction_count=2,
+            reference_date=date(2026, 12, 1),
+            stream="a" * 32,
+            parser_warnings=["malformed_message_id"],
+            filter_version=3,
+        )
+    )
+    assert notice.source_type == "email"
+    for extract in (bamibert.extract_worker, bamibert.extract_bamibert):
+        (event,) = extract(notice).events
+        assert event.arguments
+    assert len(worker) == 1 and [request.method for request in space] == ["POST", "GET"]
+    assert json.loads(worker[0].content) == {"text": TEXT, "reference_date": "2026-12-01"}
+    assert json.loads(space[0].content) == {"data": [TEXT, "2026-12-01"]}
+
+
+def test_a_mime_notice_stays_local_even_when_both_hosts_are_configured(client, upstreams):
+    _, worker, space, _ = upstreams
+    raw = "Content-Type: text/plain; charset=utf-8\r\n\r\nNộp hồ sơ | K24".encode()
+    mail = dict(kind="email", stream="test", eml=base64.b64encode(raw).decode(), consent_ref="test")
+    response = client.post("/v1/notices", json=mail)
+    assert response.status_code == 200
+    response = client.post("/v1/notices", json=dict(mail, use_bamibert=True))
+    assert (response.status_code, response.json()["code"]) == (422, "invalid_input")
+    assert not worker and not space
 
 
 def test_no_task_needs_no_second_opinion(client, upstreams):
@@ -504,3 +541,28 @@ def test_startup_rejects_invalid_worker_settings(monkeypatch, url, token, variab
     with pytest.raises(ValueError, match=variable) as invalid:
         service.__getattr__("app")
     assert all(value.strip() not in str(invalid.value) for value in (url, token) if value.strip())
+
+
+@pytest.mark.parametrize("phase", ["worker", "space", "space_result"])
+def test_agent_authorization_is_checked_at_each_provider_request(upstreams, phase):
+    _, worker, space, _ = upstreams
+    notice = prepare_mail(
+        MailUpload(
+            text=TEXT,
+            redaction_count=0,
+            reference_date=date(2026, 12, 1),
+            stream="mail",
+            parser_warnings=[],
+            filter_version=4,
+        )
+    )
+
+    def authorize():
+        if phase != "space_result" or space:
+            raise AgentRevoked("Pair this computer again")
+
+    extract = bamibert.extract_worker if phase == "worker" else bamibert.extract_bamibert
+    with pytest.raises(AgentRevoked):
+        extract(notice, authorize=authorize)
+    assert not worker
+    assert [item.method for item in space] == (["POST"] if phase == "space_result" else [])

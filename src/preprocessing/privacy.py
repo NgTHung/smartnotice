@@ -10,7 +10,7 @@ from datetime import date
 from pathlib import Path
 from typing import Literal
 
-from smartnotice.parsers.addresses import find_email_addresses, normalize_email
+from smartnotice.parsers.addresses import EMAIL_LIKE, find_email_addresses, normalize_email
 from smartnotice.preprocessing.links import WEB_LINK
 from smartnotice.preprocessing.names import (
     NAME_WORD,
@@ -25,7 +25,7 @@ from smartnotice.preprocessing.names import (
 from smartnotice.preprocessing.urls import inspect_url
 
 # Raise this number when a rule changes. Mail agents send it with each upload.
-FILTER_VERSION = 3
+FILTER_VERSION = 4
 
 DEFAULT_STUDENT_DOMAINS = {"student.hcmus.edu.vn", "sv.hcmus.edu.vn", "clc.fitus.edu.vn"}
 
@@ -264,7 +264,7 @@ class PrivacyRules:
         def replace_url(match: re.Match) -> str:
             raw = match.group()
             try:
-                inspected = inspect_url(raw)
+                inspected = inspect_url(raw, personal_mail=self.personal_mail)
                 if any(self.is_private_email(address) for address in inspected.outside_query):
                     stats["url_redacted"] += 1
                     return "[REDACTED_URL]"
@@ -273,14 +273,18 @@ class PrivacyRules:
                 for pair in inspected.query:
                     if any(
                         self.is_private_email(email.address)
-                        for email in find_email_addresses(pair.key)
-                    ):
+                        for email in find_email_addresses(
+                            pair.key, personal_mail=self.personal_mail
+                        )
+                    ) or (self.personal_mail and EMAIL_LIKE.search(pair.key)):
                         stats["url_redacted"] += 1
                         return "[REDACTED_URL]"
                     private_value = any(
                         self.is_private_email(email.address)
-                        for email in find_email_addresses(pair.value)
-                    )
+                        for email in find_email_addresses(
+                            pair.value, personal_mail=self.personal_mail
+                        )
+                    ) or (self.personal_mail and EMAIL_LIKE.search(pair.value))
                     key = pair.key.casefold()
                     # Nested literal HTML escapes are not decoded into delimiters,
                     # but cannot conceal a sensitive query key from privacy review.
@@ -306,7 +310,7 @@ class PrivacyRules:
         text = WEB_LINK.sub(replace_url, text)
 
         def mask_addresses(value: str) -> str:
-            for email in reversed(find_email_addresses(value)):
+            for email in reversed(find_email_addresses(value, personal_mail=self.personal_mail)):
                 if self.is_private_email(email.address):
                     value = value[: email.start] + "[EMAIL]" + value[email.end :]
                     stats["email_redacted"] += 1
@@ -409,7 +413,11 @@ class PrivacyRules:
         if self.personal_mail:
             text = self._redact_personal_details(text, stats)
         # Runs last so a line's [STUDENT_ID] placeholder can identify its name.
-        return mask_person_names(STUDENT_ID.sub(replace_id, text), stats)
+        text = mask_person_names(STUDENT_ID.sub(replace_id, text), stats)
+        if self.personal_mail:
+            text, count = EMAIL_LIKE.subn("[EMAIL]", text)
+            stats["email_redacted"] += count
+        return text
 
 
 def _placeholder(match: re.Match) -> str:

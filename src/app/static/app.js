@@ -904,17 +904,27 @@ function showUnreadable(message) {
 }
 
 // Raise TERMS_VERSION in workspaces.py when this text changes its meaning.
-function showStorageNotice() {
-  welcome('Store your timeline',
+function storageNotice() {
+  return [
     el('p', '', 'SmartNotice keeps your timeline on this server, so it opens on all your devices. It stores:'),
     el('ul', '', el('li', '', 'the text of notices you add, after automatic removal of personal details'),
       el('li', '', 'your tasks, their history and your answers'),
-      el('li', '', 'your student profile and calendar link')),
-    el('p', '', 'This data is encrypted on disk, but the operator of the server can read it. Automatic removal ' +
-      'can miss personal details, so check a notice before you add it.'),
+      el('li', '', 'your student profile and calendar link'),
+      el('li', '', 'the names of paired computers and the times of their last uploads')),
+    el('p', '', 'This data is encrypted on disk, except the names of paired computers and the times of their uploads. ' +
+      'The operator of the server can read all of it. Automatic removal can miss personal details, so check a notice before you add it.'),
+    el('p', '', 'If you connect mail, the program on your computer removes personal details and sends the remaining text ' +
+      'and date here. A computer of the SmartNotice team reads the text to find tasks. If it cannot answer, Hugging Face reads it. ' +
+      'Mail is not used for research or training.'),
     el('p', '', 'A task and its history are deleted 90 days after its last date or change. ' +
-      'All data is deleted 180 days after your last login, or at once when you delete it under Account. ' +
+      'All data is deleted 180 days after your last login or after you accepted this notice, whichever is later, ' +
+      'or at once when you delete it under Account. ' +
       'Backups of the server can keep it longer. Your username and login times stay until you delete the account.'),
+  ];
+}
+
+function showStorageNotice() {
+  welcome('Store your timeline', ...storageNotice(),
     el('div', 'actions', button('Accept and continue', () => run(() =>
       request('workspace', 'PUT', {terms_version: service.terms_version})).then(done => done && oldKey() && showMove()), 'primary'),
     button('Log out', leave)));
@@ -959,6 +969,101 @@ function confirmAccountDeletion() {
     el('button', 'danger', 'Delete account')));
 }
 
+function mailSection() {
+  return el('div', 'block', button('Connect mail', showMail));
+}
+
+function showMail({currentTarget: opener}) {
+  const session = bearer();
+  const body = el('div', '');
+  const pairing = el('div', '');
+  pairing.setAttribute('role', 'status');
+  let computers;
+
+  const current = (owner = body) => modal.open && owner.isConnected && session === bearer();
+  const send = (action, owner = body) => run(async () => {
+    if (!current(owner)) return;
+    const timeline = board;
+    const message = $('#modal .error');
+    message.textContent = '';
+    try {
+      await action();
+    } catch (error) {
+      // The API clears an ended login before throwing. Check that its timeline is still shown.
+      if (error.code === 'login_required' && !bearer() && board === timeline) fail(error);
+      else if (current(owner)) message.textContent = error.message;
+    }
+  });
+
+  async function issueCode() {
+    pairing.replaceChildren();
+    const {code} = await request('agents/pairing-codes', 'POST');
+    if (!current()) return;
+    pairing.append(el('p', '', 'Pairing code: ', el('strong', '', code)),
+      el('p', 'muted', 'Works once within ten minutes.'),
+      el('div', 'source',
+        el('div', '', el('code', '', 'smartnotice agent pair ' + location.origin)),
+        el('div', '', el('code', '', 'smartnotice agent connect folder <path>')),
+        el('div', '', el('code', '', 'smartnotice agent run'))),
+      el('p', 'muted', 'Refresh the timeline after the first upload.'));
+  }
+
+  function showTerms() {
+    const accept = button('Accept', () => send(async () => {
+      await request('workspace', 'PUT', {terms_version: service.terms_version});
+      if (!current()) return;
+      showComputers();
+      await issueCode();
+    }), 'primary');
+    body.replaceChildren(...storageNotice(), el('div', 'actions', accept));
+    dialog('Store your timeline', body);
+    const title = $('#dialog-body h2');
+    title.tabIndex = -1;
+    title.focus();
+  }
+
+  function showComputers(focusRefresh = false) {
+    const newCode = button('New code', () => send(async () => {
+      try {
+        await issueCode();
+      } catch (error) {
+        if (error.code !== 'terms_outdated') throw error;
+        if (current()) showTerms();
+      }
+    }), 'primary');
+
+    const refreshComputers = button('Refresh', () => send(async () => {
+      const next = await request('agents');
+      if (!current()) return;
+      if (next.length > computers.length) pairing.replaceChildren();
+      computers = next;
+      showComputers(true);
+    }));
+    const rows = computers.map(({id, name, last_upload}) => {
+      const revoke = button('Revoke', () => send(async () => {
+        await request('agents/' + encodeURIComponent(id), 'DELETE');
+        if (!current()) return;
+        computers = computers.filter(computer => computer.id !== id);
+        showComputers();
+      }), 'danger');
+      revoke.ariaLabel = 'Revoke ' + name;
+      const lastUpload = last_upload
+        ? 'Last upload · ' + new Date(last_upload).toLocaleString('en-GB') : 'No upload yet';
+      return el('li', 'row', el('div', '', el('strong', '', name), el('div', 'muted', lastUpload)), revoke);
+    });
+    body.replaceChildren(el('div', 'actions', newCode), pairing,
+      el('div', 'block', el('div', 'row', el('h3', '', 'Paired computers'), refreshComputers),
+        rows.length ? el('ul', 'paired-computers', ...rows) : el('p', 'muted', 'No paired computers.')));
+    dialog('Connect mail', body);
+    (focusRefresh ? refreshComputers : newCode).focus();
+  }
+
+  send(async () => {
+    computers = await request('agents');
+    if (current(opener)) showComputers();
+  }, opener);
+}
+
 function watcherSection() {
   if (!['localhost', '127.0.0.1'].includes(location.hostname)) return '';
   return el('div', 'block', el('h3', '', 'Local watcher'),
@@ -973,7 +1078,7 @@ $('#account').onclick = () => {
   if (loggedIn()) {
     dialog(account, el('div', 'actions', button('Log out', leave)), calendarSection(),
       board.events.length ? '' : el('div', 'block', el('h3', '', 'Move a saved timeline'), moveForm()),
-      watcherSection(),
+      mailSection(), watcherSection(),
       el('div', 'block', el('h3', '', 'Your data'), el('div', 'actions',
         button('Delete stored data', confirmDataDeletion, 'danger'),
         button('Delete account', confirmAccountDeletion, 'danger'))));
