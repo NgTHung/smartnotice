@@ -58,6 +58,14 @@ async function dashboard(t, hash, respond, workspace = true) {
   };
 }
 
+test('the SmartNotice logo returns to the calendar in the same demo', async t => {
+  const click = await dashboard(t, '#demo/sources', () => Response.json(timeline));
+  const brand = root.innerHTML.match(/<button [^>]*class="brand"[^>]*data-act="([^"]+)"[^>]*>.*SmartNotice<\/button>/);
+  assert.ok(brand);
+  await click(brand[1]);
+  assert.match(location.hash, /^#demo\/calendar\?/);
+});
+
 test('the account page offers the watcher token only on explicit copy', async t => {
   const copied = [];
   const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');

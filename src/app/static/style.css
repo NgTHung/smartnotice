@@ -163,6 +163,10 @@ hr {
   font-weight: 750;
   gap: 9px;
 }
+.top button.brand {
+  background: transparent;
+  color: inherit;
+}
 .brand svg {
   width: 34px;
 }
@@ -303,11 +307,14 @@ main {
   overflow: auto;
 }
 #reviewEvents .row + .row {
-  border-top: 1px solid var(--line);
+  margin-top: 4px;
 }
 #reviewEvents .item {
   flex: 1;
   min-width: 0;
+}
+#reviewEvents .item:not(:last-child) {
+  margin-right: 0;
 }
 #reviewEvents .soft,
 #addDate button {
@@ -408,6 +415,7 @@ main {
 }
 .date:hover {
   background: #245de30a;
+  border-radius: 12px;
 }
 .date:focus-visible {
   outline-offset: -3px;
@@ -526,6 +534,8 @@ main {
 }
 .weekrow .item {
   min-height: 70px;
+  width: 100%;
+  margin-inline: 0;
 }
 .weekrow .current {
   color: #1852d3;
@@ -633,15 +643,16 @@ main {
   padding: 19px 20px;
 }
 .item {
-  width: 100%;
+  width: calc(100% + 20px);
+  margin-inline: -10px;
   min-height: 78px;
   justify-content: flex-start;
   gap: 12px;
-  border-radius: 0;
-  padding: 14px 0;
+  border-radius: 12px;
+  padding: 14px 10px;
 }
 .item + .item {
-  border-top: 1px solid var(--line);
+  margin-top: 4px;
 }
 .item b {
   font-size: 14.5px;
@@ -1028,16 +1039,18 @@ dialog .detailButtons {
 .mergeChoices {
   border: 1px solid var(--line);
   border-radius: 10px;
+  padding: 4px;
   max-height: 32dvh;
   overflow: auto;
 }
 .mergeChoices label {
   padding: 12px;
+  border-radius: 12px;
   cursor: pointer;
   font-size: 14px;
 }
 .mergeChoices label + label {
-  border-top: 1px solid var(--line);
+  margin-top: 4px;
 }
 .mergeChoices label:hover {
   background: var(--page);
@@ -1184,7 +1197,7 @@ dialog:has(#reviewMail.singleEdit) {
     min-height: 54px;
     font-size: 12px;
     padding: 0;
-    border-radius: 0;
+    border-radius: 12px;
   }
   .mobileNav .counter {
     position: absolute;
@@ -1375,7 +1388,7 @@ dialog:has(#reviewMail.singleEdit) {
   }
   .agenda .items .item {
     min-height: 66px;
-    padding: 10px 0;
+    padding-block: 10px;
   }
   .item b {
     font-size: 15px;
@@ -1812,6 +1825,15 @@ footer {
 .mailbox .sectionTitle {
   margin: 22px 0 10px;
 }
+.mailbox > .list {
+  padding: 10px 20px;
+}
+.mailbox > .list .item {
+  display: flex;
+  align-items: center;
+  min-height: auto;
+  padding: 10px;
+}
 .attention { margin-bottom: 26px; }
 .noticeHeading { margin: 18px 0 12px; }
 .noticeHeading h2 { margin: 0; flex-wrap: wrap; }
@@ -1882,7 +1904,7 @@ footer {
   position: relative;
   min-height: 60px;
   gap: 8px;
-  padding: 10px 0;
+  padding: 10px;
 }
 .noticeSteps .item::before,
 .noticeSteps .item::after {
@@ -2089,6 +2111,10 @@ summary {
 }
 .history:target,
 .history.selected {
+  margin-inline: -10px;
+  padding-inline: 10px;
+  border-radius: 12px;
+  border-bottom-color: transparent;
   background: var(--sky);
 }
 .original,
