@@ -2367,8 +2367,15 @@ button:disabled {
   padding: 0;
   overflow-wrap: anywhere;
 }
-.computers .spread {
-  flex-wrap: wrap;
+.computers > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.computers .trash {
+  margin: 0;
+  white-space: nowrap;
 }
 .pairingCode {
   font-size: 22px;
