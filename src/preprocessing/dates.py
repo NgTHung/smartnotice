@@ -42,6 +42,9 @@ _BEFORE_DATE = re.compile(
 )
 _AFTER_DATE = re.compile(_CLOCK_OR_WEEKDAY + r"|\b(?:từ|đến|lúc|dự\s+kiến)\b", re.IGNORECASE)
 _PUNCTUATION = re.compile(r"[\s,;:.|()–—-]*")
+_COLUMN_PREFIX = re.compile(r"^\s*[;|]?\s*(?:cột\s+[1-9]\d?:\s*|[1-9]\d?:\s+(?=\d))", re.I)
+_COLUMN_SUFFIX = re.compile(r"[;|]\s*(?:cột(?:\s+[1-9]\d?)?\s*:?|[1-9]\d?:)\s*$", re.I)
+_SHORT_YEAR = re.compile(r"(?<![\d/.-])(\d{1,2}/\d{1,2}/)([0-4]\d)(?!\d)")
 
 
 def normalize_time_evidence(
@@ -50,11 +53,15 @@ def normalize_time_evidence(
     """Normalize the single date of a time expression while preserving source evidence.
 
     A cue such as `trước`, a clock time or range, a weekday, a part of the day and
-    Markdown emphasis can surround the date. Missing years follow the reference-date
+    Markdown emphasis can surround the date. Ignore bordering column markers.
+    Slash dates with years 00–49 denote 2000–2049 without borrowing the reference
+    year. Other two-digit years stay unresolved. Missing years follow the reference-date
     policy of normalize_date. Durations, intervals, relative expressions, text with
     several dates and any other wording remain unresolved.
     """
     value = value.replace("*", "")
+    value = _COLUMN_SUFFIX.sub("", _COLUMN_PREFIX.sub("", value))
+    value = _SHORT_YEAR.sub(r"\g<1>20\2", value)
     dates = list(_DATE.finditer(value))
     if len(dates) != 1:
         return None, False

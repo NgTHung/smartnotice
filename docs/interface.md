@@ -163,6 +163,10 @@ date for the same text is rejected. If only one side reads a date, the hosts run
 different versions of the normalizer, and the answer stays valid.
 
 The normalizer accepts one date per span, in digits or as `ngày 25 tháng 12 năm 2026`.
+For `dd/mm/yy`, years 00–49 denote 2000–2049 and set `inferred_year` to false.
+Years 50–99 stay unresolved. The normalizer can ignore a leading column marker
+such as `Cột 1: ` or `1: ` and a trailing empty marker such as `; Cột 2:`.
+It preserves the original span and offsets.
 Cues such as `trước` and `đến hết`, a clock time or range, a weekday, a part of the day
 and Markdown emphasis can surround it. Intervals, several dates, durations and other
 wording stay unresolved.
