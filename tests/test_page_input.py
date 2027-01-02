@@ -12,6 +12,7 @@ from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app import api, web_feed
 from smartnotice.app.api import create_app
+from smartnotice.app.errors import WorkerUnavailable
 from smartnotice.app.extraction import extract_demo
 from smartnotice.app.web_feed import WebFeed
 from smartnotice.collectors.sources import SOURCES, page_url
@@ -1086,3 +1087,28 @@ def test_a_character_and_its_request_encoding_give_one_address(character):
     if character not in "!$'()*+,;:=@":  # Encoding a reserved character changes its meaning.
         code = f"%{ord(character):02x}"
         assert page_url(f"{ROOT}/bai-viet/a{code}b?c=d{code}e", source) == typed
+
+
+def test_a_worker_only_page_never_reaches_the_space(client, monkeypatch):
+    monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake-space-token")
+    monkeypatch.setattr(api, "extract_bamibert", lambda _: pytest.fail("The Space was called"))
+    body = {"kind": "url", "url": URL, "use_bamibert": True, "worker_only": True}
+    headers = bearer(client)
+    without_worker = client.post("/v1/notices", json=body, headers=headers)
+    assert (without_worker.status_code, without_worker.json()["code"]) == (503, "model_unavailable")
+
+    def offline(notice):
+        raise WorkerUnavailable("The BamiBERT worker is unavailable. Retry later.")
+
+    monkeypatch.setenv("SMARTNOTICE_WORKER_URL", "http://worker.invalid:8100")
+    monkeypatch.setenv("SMARTNOTICE_WORKER_TOKEN", "fake-worker-token")
+    monkeypatch.setattr(api, "extract_worker", offline)
+    refused = client.post("/v1/notices", json=body, headers=headers)
+    assert (refused.status_code, refused.json()["code"]) == (503, "model_unavailable")
+    assert client.get("/v1/timeline", headers=headers).json()["events"] == []
+
+
+def test_worker_only_requires_bamibert(client):
+    body = {"kind": "url", "url": URL, "worker_only": True}
+    response = client.post("/v1/notices", json=body, headers=bearer(client))
+    assert response.status_code == 422 and response.json()["code"] == "invalid_input"

@@ -251,7 +251,7 @@ Compose passes both variables to the container. An unknown source or an invalid 
 
 All visitors share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
 
-The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline on their own, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline until a user adds a page or [follows the school](#follow-a-school-automatically), because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
 
 ### Add a school page
 
@@ -273,6 +273,20 @@ These limits apply to pages that need a request:
 Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
 
 Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
+
+### Follow a school automatically
+
+The [watcher CLI](../tools/watch.py) can submit each new or changed notice of a school for you. It needs the service address, the ID of an enabled source and the login token from the `Account` menu. It runs on your own computer and stops when you close it.
+
+```powershell
+uv run python tools/watch.py --school uit-student --service https://tracker.example.invalid
+```
+
+Omit `--service` for a service on the same computer. Other addresses must use HTTPS, because the CLI sends your login token. Add `--once` for a single pass. Otherwise it checks the listing every 60 seconds, or at the `--interval` you set.
+
+The first pass adds tasks from every notice that the service lists, including notices whose deadline has passed. Later passes submit only notices with a new version. After a restart the CLI offers every notice again, and the timeline skips the versions it already holds. Pages read more than 10 minutes ago count toward the hourly limits above.
+
+The tasks come from the [BamiBERT worker](#run-the-bamibert-worker) only. The CLI never uses the Hugging Face Space, because one listing could use up its hourly quota. While the worker is offline, the CLI waits for the next poll. It prints a count for each outcome. A notice without a task, or with a result that the service rejects, is not sent again until its text changes or the CLI restarts. An unreadable page and an hourly limit wait for the next poll. Check every task against the original notice, because nobody has reviewed it.
 
 ## Subscribe to a calendar
 
@@ -456,7 +470,7 @@ Read the provider's terms before you connect it. The [Featherless plans page](ht
 
 ## Poll local sources
 
-Use the `Account` menu on localhost to copy the token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select Refresh in the dashboard to see the results.
+Use the `Account` menu on localhost to copy the token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). With `--mail` and `--url`, the CLI submits snapshots to the loopback service only. To follow a listing of the service, see [Follow a school automatically](#follow-a-school-automatically). Select Refresh in the dashboard to see the results.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once

@@ -211,7 +211,12 @@ def create_app(
             )
 
     def run_limited(
-        space: Workspace, notice: Notice, client: str | None, recheck: Callable[[], None] | None
+        space: Workspace,
+        notice: Notice,
+        client: str | None,
+        recheck: Callable[[], None] | None = None,
+        *,
+        worker_only: bool = False,
     ) -> Annotation:
         pool, demo_pool = (remote_slots, remote_demo) if client is not None else (slots, demo_slot)
         with ExitStack() as held:
@@ -234,9 +239,11 @@ def create_app(
                     )
                     return run_extractor(extractor, notice)
                 except WorkerUnavailable:
-                    if not space_configured() or len(notice.text) > SPACE_TEXT:
+                    if worker_only or not space_configured() or len(notice.text) > SPACE_TEXT:
                         raise
             else:
+                if worker_only:
+                    raise ModelUnavailable("The BamiBERT worker is not configured on this server.")
                 if not space_configured():
                     raise ModelUnavailable("BamiBERT is not configured on this server.")
                 if len(notice.text) > SPACE_TEXT:
@@ -266,6 +273,7 @@ def create_app(
         *,
         current: bool = False,
         remote_client: str | None = None,
+        worker_only: bool = False,
         preserve_extractor: bool = False,
         recheck: Callable[[], None] | None = None,
         agent_id: str | None = None,
@@ -283,7 +291,7 @@ def create_app(
                 preserve_extractor=preserve_extractor,
             ):
                 return space.view()
-        annotation = run_limited(space, notice, remote_client, recheck)
+        annotation = run_limited(space, notice, remote_client, recheck, worker_only=worker_only)
         with space.use() as tracker:
             if recheck is not None:
                 recheck()
@@ -522,6 +530,7 @@ def create_app(
                             notice,
                             current=True,
                             remote_client=address(request) if data.use_bamibert else None,
+                            worker_only=data.worker_only,
                         )
             with spaces.one_import(space):
                 try:

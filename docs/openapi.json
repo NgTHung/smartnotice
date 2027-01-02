@@ -2503,7 +2503,7 @@
       },
       "UrlInput": {
         "additionalProperties": false,
-        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks. Set use_bamibert to send the redacted\ntext to a configured BamiBERT host. The default uses the local extractor.",
+        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks. Set use_bamibert to send the redacted\ntext to a configured BamiBERT host. The default uses the local extractor.\nAutomated submissions add worker_only, which refuses the notice instead of\nspending the small quota of the Hugging Face Space.",
         "properties": {
           "kind": {
             "const": "url",
@@ -2519,6 +2519,11 @@
           "use_bamibert": {
             "default": false,
             "title": "Use Bamibert",
+            "type": "boolean"
+          },
+          "worker_only": {
+            "default": false,
+            "title": "Worker Only",
             "type": "boolean"
           }
         },
