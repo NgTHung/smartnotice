@@ -164,6 +164,38 @@ test('a mail task names its redacted content and offers no page', async t => {
   await click('close');
 });
 
+test('clearing the calendar and deleting all data are separate actions', async t => {
+  const calls = [];
+  const form = {elements:{}, reset() {}};
+  let events = [task];
+  const click = await dashboard(t, '#account', path => {
+    calls.push(path);
+    if (path === 'GET /v1/events/' + event) return Response.json({task, changes:[]});
+    if (path === 'DELETE /v1/events') events = [];
+    if (path === 'DELETE /v1/workspace') return new Response(null, {status:204});
+    return Response.json({...timeline, events});
+  });
+  const {querySelector} = document;
+  document.querySelector = s => s === 'dialog form' ? form : querySelector(s);
+  assert.match(root.innerHTML, /data-act="clearCalendar"[^>]*>Xóa lịch</);
+  assert.match(root.innerHTML, /data-act="deleteData"[^>]*>Xóa toàn bộ dữ liệu</);
+
+  await click('clearCalendar');
+  assert.match(dialog.innerHTML, /Hồ sơ, liên kết lịch và các máy tính đã kết nối được giữ lại/);
+  form.onsubmit({preventDefault() {}});
+  await tick();
+  assert.equal(calls.at(-1), 'DELETE /v1/events');
+  assert.equal(dialog.open, false);
+  assert.match(root.innerHTML, /Hồ sơ sinh viên/);
+
+  await click('deleteData');
+  assert.match(dialog.innerHTML, /hồ sơ, liên kết lịch và kết nối với các máy tính/);
+  form.onsubmit({preventDefault() {}});
+  await tick();
+  assert.equal(calls.at(-1), 'DELETE /v1/workspace');
+  assert.match(root.innerHTML, /Đồng ý và tiếp tục/);
+});
+
 test('an unreadable timeline offers a confirmed data reset without deleting the account', async t => {
   const calls = [];
   const click = await dashboard(t, '#calendar', path => {
