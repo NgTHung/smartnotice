@@ -303,7 +303,29 @@ A later BamiBERT reading of 28 December updates the task and raises
 `edit_overridden`. Older snapshots without this field start with the stored source date.
 Automated web submissions can set `preserve_extractor: true` to skip a notice
 already processed by the other extractor. The default is false for manual imports.
-Repeated actions share one task. Identical arguments are deduplicated. When one
+
+[Fixed rules](../src/app/schedule_tables.py) read schedule tables in the text of a
+BamiBERT import, including mail. They replace the model's events in each row they can read.
+A schedule table has the header line that `parse_html` prints for a table without `th`, with
+one `Từ`, one `Đến` and one `Nội dung` column, such as
+`Cột 1: Từ 9h ngày; Cột 2: Đến 21h ngày; Cột 3: Khóa; Cột 4: Nội dung thực hiện`.
+Each row becomes one event with a `START`, a `DEADLINE` and its `Khóa`, `Khoa`, `Ngành`,
+`Đối tượng` or `Sinh viên` cells as `AUDIENCE`. A cell such as `Tất cả` restricts nobody
+and is left out. The header line joins the evidence because it can state the clock times.
+Offsets refer to the prepared text, which the rules leave unchanged. The event keeps
+details that the model linked to the row's action, except dates. An audience that the
+model found outside the table applies to all its rows. The annotation keeps the
+identifier `bamibert-space`.
+The model's events remain for a row with a different number of cells than the header,
+an empty action or date cell, no readable date, a deadline before the start or a cell
+that crosses a sentence boundary.
+
+Rows that repeat an action for different audiences are separate tasks. Spellings of one
+cohort, such as `K25` and `Khóa 2025`, name the same task. Any other change to the
+audience of such a row creates a new task, and the earlier task stays. A task saved
+without a row audience continues as the first of these rows. Other repeated actions
+share one task, including rows that state different dates for the same audience.
+Identical arguments are deduplicated. When one
 time span has competing roles in a task, each affected field requires review. The
 worker returns such a span once per role. The Space leaves it out, so after a fallback
 the date is missing without a review flag, and a task that had it shows a `removed` alert. For each role, matching dates count once. Conflicting

@@ -16,6 +16,7 @@ from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 from .contracts import BamibertHost
 from .errors import InvalidInput, ModelUnavailable, WorkerUnavailable
 from .extraction import MAX_TEXT
+from .schedule_tables import apply_schedule_tables
 
 SPACE_TEXT = 12000
 _WORKER_URL = "SMARTNOTICE_WORKER_URL"
@@ -149,12 +150,13 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
                 ],
             )
         )
-    return Annotation(
+    annotation = Annotation(
         doc_id=notice.doc_id,
         annotator_id="bamibert-space",
         spans=list(spans.values()),
         events=events,
     )
+    return apply_schedule_tables(notice, annotation)
 
 
 def _worker_settings() -> tuple[str, str]:
