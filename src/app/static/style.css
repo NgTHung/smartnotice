@@ -1793,37 +1793,99 @@ footer {
 .mailbox .sectionTitle {
   margin: 22px 0 10px;
 }
-.attention {
-  border-color: #ebd8b6;
-  overflow: hidden;
+.attention { margin-bottom: 26px; }
+.noticeHeading { margin: 18px 0 12px; }
+.noticeHeading h2 { margin: 0; flex-wrap: wrap; }
+.attention h2 { color: #975009; }
+.attention .counter { color: #874609; background: #fff1d6; }
+.noticeGroup {
+  --accent: var(--blue);
+  --tint: var(--sky);
+  margin: 0 0 12px;
+  border-radius: 14px;
 }
-.attention .spread {
+.attention .noticeGroup {
+  --accent: #bf710d;
+  --tint: #fff2d9;
+}
+.noticeGroup > summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   padding: 16px 20px;
-  background: #fff8ea;
-  color: #80410c;
+  list-style: none;
+  color: var(--ink);
+  border-radius: inherit;
 }
-.attention .counter {
-  background: #ffe4af;
-  color: #743b08;
+.noticeGroup summary::-webkit-details-marker { display: none; }
+.noticeGroup summary:hover { background: var(--page); }
+.noticeIcon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 11px;
+  background: var(--tint);
+  color: var(--accent);
 }
-.attention .items {
-  padding: 0 20px;
+.noticeGroup .fill { overflow-wrap: anywhere; }
+.noticeGroup summary small { text-wrap: balance; }
+.noticeSteps .tag { margin-left: 6px; }
+.noticeGroup strong { display: block; font-size: 16px; }
+.noticeGroup small {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--sub);
 }
-.attention .item {
-  gap: 14px;
-  min-height: 90px;
+.noticeToggle {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--sub);
+  font-size: 13px;
 }
-.attention .item b {
-  font-size: 16px;
+.noticeGroup[open] .noticeToggle span:first-child,
+.noticeGroup:not([open]) .noticeToggle span:nth-child(2),
+.noticeSteps .tile { display: none; }
+.noticeGroup[open] .noticeToggle .i { transform: rotate(180deg); }
+.noticeBody { padding: 0 20px 10px 72px; }
+.noticeCaption {
+  color: var(--sub);
+  text-transform: uppercase;
+  letter-spacing: .05em;
+  font-size: 11px;
+  font-weight: 700;
 }
-.attention .item small {
-  font-size: 14px;
+.noticeSteps { padding-left: 20px; }
+.noticeSteps .item {
+  position: relative;
+  min-height: 60px;
+  gap: 8px;
+  padding: 10px 0;
 }
-.attention .tile {
-  background: #fff3dc;
+.noticeSteps .item::before,
+.noticeSteps .item::after {
+  content: '';
+  position: absolute;
+  left: -17px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--line);
 }
-.attention .tile .i {
-  color: #945311;
+.noticeSteps .item:first-child::before { top: 50%; }
+.noticeSteps .item:last-child::before { bottom: 50%; }
+.noticeSteps .item::after {
+  left: -20px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px white;
 }
 .openReview {
   display: inline-flex;
@@ -1915,27 +1977,12 @@ dialog:has(#reviewMail) {
   .mailbox .sectionTitle {
     margin-top: 18px;
   }
-  .attention .items {
-    padding: 0 14px;
-  }
-  .attention .spread {
-    padding: 14px;
-  }
-  .attention .item {
-    gap: 10px;
-  }
-  .attention .item b {
-    font-size: 15px;
-  }
-  .attention .item small {
-    font-size: 13px;
-  }
-  .attention .tile {
-    width: 34px;
-    height: 34px;
-  }
-  .attention .openReview span {
-    display: none;
+  .noticeGroup > summary { padding: 14px; gap: 9px; }
+  .noticeBody { padding: 0 14px 8px; }
+  .noticeToggle span { display: none; }
+  .noticeHeading small, .noticeSteps .openReview {
+    white-space: nowrap;
+    font-size: 12px;
   }
   dialog:has(#reviewMail) {
     padding: 0 16px 12px;
@@ -2071,9 +2118,6 @@ button:disabled {
 .original .tag {
   white-space: normal;
   max-width: 100%;
-}
-.attention .items > div + div {
-  border-top: 1px solid var(--line);
 }
 @media (max-width: 530px) {
   .panelBox {

@@ -256,7 +256,8 @@ def _prepare(
         notice = prepare_input(WebInput(kind="web", stream=stream, text=article.text))
     except NoticeTooLong as exc:
         raise NoticeRejected("too_long") from exc
-    return article, stream, notice
+    title, _, _ = prepare_text(article.title, PrivacyRules())
+    return article, stream, notice.model_copy(update={"notice_title": title or None})
 
 
 def _location(exc: Exception) -> str:
@@ -362,7 +363,10 @@ class _SourceFeed:
             if page.reason or page.doubted:
                 return None
             age = (datetime.now(UTC) - page.notice.checked_at).total_seconds()
-            return (page.notice.stream, page.notice.notice) if age < PAGE_FRESH else None
+            if age >= PAGE_FRESH:
+                return None
+            item = page.notice
+            return item.stream, item.notice.model_copy(update={"notice_title": item.title or None})
 
     def _redirected(self, stream: str) -> _Page | None:
         """Find the listed page that holds the notice of this stream."""
@@ -615,7 +619,7 @@ class _SourceFeed:
         """Store the notice of a fetched page, or raise ValueError for an unusable one."""
         link = page.link
         article, stream, notice = _prepare(raw, self.source, final, link.listed_date)
-        title, _, _ = prepare_text(article.title, PrivacyRules())
+        title = notice.notice_title or ""
         old, now = page.notice, datetime.now(UTC)
         twin = self._redirected(stream)
         if twin not in (None, page):

@@ -127,12 +127,15 @@ def test_mail_sent_to_the_tracker_uses_the_extra_rules():
     import base64
 
     raw = (
+        "Subject: =?utf-8?b?xJDEg25nIGvDvSBo4buNYyBwaOG6p24=?= test@example.invalid\r\n"
         "Message-ID: <1@example.invalid>\r\nTo: Bich Tran Thi <ttbich2499@clc.fitus.edu.vn>\r\n"
         "Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
         "Hi Bích,\r\nMật khẩu đăng nhập: q7abc4x9\r\n"
     ).encode()
     eml = base64.b64encode(raw).decode()
     item = MailInput(kind="email", stream="s", eml=eml, consent_ref="synthetic")
+    assert prepare_input(item).notice_title.startswith("Đăng ký học phần")
+    assert "test@example.invalid" not in prepare_input(item).notice_title
     assert prepare_input(item).text == f"Hi [NAME],\nMật khẩu đăng nhập: {SECRET}"
 
 

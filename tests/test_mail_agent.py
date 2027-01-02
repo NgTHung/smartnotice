@@ -94,6 +94,15 @@ def test_upload_holds_redacted_text_and_no_header_or_attachment(prefix):
     }
 
 
+def test_agent_title_requires_opt_in_and_is_redacted(monkeypatch):
+    raw = mail().replace(b"Private subject", b"Registration test@example.invalid")
+    monkeypatch.delenv("SMARTNOTICE_SEND_MAIL_TITLE", raising=False)
+    assert "notice_title" not in prepare_upload(raw, KEY).model_dump()
+    monkeypatch.setenv("SMARTNOTICE_SEND_MAIL_TITLE", "1")
+    title = prepare_upload(raw, KEY).notice_title
+    assert title.startswith("Registration") and "example.invalid" not in title
+
+
 def test_upload_rejects_a_file_without_headers():
     with pytest.raises(MailRejected, match="unreadable"):
         prepare_upload(b"Nop ho so. This file has no headers.", KEY)

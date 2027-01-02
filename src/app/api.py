@@ -290,6 +290,10 @@ def create_app(
                 remote=remote_client is not None,
                 preserve_extractor=preserve_extractor,
             ):
+                if current or notice.source_type == "email":
+                    changed = tracker.refresh_title(stream, notice)
+                    if changed:
+                        return spaces.publish(space, changed, agent_id=agent_id)
                 return space.view()
         annotation = run_limited(space, notice, remote_client, recheck, worker_only=worker_only)
         with space.use() as tracker:

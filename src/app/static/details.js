@@ -14,6 +14,7 @@ import {
   alerts,
   schoolStatus,
   dateKeys,
+  dateNames,
   timestamp,
   canMerge,
 } from './model.js';
@@ -119,7 +120,6 @@ function sourcePanel(e) {
  <h2>${esc(source.subject)}</h2>${source.sender ? '<small>' + esc(source.sender) + ' · ' + esc(source.received) + '</small>' : ''}
  <div class="bodyText">${e.task ? evidence(e.task) : highlightedText(source)}</div></article>`;
 }
-const dateNames = { due: 'Hạn chót', start: 'Bắt đầu', event_date: 'Diễn ra' };
 
 function sourceFacts(task) {
   const facts = [
@@ -367,17 +367,32 @@ function extractionReview(task) {
     ${dates.join('')}</section>`;
 }
 
+function dateFacts(e) {
+  const row = (label, day, note = '') => {
+    const date = day ? days[weekday(day)] + ', ' + fmt(day) : 'Chưa rõ ngày';
+    return `<dt>${icon('clock')}${label}</dt><dd>${date}${note ? '<small>' + esc(note) + '</small>' : ''}</dd>`;
+  };
+  if (!e.task) return row('Thời gian', e.day, timeLabel(e));
+  return ['start', 'event_date', 'due']
+    .filter(key => e.task[key])
+    .map(key => {
+      const primary = key === dateKeys[e.kind];
+      const hours = primary && e.from ? e.from + (e.to ? ' – ' + e.to : '') : '';
+      const edited = !primary && e.task.edited.includes(key) ? 'Đã sửa' : '';
+      return row(dateNames[key], localDate(e.task[key]), hours || edited);
+    })
+    .join('') || row('Thời gian', null);
+}
+
 export function detail(e, changes, submit, seq) {
   const task = e.task, personal = !task;
-  const date = e.day ? days[weekday(e.day)] + ', ' + fmt(e.day) : 'Chưa rõ ngày';
-  const time = timeLabel(e);
   const location = personal ? e.where : mailLocation(e);
   show(
     `<span class="tag e${e.cat}">${icon(sourceIcons[e.src])}${sources[e.src]}</span>`,
     `
  <h2>${esc(e.title)}</h2>
  <dl class="facts"><dt>${icon('flag')}Hoạt động chính</dt><dd>${esc(e.action)}</dd>
- <dt>${icon('clock')}Thời gian</dt><dd>${date}<small>${time}</small></dd>
+ ${dateFacts(e)}
  <dt>${icon('pin')}Vị trí</dt><dd>${esc(location || 'Chưa rõ vị trí')}</dd>
  ${!personal && e.where ? '<dt>' + icon('web') + 'Kênh</dt><dd>' + esc(e.where) + '</dd>' : ''}
  ${e.series ? '<dt>' + icon('repeat') + 'Lặp lại</dt><dd>Hằng tuần đến ' + fmt(e.until) + '</dd>' : ''}</dl>
@@ -391,18 +406,6 @@ export function detail(e, changes, submit, seq) {
      : [schoolStatus[task.source_status], task.status_text].filter(Boolean).join(' · ')
  ) + '</p>' : ''}
  ${alerts(task) ? '<p class="hint">' + esc(alerts(task)) + '</p>' : ''}
- ${Object.entries(dateNames)
-   .filter(([k]) => task[k] && k !== dateKeys[e.kind])
-   .map(
-     ([k, label]) =>
-       '<small>' +
-       label +
-       ' · ' +
-       fmt(localDate(task[k])) +
-       (task.edited.includes(k) ? ' · Đã sửa' : '') +
-       '</small>'
-   )
-   .join('')}
  <div class="spread">${badge(e)}<small>${esc(e.who)}</small></div>
  <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · Độ tin cậy phân loại ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.edited.includes(dateKeys[e.kind]) ? ' · Bạn đã sửa ngày' : ''}</small>
  ${e.condition ? '<p class="hint">' + esc(e.condition) + '</p>' : ''}

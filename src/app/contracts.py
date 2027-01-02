@@ -143,6 +143,9 @@ class MailUpload(Record):
     """
 
     text: str = Field(min_length=1, max_length=MAX_TEXT, repr=False)
+    notice_title: str | None = Field(
+        default=None, max_length=512, repr=False, exclude_if=lambda value: value is None
+    )
     redaction_count: int = Field(ge=0)
     reference_date: date | None
     stream: Stream
@@ -492,6 +495,7 @@ class Evidence(Fields):
     source: Source
     stream: Stream
     doc_id: str
+    notice_title: str | None = Field(default=None, repr=False)
     reference_date: date | None
     text: str
     spans: list[Span]
@@ -573,6 +577,7 @@ class ListedTask(Fields):
     suggestion: Suggestion | None
     status_review: bool = False
     extraction_review: bool = False
+    notice_title: str | None = Field(default=None, repr=False)
     moved_from: date | None = None
 
 

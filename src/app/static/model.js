@@ -50,6 +50,7 @@ export function sourceSummary(board, source) {
 export const verdicts = ['APPLIES', 'UNCLEAR', 'NOT_APPLIES'];
 export const result = (e) => (e.task ? verdicts.indexOf(e.task.decision.label) : -1);
 export const statusText = { open: 'Chưa xong', done: 'Đã xong', cancelled: 'Đã hủy' };
+export const dateNames = { due: 'Hạn chót', start: 'Bắt đầu', event_date: 'Diễn ra' };
 export const dateKeys = { deadline: 'due', event: 'event_date', start: 'start' };
 export const anchor = (task) => task.due || task.event_date || task.start;
 export const schoolStatus = {
@@ -97,7 +98,7 @@ export function schoolEvent(task, override, tasks) {
   return {
     id: task.id,
     task,
-    notice: { subject: task.action },
+    notice: { subject: task.notice_title?.trim() || task.action },
     title,
     short: title,
     action: title,
@@ -147,14 +148,24 @@ export function reviewReasons(e) {
   ].filter(Boolean).join(' · ');
 }
 
-export function reviewQueue(events) {
+export function noticeKey(task) {
+  const stream = task.notice_stream || task.stream;
+  return stream ? stream + ':' + task.doc_id : task.doc_id;
+}
+
+export function groupByNotice(events) {
   const groups = new Map();
   for (const e of events) {
-    if (!reviewReasons(e)) continue;
-    if (!groups.has(e.task.doc_id)) groups.set(e.task.doc_id, []);
-    groups.get(e.task.doc_id).push(e);
+    if (!e.task) continue;
+    const key = noticeKey(e.task);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(e);
   }
-  return [...groups.values()].sort(
+  return [...groups.values()];
+}
+
+export function reviewQueue(events) {
+  return groupByNotice(events.filter(reviewReasons)).sort(
     (a, b) => Math.min(...a.map((e) => +e.day)) - Math.min(...b.map((e) => +e.day))
   );
 }

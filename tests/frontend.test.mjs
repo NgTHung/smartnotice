@@ -47,7 +47,8 @@ test('calendar and inbox count the same events, including two from one notice', 
     schoolEvent({ ...dated, id: 'd' }),
   ];
   const mailbox = inbox(events, []).split('Tất cả thông báo')[0];
-  assert.match(mailbox, /Cần chú ý <span class="counter">3</);
+  assert.match(mailbox, /Cần chú ý <span class="counter">3 hoạt động</);
+  assert.match(mailbox, /2 thông báo/);
   for (const view of [0, 1, 2, 3]) {
     const html = calendar(events, now, view, now, true);
     assert.match(html, /3 sự kiện cần kiểm tra/);
@@ -68,6 +69,35 @@ test('calendar and inbox count the same events, including two from one notice', 
   assert.match(after, /0 sự kiện cần kiểm tra/);
   assert.match(after, /reviewToggle clear/);
   assert.match(inbox(resolved, []), /Không có sự kiện cần kiểm tra/);
+});
+
+test('inbox groups each section independently and keeps individual event actions', async () => {
+  const { inbox } = await import('../src/app/static/pages.js');
+  const events = [
+    schoolEvent({...task, action:'ĐKHP <K25>', due:'2027-01-05'}),
+    schoolEvent({...task, id:'b', action:'Điều chỉnh', status:'done'}),
+    schoolEvent({...task, id:'c', doc_id:'web1', notice_title:'Học bổng <K25>', source:'web', event_date:'2027-01-09'}),
+  ];
+  const state = new Map([['review:mail1', false], ['all:mail1', true]]);
+  const [review, all] = inbox(events, [], state).split('Tất cả thông báo');
+  for (const section of [review, all]) {
+    assert.equal(section.match(/<details /g).length, 2);
+    assert.equal(section.match(/data-act="event:a"/g).length, 1);
+    assert.match(section, /<strong>Học bổng &lt;K25&gt;<\/strong>/);
+    assert.match(section, /ĐKHP &lt;K25&gt;/);
+    assert.doesNotMatch(section, /<K25>/);
+  }
+  assert.doesNotMatch(review, /data-act="event:b"|data-notice="review:mail1" open/);
+  assert.match(review, /Hạn chót 05\/01\/2027/);
+  assert.match(all, /data-notice="all:mail1" open/);
+  assert.match(all, /data-act="event:b"/);
+  assert.match(all, /data-act="search"/);
+  const sameBody = ['one', 'two'].map(stream =>
+    schoolEvent({...task, stream, id: stream, notice_title: stream})
+  );
+  const grouped = inbox(sameBody, []).split('Tất cả thông báo')[1];
+  assert.equal(grouped.match(/<details /g).length, 2);
+  assert.match(grouped, /<strong>two<\/strong>/);
 });
 
 test('browsing across years and short months keeps the selected calendar date', async (t) => {

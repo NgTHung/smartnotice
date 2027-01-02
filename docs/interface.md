@@ -403,6 +403,7 @@ the service clears the limit. See the [tracker error table](tracker.md#handle-er
 | Field | Contract |
 |---|---|
 | `text` | Prepared text of 1 to 16,000 Unicode code points. |
+| `notice_title` | Optional redacted subject of up to 512 characters. The agent omits it unless `SMARTNOTICE_SEND_MAIL_TITLE=1` is set. |
 | `redaction_count` | Nonnegative integer count reported by the agent's filter. |
 | `reference_date` | ISO date from the message header, or null. |
 | `stream` | 1 to 64 lowercase ASCII letters, digits, underscores or hyphens. The agent uses the first 32 hex digits of a keyed digest of the thread root, or of the message bytes if the root is missing. |
@@ -432,6 +433,12 @@ The agent's local state records the mail connector, target folder or label,
 start date, random `connection_id` and hashes of finished messages. The optional
 `confirmed` field stores the SHA-256 of the UTF-8 service address, bearer token
 and connection ID, separated by zero bytes, after the student confirms the upload.
+With subject sharing enabled, the digest input ends with another zero byte and
+the UTF-8 string `notice_title`. Changing this setting requires confirmation.
+The tracker stores the redacted subject or school article title as optional
+`notice_title` on each task and returns it in list and detail responses.
+Missing titles leave the inbox to summarize the actions. Titles stay outside
+the extraction text and its offsets.
 A missing digest requires confirmation. The Gmail credential includes the
 connection ID. Missing or mismatched IDs require disconnecting and reconnecting
 before preview or upload. Disconnect removes the matching credential and clears
