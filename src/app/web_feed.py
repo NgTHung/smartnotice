@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from threading import BoundedSemaphore, Event, Lock, RLock, Thread
 from time import monotonic
+from typing import NamedTuple
 
 import httpx
 from smartnotice.collectors.articles import Article, NoticeRejected, parse_article
@@ -109,6 +110,14 @@ class _Page:
     reason: str | None = None  # Why the poller's last check found no usable text.
     notice: FeedNotice | None = None
     doubted: bool = False  # A submission failed to read this page after that check.
+
+
+class PageCopy(NamedTuple):
+    """Hold the prepared notice of one page, its stream and the public address that names it."""
+
+    stream: str
+    url: str
+    notice: Notice
 
 
 class _Stopped(Exception):
@@ -239,8 +248,8 @@ def _stream(page: str) -> str:
 
 def _prepare(
     raw: bytes, source: Source, url: str, listed_date: date | None = None
-) -> tuple[Article, str, Notice]:
-    """Return the article, its stream and the redacted notice, or raise NoticeRejected.
+) -> tuple[Article, PageCopy]:
+    """Return the article and its redacted copy, or raise NoticeRejected.
 
     url is the address after redirects. With the canonical link of the page, it names
     the stream, so that a page has one stream however it was reached.
@@ -257,7 +266,8 @@ def _prepare(
     except NoticeTooLong as exc:
         raise NoticeRejected("too_long") from exc
     title, _, _ = prepare_text(article.title, PrivacyRules())
-    return article, stream, notice.model_copy(update={"notice_title": title or None})
+    notice = notice.model_copy(update={"notice_title": title or None})
+    return article, PageCopy(stream, page, notice)
 
 
 def _location(exc: Exception) -> str:
@@ -305,10 +315,10 @@ class _SourceFeed:
     quiet_until: float = 0  # No request may start before this time.
     reads: deque[tuple[float, str]] = field(default_factory=deque)  # Time and client.
     readers: BoundedSemaphore = field(default_factory=lambda: BoundedSemaphore(PAGE_READERS))
-    recent: OrderedDict[str, tuple[float, str, Notice]] = field(default_factory=OrderedDict)
+    recent: OrderedDict[str, tuple[float, PageCopy]] = field(default_factory=OrderedDict)
 
-    def read_page(self, url: str, client: str) -> tuple[str, Notice]:
-        """Return the stream and notice of a normalized URL, or raise a tracker error."""
+    def read_page(self, url: str, client: str) -> PageCopy:
+        """Return the copy of a normalized URL, or raise a tracker error."""
         held = self.held(url)
         if held:
             return held
@@ -322,7 +332,7 @@ class _SourceFeed:
         finally:
             self.readers.release()
 
-    def _read_in_turn(self, url: str, client: str) -> tuple[str, Notice]:
+    def _read_in_turn(self, url: str, client: str) -> PageCopy:
         if not self.collector.turn.acquire(timeout=PAGE_WAIT):
             raise Busy("The school site is slow. Retry shortly.")
         try:
@@ -343,7 +353,7 @@ class _SourceFeed:
         finally:
             self.collector.turn.release()
 
-    def held(self, url: str) -> tuple[str, Notice] | None:
+    def held(self, url: str) -> PageCopy | None:
         """Return the newest copy of a page if it was read within PAGE_FRESH seconds."""
         with self.lock:
             page = self.pages.get(url)
@@ -353,10 +363,12 @@ class _SourceFeed:
             # copy under another address of the same page is newer than the poller's.
             found = self.recent.get(url)
             if found is None and page and page.notice:
-                same = (held for held in self.recent.values() if held[1] == page.notice.stream)
+                same = (
+                    held for held in self.recent.values() if held[1].stream == page.notice.stream
+                )
                 found = next(same, None)
             if found and monotonic() - found[0] < PAGE_FRESH:
-                return found[1:]
+                return found[1]
             # A failed or rejected check means that this copy may be outdated.
             if page is None or page.notice is None or page.notice.removed:
                 return None
@@ -366,7 +378,8 @@ class _SourceFeed:
             if age >= PAGE_FRESH:
                 return None
             item = page.notice
-            return item.stream, item.notice.model_copy(update={"notice_title": item.title or None})
+            notice = item.notice.model_copy(update={"notice_title": item.title or None})
+            return PageCopy(item.stream, item.url, notice)
 
     def _redirected(self, stream: str) -> _Page | None:
         """Find the listed page that holds the notice of this stream."""
@@ -395,11 +408,11 @@ class _SourceFeed:
             if count:
                 self.reads.append((now, client))
 
-    def _read(self, url: str) -> tuple[str, Notice]:
+    def _read(self, url: str) -> PageCopy:
         final = url
         try:
             raw, final = self._fetch(url)
-            _, stream, notice = _prepare(raw, self.source, final)
+            _, copy = _prepare(raw, self.source, final)
         except _Stopped:
             raise Busy("The service is stopping. Retry shortly.") from None
         except (httpx.HTTPError, ValueError) as exc:
@@ -413,22 +426,23 @@ class _SourceFeed:
             if _classify(exc) == "invalid_response":  # A damaged response or a fault here.
                 logger.warning("%s: %s in a submitted page", self.name, _location(exc))
             raise PageRejected(_refusal(exc)) from exc
-        self._replace_recent(url, stream)
+        self._replace_recent(url, copy.stream)
         now = monotonic()
         with self.lock:
             for address in {url, page_url(final, self.source)}:
-                self.recent[address] = now, stream, notice
+                self.recent[address] = now, copy
                 self.recent.move_to_end(address)
             # PAGE_READS bounds the copies that are still fresh.
             while self.recent and next(iter(self.recent.values()))[0] <= now - PAGE_FRESH:
                 self.recent.popitem(last=False)
-        return stream, notice
+        return copy
 
     def _replace_recent(self, url: str, *streams: str) -> None:
         """Drop the submitted copies of a page that was just checked, under all addresses."""
         with self.lock:
-            streams = {*streams, self.recent.get(url, (0, None, None))[1]} - {None}
-            for address in [a for a, held in self.recent.items() if held[1] in streams]:
+            if url in self.recent:
+                streams = {*streams, self.recent[url][1].stream}
+            for address in [a for a, held in self.recent.items() if held[1].stream in streams]:
                 del self.recent[address]
 
     def _doubt(self, url: str, final: str) -> None:
@@ -439,7 +453,7 @@ class _SourceFeed:
         addresses = {address for a in (url, final) if (address := page_url(a, self.source))}
         with self.lock:
             streams = {_stream(address) for address in addresses}
-            streams |= {self.recent[a][1] for a in addresses if a in self.recent}
+            streams |= {self.recent[a][1].stream for a in addresses if a in self.recent}
             for page in self.pages.values():
                 listed = page.link.url in addresses
                 if page.notice and (listed or page.notice.stream in streams):
@@ -618,7 +632,7 @@ class _SourceFeed:
     def _publish(self, page: _Page, raw: bytes, final: str) -> None:
         """Store the notice of a fetched page, or raise ValueError for an unusable one."""
         link = page.link
-        article, stream, notice = _prepare(raw, self.source, final, link.listed_date)
+        article, (stream, _, notice) = _prepare(raw, self.source, final, link.listed_date)
         title = notice.notice_title or ""
         old, now = page.notice, datetime.now(UTC)
         twin = self._redirected(stream)
@@ -711,8 +725,20 @@ class WebFeed:
         """Return the current state. Raise KeyError for an unknown source."""
         return self._feeds[name].status()
 
-    def read_page(self, url: str, client: str) -> tuple[str, Notice]:
-        """Read one page of a followed source now and return its stream and notice.
+    def listed_page(self, stream: str) -> str | None:
+        """Return the address of a listed notice, or None for an unknown or removed one."""
+        return next(
+            (
+                notice.url
+                for feed in self._feeds.values()
+                for notice in feed.notices()
+                if notice.stream == stream and not notice.removed
+            ),
+            None,
+        )
+
+    def read_page(self, url: str, client: str) -> PageCopy:
+        """Read one page of a followed source now and return its redacted copy.
 
         client names who asks, for the hourly limit of CLIENT_READS pages per source.
 

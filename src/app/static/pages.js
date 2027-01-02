@@ -1,4 +1,4 @@
-import { bamibertNotice, bamibertOption, btn, el, icon, show, sources, sourceIcons } from './ui.js';
+import { bamibertNotice, bamibertOption, btn, el, icon, noticeLink, show, sources, sourceIcons } from './ui.js';
 import { loggedIn, request } from './api.js';
 import { bindPickers } from './picker.js';
 import {
@@ -116,12 +116,6 @@ const schoolStates = {
   stale: 'Chưa cập nhật được, đang hiển thị tin cũ',
   blocked: 'Trang trường không cho phép thu thập tự động',
 };
-
-function noticeLink(url, title) {
-  const link = new URL(url);
-  if (!['https:', 'http:'].includes(link.protocol)) return esc(title);
-  return `<a href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`;
-}
 
 function schoolNotice(notice) {
   const facts = notice.published ? ['Ngày đăng ' + fmt(localDate(notice.published))] : [];

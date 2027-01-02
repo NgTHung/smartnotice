@@ -1,4 +1,4 @@
-import { btn, el, dialog, icon, days, labels, show, sources, sourceIcons, badge, statusButtons } from './ui.js';
+import { btn, el, dialog, icon, noticeLink, days, labels, show, sources, sourceIcons, badge, statusButtons } from './ui.js';
 import { bindPickers } from './picker.js';
 import {
   fmt,
@@ -152,10 +152,23 @@ function sourceFacts(task) {
   );
 }
 
+// A merged task can come from several pages. The current notice is the one to check.
+function currentPage(task) {
+  const url = task.page_urls?.[task.notice_stream];
+  return url ? noticeLink(url, 'Mở trang gốc', 'open') : '';
+}
+function sourceLinks(task) {
+  const others = Object.entries(task?.page_urls || {})
+    .filter(([stream]) => stream !== task.notice_stream)
+    .map(([, url]) => noticeLink(url, 'Mở trang của thông báo đã gộp', 'open'));
+  const links = [task && currentPage(task), ...others].filter(Boolean);
+  return links.length ? '<div class="pageLinks">' + links.join('') + '</div>' : '';
+}
 function disclosure(e) {
   const source = e.notice;
   if (!source) return '';
-  return `<details class="notice"><summary>${icon('book')}Xem nội dung thông báo${icon('down')}</summary>
+  const name = e.src === 0 ? 'thông báo' : 'email';
+  return `${sourceLinks(e.task)}<details class="notice"><summary>${icon('book')}Xem nội dung ${name}${icon('down')}</summary>
  <div class="noticeText">${e.task ? evidence(e.task) : highlightedText(source)}</div>
  ${e.task ? sourceFacts(e.task) : ''}
  <small>${sourceName(e)}${e.corrected ? ' · Nội dung nguồn được giữ nguyên' : ''}</small></details>`;
@@ -164,6 +177,7 @@ function sourceName(e) {
   if (!e.task) return 'Nội dung email đã nhập';
   return (
     'Nội dung đã xử lý' +
+    (e.task.source === 'email' ? ' · Đã tự động lọc thông tin cá nhân' : '') +
     (e.task.synthetic ? ' · Dữ liệu mẫu' : '') +
     (e.task.privacy_review_required ? ' · Cần duyệt riêng tư' : '')
   );
@@ -354,6 +368,7 @@ function extractionReview(task) {
   const status = task.status_review ? `<section class="hint">
     <b>Xác minh trạng thái</b>
     <p>BamiBERT không xác định được sự kiện có bị hoãn hoặc hủy. Hãy đối chiếu thông báo gốc rồi chọn trạng thái trường đã xác nhận.</p>
+    ${currentPage(task)}
     <div class="syncActions">${['scheduled', 'postponed', 'cancelled'].map(value =>
       btn('verify:' + value, schoolStatus[value], 'box')).join('')}</div></section>` : '';
   if (!task.extraction_review) return status;
@@ -364,6 +379,7 @@ function extractionReview(task) {
     <p class="alert" role="alert"></p></form>`);
   return status + `<section class="hint"><b>Ngày mâu thuẫn</b>
     <p>Đối chiếu từng mốc với thông báo gốc. Xác nhận ngày đang hiển thị, chọn ngày khác hoặc xác nhận không có ngày.</p>
+    ${currentPage(task)}
     ${dates.join('')}</section>`;
 }
 
@@ -391,6 +407,7 @@ export function detail(e, changes, submit, seq) {
     `<span class="tag e${e.cat}">${icon(sourceIcons[e.src])}${sources[e.src]}</span>`,
     `
  <h2>${esc(e.title)}</h2>
+ ${disclosure(e)}
  <dl class="facts"><dt>${icon('flag')}Hoạt động chính</dt><dd>${esc(e.action)}</dd>
  ${dateFacts(e)}
  <dt>${icon('pin')}Vị trí</dt><dd>${esc(location || 'Chưa rõ vị trí')}</dd>
@@ -413,7 +430,6 @@ export function detail(e, changes, submit, seq) {
  `
  }
  ${e.corrected ? '<div class="row mailMark">' + icon('check') + 'Bạn đã cập nhật chi tiết trong phiên</div>' : ''}
- ${disclosure(e)}
  ${task ? extractionReview(task) : ''}
  ${task?.basis.map(basis => '<details class="notice"><summary>Thông báo trước đó</summary><div class="noticeText">' + evidence(basis) + '</div></details>').join('') || ''}
  ${task?.suggestion ? '<div class="hint">Thông báo này cập nhật “' + esc(task.suggestion.action) + '”? Gộp để áp dụng thay đổi và giữ lịch sử cả hai việc.<div class="syncActions">' + btn('merge:' + e.id, 'Gộp thông báo', 'primary') + btn('separate:' + e.id, 'Giữ riêng', 'box') + '</div></div>' : ''}

@@ -82,8 +82,8 @@ function account() {
  <div class="recover" hidden><small>Đã xóa yêu cầu khỏi bản nháp.</small>${btn('restorePref', 'Hoàn tác', 'link')}</div>
  <p class="alert" role="alert"></p></section>
  ${loggedIn() ? `<section class="panel card"><h3>Quản lý tài khoản</h3>
- <div class="syncActions">${btn('mailAgents', 'Kết nối email', 'box')}${btn('sync', 'Đồng bộ lịch', 'box')}${btn('deleteData', 'Xóa dữ liệu lịch', 'trash')}
- ${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div></section>` : ''}
+ <div class="syncActions">${btn('mailAgents', 'Kết nối email', 'box')}${btn('sync', 'Đồng bộ lịch', 'box')}${btn('clearCalendar', 'Xóa lịch', 'trash')}
+ ${btn('deleteData', 'Xóa toàn bộ dữ liệu', 'trash')}${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div></section>` : ''}
  ${loggedIn() || ['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
    <summary>Công cụ dòng lệnh</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy của bạn.</p>
    ${btn('copyToken', 'Sao chép mã truy cập', 'box')}</details>` : ''}
@@ -258,7 +258,7 @@ function showRetry(message, title = 'SmartNotice', resettable = false) {
   el('#app').innerHTML = `<main class="wide"><section class="card panelBox"><h1>${esc(title)}</h1>
     <p role="status">${esc(message)}</p><div class="actions">${btn('retry', 'Thử lại', 'primary')}
     ${loggedIn() ? btn('signOut', 'Đăng xuất', 'box') : ''}
-    ${resettable ? btn('deleteData', 'Xóa dữ liệu lịch', 'trash') : ''}</div></section></main>`;
+    ${resettable ? btn('deleteData', 'Xóa toàn bộ dữ liệu', 'trash') : ''}</div></section></main>`;
 }
 
 function entry(register = false, message = '', keepTarget = false) {
@@ -439,10 +439,27 @@ function boot() {
   }, opened);
 }
 
+function confirmClearing() {
+  show('Xóa lịch', `<form class="stack"><p>Mọi công việc từ trường cùng nội dung thông báo và lịch sử sẽ bị xóa. Không thể hoàn tác.</p>
+    <p>Hồ sơ, liên kết lịch và các máy tính đã kết nối được giữ lại. Sự kiện cá nhân vẫn ở trong thẻ này.</p>
+    <p class="hint">Công việc có thể xuất hiện lại khi bạn hoặc chương trình theo dõi trường gửi lại thông báo. Email đã gửi từ máy tính kết nối sẽ không tự gửi lại.</p>
+    <p class="alert" role="alert"></p>
+    <div class="actions">${btn('close', 'Hủy', 'box')}<button class="trash">Xóa lịch</button></div></form>`);
+  el('dialog form').onsubmit = event => {
+    event.preventDefault();
+    run(() => request('events', 'DELETE'), () => {
+      overrides.clear();
+      expandedNotices.clear();
+      dialog.close();
+      render();
+      notify('Đã xóa lịch. Hồ sơ của bạn được giữ lại.');
+    }, true);
+  };
+}
 function confirmDeletion(account) {
-  const label = account ? 'Xóa tài khoản' : 'Xóa dữ liệu lịch';
+  const label = account ? 'Xóa tài khoản' : 'Xóa toàn bộ dữ liệu';
   show(label, `<form class="stack"><p>${account ? 'Tài khoản và mọi phiên đăng nhập sẽ bị xóa.' : 'Tài khoản vẫn được giữ lại.'}
-    Lịch, thông báo, lịch sử, hồ sơ và liên kết lịch sẽ bị xóa. Không thể hoàn tác.</p>
+    Lịch, thông báo, lịch sử, hồ sơ, liên kết lịch và kết nối với các máy tính sẽ bị xóa. Không thể hoàn tác.</p>
     ${account ? '<label class="field">Nhập lại mật khẩu<input type="password" autocomplete="current-password" name="password" required maxlength="128"></label>' : ''}
     <p class="alert" role="alert"></p>
     <div class="actions">${btn('close', 'Hủy', 'box')}<button class="trash">${label}</button></div></form>`);
@@ -685,6 +702,8 @@ document.addEventListener('click', (ev) => {
   if (!board) return;
   if (cmd === 'copyToken') return run(copyToken, () => notify('Đã sao chép mã truy cập'));
   if (cmd === 'mailAgents') return run(() => mailAgents(run, service));
+  if (cmd === 'clearCalendar')
+    return dirty ? notify('Hãy lưu hồ sơ trước khi xóa lịch.') : confirmClearing();
   if (cmd === 'sync') {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
     return workspace(board, run, render);

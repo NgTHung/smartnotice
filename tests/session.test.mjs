@@ -163,6 +163,63 @@ test('pending alert and AI requests allow an immediate answer and close', async 
   assert.equal(calls.filter(c => c === 'GET /v1/events/' + event).length, 2);
 });
 
+test('a task links to the school page of its current and merged notices', async t => {
+  const shown = {...task, notice_stream:'feed-a', merged_streams:['feed-b'], status_review:true};
+  const page_urls = {'feed-b':'https://school.example/b', 'feed-a':'https://school.example/a?x=1&y=2'};
+  const click = await dashboard(t, '#inbox', path => path === 'GET /v1/events/' + event
+    ? Response.json({task:shown, changes:[], page_urls}) : Response.json({...timeline, events:[shown]}));
+  await click('event:' + event);
+  const current = /<a href="https:\/\/school\.example\/a\?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">.*?Mở trang gốc<\/a>/g;
+  assert.equal(dialog.innerHTML.match(current).length, 2); // Under the title and in the status review.
+  assert.match(dialog.innerHTML, /school\.example\/b"[^>]*>.*?Mở trang của thông báo đã gộp/);
+  assert.match(dialog.innerHTML, /Xem nội dung thông báo/);
+  assert.ok(dialog.innerHTML.indexOf('Mở trang gốc') < dialog.innerHTML.indexOf('class="facts"'));
+  await click('close');
+});
+
+test('a mail task names its redacted content and offers no page', async t => {
+  const shown = {...task, source:'email', notice_stream:'mail'};
+  const click = await dashboard(t, '#inbox', path => path === 'GET /v1/events/' + event
+    ? Response.json({task:shown, changes:[], page_urls:{}}) : Response.json({...timeline, events:[shown]}));
+  await click('event:' + event);
+  assert.match(dialog.innerHTML, /Xem nội dung email/);
+  assert.match(dialog.innerHTML, /Đã tự động lọc thông tin cá nhân/);
+  assert.doesNotMatch(dialog.innerHTML, /Mở trang/);
+  await click('close');
+});
+
+test('clearing the calendar and deleting all data are separate actions', async t => {
+  const calls = [];
+  const form = {elements:{}, reset() {}};
+  let events = [task];
+  const click = await dashboard(t, '#account', path => {
+    calls.push(path);
+    if (path === 'GET /v1/events/' + event) return Response.json({task, changes:[]});
+    if (path === 'DELETE /v1/events') events = [];
+    if (path === 'DELETE /v1/workspace') return new Response(null, {status:204});
+    return Response.json({...timeline, events});
+  });
+  const {querySelector} = document;
+  document.querySelector = s => s === 'dialog form' ? form : querySelector(s);
+  assert.match(root.innerHTML, /data-act="clearCalendar"[^>]*>Xóa lịch</);
+  assert.match(root.innerHTML, /data-act="deleteData"[^>]*>Xóa toàn bộ dữ liệu</);
+
+  await click('clearCalendar');
+  assert.match(dialog.innerHTML, /Hồ sơ, liên kết lịch và các máy tính đã kết nối được giữ lại/);
+  form.onsubmit({preventDefault() {}});
+  await tick();
+  assert.equal(calls.at(-1), 'DELETE /v1/events');
+  assert.equal(dialog.open, false);
+  assert.match(root.innerHTML, /Hồ sơ sinh viên/);
+
+  await click('deleteData');
+  assert.match(dialog.innerHTML, /hồ sơ, liên kết lịch và kết nối với các máy tính/);
+  form.onsubmit({preventDefault() {}});
+  await tick();
+  assert.equal(calls.at(-1), 'DELETE /v1/workspace');
+  assert.match(root.innerHTML, /Đồng ý và tiếp tục/);
+});
+
 test('an unreadable timeline offers a confirmed data reset without deleting the account', async t => {
   const calls = [];
   const click = await dashboard(t, '#calendar', path => {
