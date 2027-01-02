@@ -131,6 +131,10 @@ For a URL request, replace the stream, text and reference date with a `url` from
 an enabled school source. The service reads and redacts the page. An unverified
 publication date on the page leaves the reference date unset.
 
+Automated URL submissions set `worker_only: true` together with `use_bamibert: true`.
+The service then asks only the team worker and returns `model_unavailable` instead of
+falling back to the Space. `worker_only` without `use_bamibert` returns `invalid_input`.
+
 The service sends only the redacted text and optional reference date to either
 host. The board sets `bamibert_available` when either host is configured.
 `bamibert_hosts` lists the configured hosts in the order of the calls: `worker` for

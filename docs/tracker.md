@@ -36,7 +36,7 @@ Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập 
 
 Drag or scroll each date or time column, or use the up and down arrow keys. Choose `Xong` to apply the highlighted row or `Hủy` to keep the previous value. The columns stop at each end. The date picker offers valid days from 1900 through 2030. Times run from 00:00 through 23:59.
 
-Use `Thêm` for manual or weekly activities and previews from pasted text or plain UTF-8 email. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits for school events and academic profile changes are stored in your account when you are signed in.
+Use `Thêm` for manual or weekly activities and mail. With a BamiBERT host configured, the `Từ email` tab sends pasted text or an `.eml` file to the service, which redacts it, extracts its tasks and adds them to the school timeline. The tab names the recipients and asks for consent. Without a host it only suggests a personal activity from plain UTF-8 text. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits for school events and academic profile changes are stored in your account when you are signed in.
 
 For `Xác minh trạng thái`, check the original notice and select the status confirmed by the school. For `Ngày mâu thuẫn`, choose `Xác nhận ngày` to keep or correct each date, or `Không có ngày này` to record its absence. Opening the task clears ordinary alerts and leaves these decisions pending.
 
@@ -287,7 +287,7 @@ Compose passes both variables to the container. An unknown source or an invalid 
 
 All visitors share one copy of each notice in memory, so a restart reads the listings again. The first check takes one to three minutes per source because requests are spaced. Notices appear as each page is read. The [collection guide](collection.md#follow-listings-in-the-background) defines the states, failure codes and warnings.
 
-The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline on their own, because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
+The routes return the redacted title, the original link and dates, but no notice text. `published` is an unverified date from the page. Use `id` and `revision` together to detect a changed title or text. A change to `published`, `date_status`, `warnings` or `removed` alone does not raise `revision`. The dashboard names a `conflict` or `invalid` date next to the notice. These notices reach neither the extraction model nor a timeline until a user adds a page or [follows the school](#follow-a-school-automatically), because nobody has reviewed them. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to add that step with an extractor on the service machine and to label the resulting tasks as unreviewed.
 
 ### Add a school page
 
@@ -308,7 +308,21 @@ These limits apply to pages that need a request:
 
 Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
 
-Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
+Keep `Dùng BamiBERT` selected when reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
+
+### Follow a school automatically
+
+The [watcher CLI](../tools/watch.py) can submit each new or changed notice of a school for you. It needs the service address, the ID of an enabled source and the login token from `Tài khoản sinh viên` → `Công cụ dòng lệnh`. It runs on your own computer and stops when you close it.
+
+```powershell
+uv run python tools/watch.py --school uit-student --service https://tracker.example.invalid
+```
+
+Omit `--service` for a service on the same computer. Other addresses must use HTTPS, because the CLI sends your login token. Add `--once` for a single pass. Otherwise it checks the listing every 60 seconds, or at the `--interval` you set.
+
+The first pass adds tasks from every notice that the service lists, including notices whose deadline has passed. Later passes submit only notices with a new version. After a restart the CLI offers every notice again, and the timeline skips the versions it already holds. Pages read more than 10 minutes ago count toward the hourly limits above.
+
+The tasks come from the [BamiBERT worker](#run-the-bamibert-worker) only. The CLI never uses the Hugging Face Space, because one listing could use up its hourly quota. While the worker is offline, the CLI waits for the next poll. It prints a count for each outcome. A notice without a task, or with a result that the service rejects, is not sent again until its text changes or the CLI restarts. An unreadable page and an hourly limit wait for the next poll. Check every task against the original notice, because nobody has reviewed it.
 
 ## Subscribe to a calendar
 
@@ -492,7 +506,7 @@ Read the provider's terms before you connect it. The [Featherless plans page](ht
 
 ## Poll local sources
 
-Use the `Tài khoản sinh viên` menu on localhost to copy the token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). The CLI submits snapshots to the loopback service only. Select `Làm mới lịch` in the dashboard to see the results.
+Open the `Tài khoản sinh viên` menu, expand `Công cụ dòng lệnh` and copy the token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). With `--mail` and `--url`, the CLI submits snapshots to the loopback service only. To follow a listing of the service, see [Follow a school automatically](#follow-a-school-automatically). Select `Làm mới lịch` in the dashboard to see the results.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once
@@ -509,8 +523,8 @@ The mail agent turns messages from one folder of exported `.eml` files or one Gm
 
 ### Pair the computer and choose mail
 
-1. Sign in to the tracker and set up your stored timeline if prompted. If registration is closed, ask the operator for an account. Open `Account` → `Connect mail` → `New code`. An existing workspace with version 1 of the storage notice can use the rest of the tracker. The dashboard asks existing workspace users to accept version 2 only when they request a code to connect mail. Read it and select `Accept` to get a code. [Control registration](#control-registration)
-2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `New code` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name. Select `Refresh` beside `Paired computers` to see the new pairing and clear the used code.
+1. Sign in to the tracker and set up your stored timeline if prompted. If registration is closed, ask the operator for an account. Open `Nguồn tin` → `Kết nối email` → `Tạo mã ghép nối`. An existing workspace with version 1 of the storage notice can use the rest of the tracker. The dashboard asks existing workspace users to accept version 2 only when they request a code to connect mail. Read it and select `Đồng ý và tạo mã` to get a code. [Control registration](#control-registration)
+2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `Tạo mã ghép nối` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name. Select `Làm mới danh sách` to see the new pairing and clear the used code.
 3. Pick one source and run its `connect` command. Check the redacted text with `preview`.
 
 ```powershell
@@ -558,7 +572,7 @@ A pass prints counts as `<count> <code>` and suppresses repeated summaries. Duri
 | Timeline full | Prints `Pass ended (session_full) for mail dated <date>. Remove tasks in the dashboard`. The message remains waiting. |
 | Pairing refused | On `agent_revoked` or `workspace_required`, clears the saved pairing and stops with `` Pair this computer again with `smartnotice agent pair` ``. |
 | Privacy filter too old | On `agent_outdated`, stops with `Update the agent before uploading mail`. |
-| Storage notice outdated | On `terms_outdated`, stops with `Accept the current storage notice in the dashboard first`. Open `Account` → `Connect mail` → `New code` to review it. |
+| Storage notice outdated | On `terms_outdated`, stops with `Accept the current storage notice in the dashboard first`. Open `Nguồn tin` → `Kết nối email` → `Tạo mã ghép nối` to review it. |
 
 When an upload keeps ending the pass, it can hold back later mail. Use the printed date and code to identify it. If you choose to skip it, move the message out of the folder or remove the Gmail label. The tracker can leave the deadline blank when a clock time appears beside the date, as in `trước 17h00 ngày 18/01/2027`. Check the original deadline evidence in the dashboard before acting.
 
@@ -566,7 +580,7 @@ When an upload keeps ending the pass, it can hold back later mail. Use the print
 
 Run `uv run smartnotice agent status` to see the selected source, start date, finished count and paired service when present. A successful pairing check prints `Service connected.` In the last 30 days of the workspace it also prints `Workspace deletion date: <date>` in UTC. `run` prints the deletion date on the first status check that reports one and when the reported date changes. Sign in on the dashboard to extend storage. If the service refuses the pairing with `agent_revoked` or `workspace_required`, `status` clears it and asks you to pair again.
 
-To stop a computer from uploading, open `Account` → `Connect mail`. Find it under `Paired computers` and select `Revoke`. `Last upload` shows the last request that passed the pairing, terms and filter checks, the hourly limit and the concurrent-import check. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
+To stop a computer from uploading, open `Nguồn tin` → `Kết nối email`. Find it under `Máy tính đã kết nối` and select `Ngắt kết nối`. `Gửi thư gần nhất` shows the last request that passed the pairing, terms and filter checks, the hourly limit and the concurrent-import check. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
 
 On the computer, run `uv run smartnotice agent disconnect` to remove the local delivery state and its matching mailbox credential before connecting a different source. The command keeps the stream key and the service pairing. If you created a Gmail app password, revoke it in the Google account as well.
 

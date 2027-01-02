@@ -1,6 +1,5 @@
 """Check the pairing and upload API with invented accounts and mail."""
 
-import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
@@ -87,26 +86,17 @@ def account_id(client, username):
 
 def test_the_storage_notice_names_every_recipient(client):
     assert TERMS_VERSION == 2
-    response = client.get("/app.js")
+    response = client.get("/auth.js")
     assert response.status_code == 200
-    text = re.sub(r"'\s*\+\s*'", "", response.text)
-    assert (
-        "This data is encrypted on disk, except the names of paired computers and the times "
-        "of their uploads. The operator of the server can read all of it. Automatic removal "
-        "can miss personal details, so check a notice before you add it."
-    ) in text
-    assert (
-        "If you connect mail, the program on your computer removes personal details and sends "
-        "the remaining text and date here. A computer of the SmartNotice team reads the text "
-        "to find tasks. If it cannot answer, Hugging Face reads it. "
-        "Mail is not used for research or training."
-    ) in text
-    assert (
-        "A task and its history are deleted 90 days after its last date or change. All data is "
-        "deleted 180 days after your last login or after you accepted this notice, whichever is "
-        "later, or at once when you delete it under Account. Backups of the server can keep it "
-        "longer. Your username and login times stay until you delete the account."
-    ) in text
+    for promise in (
+        "trừ tên máy tính đã kết nối và thời điểm gửi thư. Người vận hành có thể đọc được tất cả.",
+        "Một máy tính của nhóm SmartNotice đọc văn bản để tìm công việc. "
+        "Nếu máy đó không trả lời được, Hugging Face sẽ đọc. "
+        "Thư không được dùng để nghiên cứu hoặc huấn luyện.",
+        "xóa sau 90 ngày kể từ mốc ngày hoặc thay đổi cuối cùng. Dữ liệu lịch được xóa sau "
+        "180 ngày kể từ lần đăng nhập cuối hoặc lần đồng ý điều khoản này, tùy mốc nào muộn hơn",
+    ):
+        assert promise in response.text
 
 
 def test_a_computer_is_paired_listed_and_revoked(client):

@@ -128,7 +128,7 @@ export function addNotice(submit, board) {
   const example = text.placeholder;
   use_bamibert.onchange = () => {
     text.maxLength = use_bamibert.checked ? board.bamibert_text_limit : 16000;
-    text.placeholder = use_bamibert.checked ? 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.' : example;
+    text.placeholder = use_bamibert.checked ? 'Sinh viên khóa 2024 đăng ký học phần trên Cổng thông tin đào tạo trước ngày 15/01/2027.' : example;
   };
   form.onsubmit = event => {
     event.preventDefault();

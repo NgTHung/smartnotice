@@ -1,18 +1,20 @@
-"""Poll explicit operator-selected sources from a local client."""
+"""Poll operator-selected sources from a client and submit their notices."""
 
 import base64
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 from smartnotice.collectors.web import WebCollector
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.parsers.html import parse_html
 
-from .contracts import MailInput, NoticeInput, WebInput
+from .contracts import MailInput, SchoolNotice, UrlInput, WebInput
 
 MAX_MAIL_BYTES = 525000
 CONTENT_REJECTIONS = {
@@ -23,6 +25,8 @@ CONTENT_REJECTIONS = {
     "model_invalid_output",
     "extraction_timeout",
 }
+# A later pass can succeed for these, and other notices can succeed in this one.
+POSTPONED = {"page_unavailable", "rate_limited"}
 
 
 class MailTooLarge(ValueError):
@@ -82,13 +86,11 @@ def mail_snapshots(
         yield item
 
 
-def _rejection(response: httpx.Response) -> str | None:
-    # Every later message would meet the other failures too, so they end the pass.
+def _error_code(response: httpx.Response) -> str | None:
     try:
-        code = response.json().get("code")
+        return response.json().get("code")
     except (ValueError, AttributeError):
         return None
-    return code if code in CONTENT_REJECTIONS else None
 
 
 def forward_mail(
@@ -108,9 +110,9 @@ def forward_mail(
         try:
             send(item)
         except httpx.HTTPStatusError as exc:
-            code = _rejection(exc.response)
-            if code is None:
-                raise
+            code = _error_code(exc.response)
+            if code not in CONTENT_REJECTIONS:
+                raise  # Every later message would meet this failure too.
             rejected.add(digest)
             outcomes[code] += 1
         else:
@@ -127,8 +129,10 @@ def _is_busy(response: httpx.Response) -> bool:
         return True  # Uvicorn and proxies refuse excess connections without a JSON body.
 
 
-def submit(client: httpx.Client, item: NoticeInput, *, attempts: int = 60) -> None:
-    """Send one snapshot, waiting and resending it while the service is busy.
+def submit(
+    client: httpx.Client, item: WebInput | MailInput | UrlInput, *, attempts: int = 60
+) -> httpx.Response:
+    """Send one notice and return the answer, waiting while the service is busy.
 
     A 503 without a JSON body also counts as busy.
     Wait for Retry-After seconds, five by default and at most one minute. Other
@@ -144,3 +148,59 @@ def submit(client: httpx.Client, item: NoticeInput, *, attempts: int = 60) -> No
         delay = response.headers.get("retry-after", "")
         time.sleep(min(int(delay), 60) if delay.isdecimal() else 5)
     response.raise_for_status()
+    return response
+
+
+def service_address(url: str) -> str:
+    """Return the service origin without a trailing slash.
+
+    Raise ValueError for an address with other parts, or for plain HTTP to another
+    computer, which would expose the login token.
+    """
+    try:
+        parts = urlsplit(url)
+        safe = parts.scheme == "https" or (
+            parts.scheme == "http" and parts.hostname in {"127.0.0.1", "::1", "localhost"}
+        )
+        valid = bool(parts.hostname) and parts.port != 0
+    except ValueError:
+        safe = valid = False
+    origin = url.rstrip("/")
+    if not (safe and valid) or "@" in url or origin != f"{parts.scheme}://{parts.netloc}":
+        raise ValueError("Use an HTTPS service address without a path, or HTTP on this computer")
+    return origin
+
+
+def sync_school(
+    client: httpx.Client, source: str, seen: dict[str, tuple[int, datetime]]
+) -> Counter[str]:
+    """Submit new and changed notices of a followed school and count the outcomes.
+
+    The service reads each page again and extracts its tasks on the team worker only.
+    `seen` keeps the version handled for each notice, and the timeline recognizes
+    versions that an earlier run submitted. A notice without a usable result counts as
+    handled. An unreadable page or an hourly limit leaves the notice for the next pass.
+    Other failures, such as an offline worker, raise HTTPStatusError and end the pass.
+    """
+    response = client.get(f"/v1/sources/{source}/notices")
+    response.raise_for_status()
+    outcomes: Counter[str] = Counter()
+    for row in reversed(response.json()):  # Listings start with the newest notice.
+        item = SchoolNotice.model_validate(row)
+        version = item.revision, item.changed_at
+        if item.removed or seen.get(item.id) == version:
+            continue
+        page = UrlInput(kind="url", url=item.url, use_bamibert=True, worker_only=True)
+        try:
+            board = submit(client, page).json()
+        except httpx.HTTPStatusError as exc:
+            code = _error_code(exc.response)
+            if code not in CONTENT_REJECTIONS | POSTPONED | {"page_rejected"}:
+                raise
+            outcomes[code] += 1
+            if code in POSTPONED:
+                continue
+        else:
+            outcomes["changed" if board["changed"] else "unchanged"] += 1
+        seen[item.id] = version
+    return outcomes

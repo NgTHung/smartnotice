@@ -1079,7 +1079,7 @@
       },
       "MailInput": {
         "additionalProperties": false,
-        "description": "Submit base64 MIME bytes with a local consent reference for this import.",
+        "description": "Submit base64 MIME bytes with a local consent reference for this import.\n\nWithout a stream the server derives one from the bytes, so the same mail is added\nonce. Set use_bamibert to send the redacted text to a configured BamiBERT host. The\ndefault uses the local extractor, which reads only the structured demo format.",
         "properties": {
           "consent_ref": {
             "maxLength": 60,
@@ -1099,14 +1099,25 @@
             "type": "string"
           },
           "stream": {
-            "pattern": "^[a-z0-9_-]{1,64}$",
-            "title": "Stream",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream"
+          },
+          "use_bamibert": {
+            "default": false,
+            "title": "Use Bamibert",
+            "type": "boolean"
           }
         },
         "required": [
           "kind",
-          "stream",
           "eml",
           "consent_ref"
         ],
@@ -2503,7 +2514,7 @@
       },
       "UrlInput": {
         "additionalProperties": false,
-        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks. Set use_bamibert to send the redacted\ntext to a configured BamiBERT host. The default uses the local extractor.",
+        "description": "Submit the address of a page from a source that this server follows.\n\nThe server reads the page and derives the stream from its address, so submitting\na changed page again revises its tasks. Set use_bamibert to send the redacted\ntext to a configured BamiBERT host. The default uses the local extractor.\nAutomated submissions add worker_only, which refuses the notice instead of\nspending the small quota of the Hugging Face Space.",
         "properties": {
           "kind": {
             "const": "url",
@@ -2519,6 +2530,11 @@
           "use_bamibert": {
             "default": false,
             "title": "Use Bamibert",
+            "type": "boolean"
+          },
+          "worker_only": {
+            "default": false,
+            "title": "Worker Only",
             "type": "boolean"
           }
         },

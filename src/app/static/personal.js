@@ -75,7 +75,7 @@ export function createEvent(cursor, board, submit, add) {
   const server = board.bamibert_available;
   const initial = cursor.getFullYear() >= 1900 && cursor.getFullYear() <= lastYear ? iso(cursor) : '';
   const exampleMail = server
-    ? `Kính gửi sinh viên,\n\nSinh viên K24 nộp hồ sơ học bổng tại Phòng Công tác Sinh viên trước ngày ${fmt(plus(cursor, 7))}.\n\nTrân trọng.`
+    ? `Kính gửi sinh viên,\n\nSinh viên khóa 2024 đăng ký học phần trên Cổng thông tin đào tạo trước ngày ${fmt(plus(cursor, 7))}.\n\nTrân trọng.`
     : `Tiêu đề: Buổi thực hành\nHoạt động chính: Thực hành nhóm\nThời gian: ${fmt(cursor)}, 13:30 - 15:00\nVị trí: Phòng học`;
   show(
     'Thêm sự kiện',

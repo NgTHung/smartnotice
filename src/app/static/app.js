@@ -78,8 +78,8 @@ function account() {
  ${loggedIn() ? `<section class="panel card"><h3>Quản lý tài khoản</h3>
  <div class="syncActions">${btn('mailAgents', 'Kết nối email', 'box')}${btn('sync', 'Đồng bộ lịch', 'box')}${btn('deleteData', 'Xóa dữ liệu lịch', 'trash')}
  ${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div></section>` : ''}
- ${['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
-   <summary>Công cụ trên máy này</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy này.</p>
+ ${loggedIn() || ['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
+   <summary>Công cụ dòng lệnh</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy của bạn.</p>
    ${btn('copyToken', 'Sao chép mã truy cập', 'box')}</details>` : ''}
  <div class="actions">${loggedIn() ? btn('logout', 'Đăng xuất', 'box') :
    (service.accounts ? btn('login', service.registration ? 'Đăng nhập / Đăng ký' : 'Đăng nhập', 'box') : '') +
