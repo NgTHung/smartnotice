@@ -14,12 +14,11 @@ from smartnotice.preprocessing.privacy import PrivacyRules
 from smartnotice.preprocessing.text import segment_sentences
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
-from .contracts import MailInput, NoticeInput
+from .contracts import MAX_TEXT, MailInput, MailUpload, NoticeInput
 from .errors import InvalidInput, NoEvents, model_errors
 
 Extractor = Callable[[Notice], Annotation]
 MAX_EVENTS = 60
-MAX_TEXT = 16000
 TIME_FIELDS = {"hạn": "DEADLINE", "bắt đầu": "START", "diễn ra": "EVENT_TIME"}
 TIME_FIELD = re.compile(r"(Hạn|Bắt đầu|Diễn ra)\s+(.+)", re.I)
 # The parser and the timeline share these words, so a field skipped as a status note
@@ -49,6 +48,11 @@ class NoticeTooLong(ValueError):
     """Report prepared text above MAX_TEXT code points. Redaction can lengthen a text."""
 
 
+def mail_stream(digest: str) -> str:
+    """Name the stream of a single mail from the hash of its bytes."""
+    return f"mail-{digest[:32]}"
+
+
 def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     """Normalize one transient input. Raise ValueError for an empty or oversized body.
 
@@ -73,6 +77,7 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     if len(text) > MAX_TEXT:
         raise NoticeTooLong("The prepared notice is too long")
     digest = hashlib.sha256(raw).hexdigest()
+    stream = data.stream or mail_stream(digest)
     return Notice(
         doc_id=digest[:20],
         raw_sha256=digest,
@@ -84,9 +89,35 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
         redaction_count=count,
         attachments=links,
         sentences=segment_sentences(text),
-        group_id=hashlib.sha256(data.stream.encode()).hexdigest()[:20],
+        group_id=hashlib.sha256(stream.encode()).hexdigest()[:20],
         synthetic=synthetic,
         parser_warnings=warnings,
+    )
+
+
+def prepare_mail(upload: MailUpload) -> Notice:
+    """Redact an agent upload again and hash the received UTF-8 text.
+
+    Offsets refer to the prepared text. Raise InvalidInput if it is empty or exceeds
+    MAX_TEXT characters after preparation.
+    """
+    text, count, links = prepare_text(upload.text, PrivacyRules(personal_mail=True))
+    if not text or len(text) > MAX_TEXT:
+        raise InvalidInput()
+    digest = hashlib.sha256(upload.text.encode()).hexdigest()
+    return Notice(
+        doc_id=digest[:20],
+        raw_sha256=digest,
+        source_type="email",
+        source_ref=f"session:{digest}",
+        reference_date=upload.reference_date,
+        reference_date_origin="email_header" if upload.reference_date else "missing",
+        text=text,
+        redaction_count=upload.redaction_count + count,
+        attachments=links,
+        sentences=segment_sentences(text),
+        group_id=hashlib.sha256(upload.stream.encode()).hexdigest()[:20],
+        parser_warnings=upload.parser_warnings,
     )
 
 

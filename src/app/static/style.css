@@ -2298,3 +2298,20 @@ button:disabled {
     min-width: 0;
   }
 }
+.computers {
+  list-style: none;
+  padding: 0;
+}
+.pairingCode {
+  font-size: 22px;
+  letter-spacing: 1px;
+}
+dialog pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--sky);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

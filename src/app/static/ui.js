@@ -129,6 +129,18 @@ function show(title, body) {
   else dialog.querySelector('button').focus();
   dialog.scrollTop = 0;
 }
+// Name who reads the text before the student sends it.
+export function bamibertNotice(board) {
+  const hosts = {worker: 'một máy tính của nhóm SmartNotice', space: 'Hugging Face'};
+  const [first, fallback] = board.bamibert_hosts.map(host => hosts[host]);
+  return `Văn bản đã lọc thông tin cá nhân và ngày đăng được gửi đến ${first}.` +
+    (fallback ? ` Nếu không có kết quả dùng được, chúng được gửi tiếp đến ${fallback}.` : '') +
+    ` BamiBERT đọc tối đa ${board.bamibert_text_limit.toLocaleString('vi-VN')} ký tự.`;
+}
+export const bamibertOption = (board, checked = false) =>
+  `<label class="side"><input name="use_bamibert" type="checkbox" ${board.bamibert_available ? checked ? 'checked' : '' : 'disabled'}>
+    ${board.bamibert_available ? 'Dùng BamiBERT để đọc văn bản tự do' : 'Máy chủ chưa cấu hình BamiBERT'}</label>
+  ${board.bamibert_available ? `<small>${bamibertNotice(board)}</small>` : ''}`;
 let timeout;
 function notify(text) {
   el('#message').textContent = text;

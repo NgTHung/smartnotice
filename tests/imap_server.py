@@ -17,6 +17,7 @@ class FakeImap:
         self.unsolicited = {}  # Extra lines sent before an answer, by "SIZE" or "BODY".
         self.uid_after_body = False
         self.commands = []
+        self.refusals = {}
         outer = self
 
         class Handler(socketserver.StreamRequestHandler):
@@ -47,7 +48,9 @@ class FakeImap:
             name = " ".join(text.upper().split()[:2]) if text.startswith("UID") else text.split()[0]
             self.commands.append("LOGIN" if name == "LOGIN" else text)
             status = b"OK done"
-            if name == "CAPABILITY":
+            if name in self.refusals:
+                status = self.refusals[name]
+            elif name == "CAPABILITY":
                 say(b"* CAPABILITY IMAP4rev1")
             elif name == "LOGIN":
                 if text.replace('"', "") != f"LOGIN {self.user} {self.password}":

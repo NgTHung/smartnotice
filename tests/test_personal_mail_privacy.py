@@ -3,8 +3,9 @@
 import time
 
 import pytest
+from smartnotice.agent.messages import prepare_upload
 from smartnotice.app.contracts import MailInput
-from smartnotice.app.extraction import prepare_input
+from smartnotice.app.extraction import prepare_input, prepare_mail
 from smartnotice.preprocessing.privacy import PASSWORD_VALUE, PrivacyRules
 from smartnotice.preprocessing.text import normalize_and_redact
 
@@ -133,3 +134,42 @@ def test_mail_sent_to_the_tracker_uses_the_extra_rules():
     eml = base64.b64encode(raw).decode()
     item = MailInput(kind="email", stream="s", eml=eml, consent_ref="synthetic")
     assert prepare_input(item).text == f"Hi [NAME],\nMật khẩu đăng nhập: {SECRET}"
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "private@xn--bcher-kva.example",
+        "private@school--test.example",
+        '"invented student"@example.invalid',
+        r'"invented \"student\""@example.invalid',
+        "private@[192.0.2.1]",
+        "private@[IPv6:2001:db8::1]",
+        "private@school_lab.example",
+    ],
+)
+def test_both_mail_preparation_paths_mask_unusual_addresses(address):
+    raw = f"From: sender@example.invalid\r\n\r\nLiên hệ: {address}.".encode()
+    upload = prepare_upload(raw, b"k" * 32)
+    assert upload.text == "Liên hệ: [EMAIL]."
+    assert upload.redaction_count == 1 and upload.filter_version == 4
+    # Send invented unfiltered text directly to exercise the service's independent pass.
+    received = upload.model_copy(update={"text": f"Liên hệ: {address}.", "redaction_count": 0})
+    notice = prepare_mail(received)
+    assert notice.text == upload.text and notice.redaction_count == 1
+
+
+def test_mail_also_masks_unusual_addresses_inside_encoded_urls():
+    text = (
+        "Hồ sơ https://example.invalid/open/private%40xn--bcher-kva.example "
+        "hoặc https://example.invalid/forms?contact=%22invented%20student%22%40example.invalid"
+    )
+    assert clean(text) == (
+        "Hồ sơ [REDACTED_URL] hoặc https://example.invalid/forms?contact=REDACTED"
+    )
+    assert clean(text, personal_mail=False) == text
+
+
+def test_corpus_preparation_preserves_the_existing_email_pattern():
+    text = 'private@xn--bcher-kva.example and "invented student"@example.invalid'
+    assert clean(text, personal_mail=False) == text

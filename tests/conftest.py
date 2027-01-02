@@ -19,3 +19,9 @@ def annotations():
         Annotation.model_validate(row)
         for row in read_jsonl(ROOT / "data/annotations/examples/events.jsonl")
     ]
+
+
+@pytest.fixture(autouse=True)
+def unset_extraction_credentials(monkeypatch):
+    for variable in ("SMARTNOTICE_WORKER_URL", "SMARTNOTICE_WORKER_TOKEN", "SMARTNOTICE_HF_TOKEN"):
+        monkeypatch.delenv(variable, raising=False)

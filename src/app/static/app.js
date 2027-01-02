@@ -11,6 +11,7 @@ import { calendar, filter, item, reset, visible } from './schedule.js';
 import { addDate, detail, reviewMail, removeEvent, chooseMerge } from './details.js';
 import { inbox, feeds, sourceEvents, schoolNotices, addNotice } from './pages.js';
 import { createEvent } from './personal.js';
+import { mailAgents } from './agents.js';
 import {
   alerts,
   anchor,
@@ -75,10 +76,10 @@ function account() {
  <div class="recover" hidden><small>Đã xóa yêu cầu khỏi bản nháp.</small>${btn('restorePref', 'Hoàn tác', 'link')}</div>
  <p class="alert" role="alert"></p></section>
  ${loggedIn() ? `<section class="panel card"><h3>Quản lý tài khoản</h3>
- <div class="syncActions">${btn('sync', 'Đồng bộ lịch', 'box')}${btn('deleteData', 'Xóa dữ liệu lịch', 'trash')}
+ <div class="syncActions">${btn('mailAgents', 'Kết nối email', 'box')}${btn('sync', 'Đồng bộ lịch', 'box')}${btn('deleteData', 'Xóa dữ liệu lịch', 'trash')}
  ${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div></section>` : ''}
- ${['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
-   <summary>Công cụ trên máy này</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy này.</p>
+ ${loggedIn() || ['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
+   <summary>Công cụ dòng lệnh</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy của bạn.</p>
    ${btn('copyToken', 'Sao chép mã truy cập', 'box')}</details>` : ''}
  <div class="actions">${loggedIn() ? btn('logout', 'Đăng xuất', 'box') :
    (service.accounts ? btn('login', service.registration ? 'Đăng nhập / Đăng ký' : 'Đăng nhập', 'box') : '') +
@@ -302,6 +303,7 @@ async function run(action, success, writesBoard = false) {
         too_many_attempts: 'Đã thử đăng nhập quá nhiều lần. Vui lòng thử lại sau.',
         rate_limited: 'Đã đạt giới hạn yêu cầu. Vui lòng thử lại sau.',
         session_full: 'Lịch đã đầy. Hãy xóa bớt công việc.',
+        agents_full: 'Tài khoản đã kết nối năm máy tính. Hãy ngắt kết nối một máy trước.',
         page_rejected: 'Địa chỉ không thuộc nguồn được hỗ trợ hoặc trang không cho phép đọc.',
         page_unavailable: 'Chưa đọc được trang. Hãy thử lại sau.',
         no_events: 'Đọc được thông báo nhưng không tìm thấy hoạt động. Kiểm tra lại nội dung.',
@@ -675,6 +677,7 @@ document.addEventListener('click', (ev) => {
   if (cmd === 'deleteAccount' || cmd === 'deleteData') return confirmDeletion(cmd === 'deleteAccount');
   if (!board) return;
   if (cmd === 'copyToken') return run(copyToken, () => notify('Đã sao chép mã truy cập'));
+  if (cmd === 'mailAgents') return run(() => mailAgents(run, service));
   if (cmd === 'sync') {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
     return workspace(board, run, render);
@@ -691,8 +694,8 @@ document.addEventListener('click', (ev) => {
     return openDetail(find(id) || events.find((v) => v.task?.merged.includes(id)), i);
   }
   if (cmd === 'source') return sourceEvents(events, i);
-  if (cmd === 'schools') return run(() => schoolNotices(importNotice));
-  if (cmd === 'addNotice') return addNotice(importNotice, board.bamibert_available);
+  if (cmd === 'schools') return run(() => schoolNotices(importNotice, board));
+  if (cmd === 'addNotice') return addNotice(importNotice, board);
   if (cmd === 'health') return checkService(b);
   if (cmd === 'refresh')
     return run(
@@ -748,7 +751,7 @@ document.addEventListener('click', (ev) => {
     );
   }
   if (cmd === 'add')
-    return createEvent(cursor, (entries) => {
+    return createEvent(cursor, board, importNotice, (entries) => {
       personal.push(...entries);
       reset();
       showDay(entries[0].day);

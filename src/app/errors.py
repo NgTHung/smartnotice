@@ -50,8 +50,14 @@ class InvalidCredentials(TrackerError):
     status, code = 401, "invalid_credentials"
 
 
+class AgentRevoked(TrackerError):
+    """Reject a missing or revoked agent token."""
+
+    status, code = 401, "agent_revoked"
+
+
 class TooManyAttempts(TrackerError):
-    """Pause logins, registrations or confirmations after too many attempts."""
+    """Pause login, registration, confirmation or pairing attempts."""
 
     status, code = 429, "too_many_attempts"
 
@@ -74,6 +80,18 @@ class Conflict(TrackerError):
     """Reject stale edits, unsupported questions and ambiguous task keys."""
 
     status, code = 409, "conflict"
+
+
+class AgentOutdated(Conflict):
+    """Require an agent with current mail filtering rules."""
+
+    code = "agent_outdated"
+
+
+class TermsOutdated(Conflict):
+    """Require acceptance of the current storage notice."""
+
+    code = "terms_outdated"
 
 
 class WorkspaceRequired(Conflict):
@@ -152,6 +170,10 @@ class ModelUnavailable(TrackerError):
     def __init__(self, detail: str, retry_after: int | None = None):
         super().__init__(detail)
         self.retry_after = retry_after
+
+
+class WorkerUnavailable(ModelUnavailable):
+    """Report a worker failure that permits a Space fallback."""
 
 
 class ExtractionTimeout(TrackerError):

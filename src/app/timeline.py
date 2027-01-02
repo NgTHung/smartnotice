@@ -368,7 +368,8 @@ class Timeline:
     `aliases` maps the identity of a merged event to the event that absorbed it,
     so later notices in either stream revise the same task. `latest` holds the raw
     hash of the last notice committed in each stream. `seen` keeps the keys of the
-    last MAX_SEEN notices in order.
+    last MAX_SEEN notices in order. Stream links let another computer send later
+    revisions of the same mail thread into the stream that first supplied it.
 
     `last_change` counts all changes, so a sequence is never used twice.
     `removed_change` is the newest sequence that the history no longer holds.
@@ -388,6 +389,7 @@ class Timeline:
     wording_aliases: dict[str, str] = field(default_factory=dict)
     page_actions: dict[str, list[tuple[str, int, int]]] = field(default_factory=dict)
     latest: dict[str, str] = field(default_factory=dict)
+    stream_links: dict[str, str] = field(default_factory=dict)
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = field(default_factory=dict)
     last_change: int = 0
     removed_change: int = 0
@@ -451,6 +453,7 @@ class Timeline:
             wording_aliases=self.wording_aliases,
             page_actions=self.page_actions,
             latest=self.latest,
+            stream_links=self.stream_links,
             confirmed_actions=self.confirmed_actions,
             last_change=self.last_change,
             removed_change=self.removed_change,
@@ -501,6 +504,7 @@ class Timeline:
             wording_aliases=wording | snapshot.wording_aliases,
             page_actions=pages,
             latest=dict(snapshot.latest),
+            stream_links=dict(snapshot.stream_links),
             confirmed_actions=dict(snapshot.confirmed_actions),
         )
 
@@ -886,6 +890,19 @@ class Timeline:
                 current[task.id] = task
         return current
 
+    def _returning_actions(self, positions: set[tuple[str, int, int]], text: str) -> list[Task]:
+        """Place tasks at the actions they had when the page last showed this version."""
+        actions: dict[str, list[Span]] = {}
+        for owner, start, end in sorted(positions):
+            owner = self.aliases.get(owner, owner)
+            if owner in self.events:
+                span = Span(span_id="", label="ACTION", start=start, end=end, text=text[start:end])
+                actions.setdefault(owner, []).append(span)
+        return [
+            self.events[owner].model_copy(update={"spans": spans})
+            for owner, spans in actions.items()
+        ]
+
     def accepts(
         self,
         stream: str,
@@ -908,6 +925,37 @@ class Timeline:
         known = _key(stream, notice, remote) in self.seen
         return not known or (current and self.latest.get(stream) != notice.raw_sha256)
 
+    def mail_stream(self, stream: str, notice: Notice) -> tuple[str | None, bool]:
+        """Return the stream for agent mail, or None if the notice is a replay.
+
+        The second result says whether a replay linked a new stream. The caller
+        saves the link even when extraction is skipped.
+        """
+        target = self.stream_links.get(stream, stream)
+        if not self.accepts(target, notice, remote=True):
+            return None, False
+
+        identity = (notice.source_type, notice.raw_sha256, notice.reference_date)
+        for known in self.seen:
+            other = known[0].removeprefix("bamibert:")
+            if known[1:] != identity or other == target:
+                continue
+            if target != stream or self._owns_stream(stream):
+                return None, False
+            self.stream_links[stream] = other
+            if len(self.stream_links) > MAX_SEEN:
+                del self.stream_links[next(iter(self.stream_links))]
+            return None, True
+        return target, False
+
+    def _owns_stream(self, stream: str) -> bool:
+        return (
+            stream in self.latest
+            or stream in self.stream_links.values()
+            or any(page.startswith(stream + ":") for page in self.page_actions)
+            or any(stream in _streams(task) for task in self.events.values())
+        )
+
     def _remember(self, stream: str, notice: Notice, remote: bool) -> None:
         self.seen.pop(_key(stream, notice, not remote), None)
         key = _key(stream, notice, remote)
@@ -922,11 +970,20 @@ class Timeline:
                 del self.latest[owner]
 
     def commit(
-        self, stream: str, notice: Notice, annotation: Annotation, *, remote: bool = False
+        self,
+        stream: str,
+        notice: Notice,
+        annotation: Annotation,
+        *,
+        remote: bool = False,
+        current: bool = False,
     ) -> list[str]:
         """Publish validated events from an accepted notice, or change nothing.
 
-        Return the IDs of the tasks that got a history entry.
+        Return the IDs of the tasks that got a history entry. With current, a page
+        that differs from the stream's latest version revises its tasks. If the page
+        showed this version before, a nested action span also finds its task when the
+        match is unambiguous.
 
         Match exact case-folded actions within an explicit stream, following merge
         aliases. An omitted action never means cancellation; cancellation comes from
@@ -952,17 +1009,19 @@ class Timeline:
                 wording.pop(key, None)
             owner = wording.get(key, key)
             groups.setdefault(self.aliases.get(owner, owner), []).extend(group)
-        switching = _key(stream, notice, not remote) in self.seen
+        switching = _key(stream, notice, not remote) in self.seen and (
+            not current or self.latest.get(stream) == notice.raw_sha256
+        )
         matches = {}
         confirmed = dict(self.confirmed_actions)
-        current = {}
+        current_actions = {}
         page = f"{stream}:{notice.doc_id}:{notice.reference_date}"
         positions = set(self.page_actions.get(page, []))
         # Switching never refreshes a page's place in first-import order.
         order = {key: i for i, key in enumerate(self.page_actions)} if switching else {}
         supplied = {self.aliases.get(owner, owner) for owner, _, _ in positions}
         if switching:
-            current = self._current_actions(stream, notice)
+            current_actions = self._current_actions(stream, notice)
             if not positions:
                 # Older snapshots have version history but no action offsets.
                 supplied.update(
@@ -980,10 +1039,10 @@ class Timeline:
             stale = [
                 (start, end)
                 for owner, start, end in positions
-                if owner and self.aliases.get(owner, owner) not in current
+                if owner and self.aliases.get(owner, owner) not in current_actions
             ]
             for key, group in list(groups.items()):
-                if key in current:
+                if key in current_actions:
                     continue
                 actions = [spans[e.action_span_id] for e in group]
                 if any(a.text.casefold() in removed for a in actions) or any(
@@ -992,7 +1051,14 @@ class Timeline:
                     for start, end in stale
                 ):
                     del groups[key]
-            matches = _switch_matches(groups, spans, list(current.values()), set(self.events))
+            matches = _switch_matches(
+                groups, spans, list(current_actions.values()), set(self.events)
+            )
+        elif current and positions:
+            # The page returned to this version, and another span can name its action.
+            matches = _switch_matches(
+                groups, spans, self._returning_actions(positions, notice.text), set(self.events)
+            )
         linked_sentences = {
             sid for event in annotation.events for sid in event.evidence_sentence_ids
         }
@@ -1001,7 +1067,7 @@ class Timeline:
             event_id = matches.get(key, key)
             # A multi-action document may still be current for only some tasks.
             old = self.events.get(event_id)
-            if switching and event_id not in current:
+            if switching and event_id not in current_actions:
                 if event_id in supplied:
                     continue
                 if old and (
@@ -1076,7 +1142,7 @@ class Timeline:
                 self._revise(
                     old,
                     evidence,
-                    same_page=event_id in current,
+                    same_page=event_id in current_actions,
                 )
                 if old
                 else self._create(evidence)

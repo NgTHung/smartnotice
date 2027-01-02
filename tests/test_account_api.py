@@ -4,7 +4,7 @@ import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from threading import Event
+from threading import Barrier, Event
 
 import pytest
 from boards import expand
@@ -15,6 +15,7 @@ from smartnotice.app.accounts import LOGIN_SECONDS, Accounts
 from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit
 from smartnotice.app.decisions import demo_decision
+from smartnotice.app.errors import WorkerUnavailable
 from smartnotice.app.extraction import extract_demo
 from smartnotice.app.store import SCHEMA, Store
 from smartnotice.app.vault import Vault
@@ -609,3 +610,54 @@ def test_remote_quota_reserves_capacity_for_accounts(client, monkeypatch):
         client.delete("/v1/demo", headers=demo)
     monkeypatch.setattr(api, "address", lambda request: "account")
     assert submit(account).status_code == 200
+
+
+def test_two_worker_failures_compete_for_one_space_call(build, monkeypatch):
+    barrier = Barrier(2, timeout=0.75)
+    space_calls = []
+    served = False
+
+    def worker_extract(notice):
+        barrier.wait()
+        if not served:
+            raise WorkerUnavailable("Unavailable")
+        return extract_demo(notice)
+
+    def space_extract(notice):
+        space_calls.append(notice.doc_id)
+        return extract_demo(notice)
+
+    monkeypatch.setattr(api, "worker_configured", lambda: True)
+    monkeypatch.setattr(api, "space_configured", lambda: True)
+    monkeypatch.setattr(api, "extract_worker", worker_extract)
+    monkeypatch.setattr(api, "extract_bamibert", space_extract)
+    monkeypatch.setattr(api, "REMOTE_IMPORTS_PER_HOUR", 1)
+    with (
+        TestClient(build(max_extractions=2, clients=ClientLimit(pending=1))) as client,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        account = join(client)
+        demo = bearer(client.post("/v1/demo", json={"empty": True}))
+
+        def submit(headers, stream):
+            data = dict(kind="web", stream=stream, text=TEXT, use_bamibert=True)
+            return client.post("/v1/notices", headers=headers, json=data)
+
+        def concurrent(stream):
+            requests = [pool.submit(submit, headers, stream) for headers in (account, demo)]
+            try:
+                return [request.result(timeout=1) for request in requests]
+            finally:
+                if not all(request.done() for request in requests):
+                    barrier.abort()
+
+        results = sorted(concurrent("course"), key=lambda response: response.status_code)
+        assert results[0].status_code == 200
+        refused(results[1], 429, "rate_limited")
+        assert "hourly limit" in results[1].json()["detail"]
+        assert len(space_calls) == 1
+
+        # One account and one demo need both remote slots, including the demo permit.
+        served = True
+        assert [response.status_code for response in concurrent("next")] == [200, 200]
+        assert len(space_calls) == 1

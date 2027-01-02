@@ -10,11 +10,12 @@ from datetime import date
 from threading import Lock
 from time import monotonic
 
-from .bamibert import configured
+from .bamibert import configured_hosts, text_limit
 from .clients import MAX_SESSIONS, ClientLimit
 from .contracts import Board, Snapshot
 from .decisions import Predictor
 from .errors import (
+    AgentRevoked,
     Busy,
     Conflict,
     LoginRequired,
@@ -27,6 +28,7 @@ from .timeline import Timeline
 from .workspaces import AccountWorkspaces
 
 IDLE_SECONDS = 1800
+MAIL_UPLOADS_PER_HOUR = 120
 CACHE_SECONDS = 300  # An idle account timeline is read from storage again after this time.
 DEMO_PREFIX = "demo-"  # Distinguishes an ended demo from an ended login.
 # Lowercase letters and digits without 0, 1, l and o, which are easy to confuse.
@@ -85,8 +87,15 @@ class Workspace:
         Callers hold the lock.
         """
         path = calendar_path(self.calendar) if self.calendar else None
+        hosts = configured_hosts()
         return self.tracker.board().model_copy(
-            update={"bamibert_available": configured(), "calendar": path, "changed": list(changed)}
+            update={
+                "bamibert_available": bool(hosts),
+                "bamibert_hosts": hosts,
+                "bamibert_text_limit": text_limit(),
+                "calendar": path,
+                "changed": list(changed),
+            }
         )
 
     def idle(self, seconds: float) -> bool:
@@ -106,6 +115,7 @@ class Spaces:
     ) -> None:
         self.predict = predict
         self.limit = limit
+        self.mail_limit = ClientLimit(submissions=MAIL_UPLOADS_PER_HOUR, clock=limit.clock)
         self.storage = storage
         self._demos: dict[str, Workspace] = {}
         self._owned: dict[str, Workspace] = {}
@@ -179,9 +189,10 @@ class Spaces:
 
     def owned(self, account: str) -> Workspace:
         """Return the account's workspace, or raise WorkspaceRequired if it has none."""
-        if space := self._cached(account):
-            return space
         with self._loading:
+            if self.storage.ends(account) is None:
+                self.forget(account)
+                raise WorkspaceRequired()
             if space := self._cached(account):
                 return space
             state = self.storage.load(account)
@@ -203,10 +214,11 @@ class Spaces:
     def create(self, account: str, terms_version: int) -> Workspace:
         """Store an empty workspace after the user accepted the storage notice.
 
-        An account that already has one keeps it.
+        An existing workspace records the new acceptance and keeps its contents.
         """
         with self._loading:
-            if self.storage.load(account) is None:
+            if not self.storage.accept_terms(account, terms_version):
+                self.forget(account)
                 state = Timeline(self.predict).snapshot().model_dump_json()
                 try:
                     self.storage.create(account, state, terms_version)
@@ -228,7 +240,9 @@ class Spaces:
             with space.lock:
                 space.closed = True
 
-    def publish(self, space: Workspace, changed: Sequence[str] = ()) -> Board:
+    def publish(
+        self, space: Workspace, changed: Sequence[str] = (), *, agent_id: str | None = None
+    ) -> Board:
         """Save a changed account workspace and return its board. Callers hold its lock.
 
         `changed` names the tasks that a submitted notice changed. A failed save raises
@@ -239,11 +253,14 @@ class Spaces:
             state = space.tracker.snapshot().model_dump_json()
             if state != space.state:
                 try:
-                    saved = self.storage.save(space.account, state)
+                    saved = self.storage.save(space.account, state, agent_id)
                 except Exception:
                     space.tracker = self._restore(space.state)
                     raise
                 if not saved:
+                    if agent_id is not None:
+                        space.tracker = self._restore(space.state)
+                        raise AgentRevoked("Pair this computer again")
                     self._lost(space)
                 space.state = state
         return space.view(changed)
@@ -393,6 +410,11 @@ class Spaces:
                 space.claims.discard(name)
                 space.touched = monotonic()
 
+    def admit_mail(self, account: str) -> None:
+        """Count an upload against its account's rolling hourly limit or raise RateLimited."""
+        with self._guard:
+            self.mail_limit.submit(account, "Too many mail uploads for this account")
+
     def one_import(self, space: Workspace) -> AbstractContextManager[None]:
         """Claim the workspace for one import, or raise Busy.
 
@@ -424,9 +446,14 @@ class Spaces:
                 if space.idle(IDLE_SECONDS):
                     self._discard(token)
             for account, space in list(self._owned.items()):
-                if space.idle(CACHE_SECONDS):
-                    del self._owned[account]
+                if space.idle(CACHE_SECONDS) and space.lock.acquire(blocking=False):
+                    try:
+                        space.closed = True
+                        del self._owned[account]
+                    finally:
+                        space.lock.release()
             self.limit.purge()
+            self.mail_limit.purge()
 
     def clear(self) -> None:
         """Forget everything in memory at shutdown."""
