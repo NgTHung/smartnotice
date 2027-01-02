@@ -104,6 +104,7 @@ def test_web_without_audience_uses_the_model():
         (["học viên cao học"], {}, "degree_level"),
         (["sinh viên chất lượng cao"], {}, "program"),
         (["sinh viên trừ diện bảo lưu"], {}, "status"),
+        (["sinh viên K24 (trừ khoa CNTT)"], {"major": "HOA_HOC"}, "cohort"),
         (["sinh viên năm nhất"], {}, "applies"),
         (["sinh viên lớp 22CTT1"], {}, "applies"),
         ([], {}, "applies"),

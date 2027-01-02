@@ -435,6 +435,16 @@ The [packaging record](../reports/validation-2026-12-25-applicability-model.md) 
 
 A stored timeline keeps its decisions when the setting changes, except that unclear mail applies in the dashboard and in the calendar subscription. The next profile change rescores all of them, and a revised notice rescores its own task.
 
+The model and the questions compare the profile with [cues](../src/modeling/audience_cues.py) in the audience text. What follows `trừ`, `ngoại trừ`, `không bao gồm` or `không áp dụng` is excluded, up to the end of the clause or the closing bracket:
+
+| Exclusion | Comparison with the profile |
+|---|---|
+| A major, program or status, such as `trừ khoa CNTT` | Conflicts with that value and matches any other value. A missing value leads to a question. |
+| A narrower group, such as `trừ K23 khoa Hóa học` | No comparison. The audience counts as one that the profile cannot express. |
+| A name outside the [lexicon](../src/modeling/applicability_lexicon.json), such as `Toán` in `trừ Toán và CNTT` | The same for that name. `CNTT` is still compared. |
+
+A conflict is an input of the model, which can still find the task unclear. `khoa CNTT` and `ngành CNTT` are the same code, so a student of another major in that faculty counts as not excluded.
+
 ## Ask about unclear tasks
 
 The first matching row decides a task. `provider` names its source.
