@@ -62,11 +62,21 @@ _CLASS_CODE = re.compile(r"\blớp\s+(?=[a-z0-9]*[a-z])(?=[a-z0-9]*[0-9])[a-z0-9
 # Commas stay inside a clause so an exclusion list such as "trừ ... bảo lưu, đình chỉ"
 # keeps every listed status excluded.
 _CLAUSE_BREAK = re.compile(r"[;.!?\n]|\b(?:nhưng|riêng)\b")
+_LIST_BREAK = re.compile(r"[,/&+()]|\b(?:và|hoặc)\b")
+# Words that name no restriction of their own beside an excluded major or program.
+_EXCLUSION_FILLER = re.compile(
+    r"\b(?:các|những|bạn|sinh viên|sv|học viên|người học|thuộc|diện|đối với|cho"
+    r"|khoa|chuyên ngành|ngành|chương trình|hệ)\b"
+)
 
 
 @dataclass
 class AudienceCues:
-    """Hold recognized audience cues, inclusive cohort bounds, and span counts."""
+    """Hold recognized audience cues, inclusive cohort bounds, and span counts.
+
+    `majors` and `programs` hold included codes only. `unrepresented` also marks an
+    exclusion that the profile comparison cannot express.
+    """
 
     cohorts: set[int] = field(default_factory=set)
     cohort_min: int | None = None
@@ -77,6 +87,8 @@ class AudienceCues:
     programs: set[str] = field(default_factory=set)
     statuses: set[str] = field(default_factory=set)
     excluded_statuses: set[str] = field(default_factory=set)
+    excluded_majors: set[str] = field(default_factory=set)
+    excluded_programs: set[str] = field(default_factory=set)
     all_students: bool = False
     outside_population: bool = False
     unrepresented: bool = False
@@ -163,17 +175,51 @@ def _has_form(forms: list[str], texts: list[str]) -> bool:
     return any(pattern.search(text) for text in texts)
 
 
-def _read_statuses(cues: AudienceCues, clauses: list[str], lexicon: Lexicon) -> None:
-    exclusion = _surface_pattern(tuple(lexicon.exclusion))
-    for clause in clauses:
-        marker = exclusion.search(clause)
-        included = clause if marker is None else clause[: marker.start()]
-        excluded = "" if marker is None else clause[marker.end() :]
-        for status, forms in lexicon.statuses.items():
-            if _has_form(forms, [included]):
-                cues.statuses.add(status)
-            if _has_form(forms, [excluded]):
-                cues.excluded_statuses.add(status)
+def _split_exclusions(clause: str, exclusion: re.Pattern[str]) -> tuple[list[str], list[str]]:
+    """Return the included and excluded parts of a clause.
+
+    An exclusion runs to the end of its clause, or to the bracket that closes it.
+    """
+    included, excluded = [], []
+    while marker := exclusion.search(clause):
+        before, end = clause[: marker.start()], len(clause)
+        if before.count("(") > before.count(")"):
+            closing = clause.find(")", marker.end())
+            end = end if closing < 0 else closing
+        included.append(before)
+        excluded.append(clause[marker.end() : end])
+        clause = clause[end:]
+    return [*included, clause], excluded
+
+
+def _read_excluded_codes(cues: AudienceCues, excluded: list[str], lexicon: Lexicon) -> None:
+    """Read excluded majors and programs, and mark every other exclusion unrepresented.
+
+    A list item counts only when it names one code and nothing else. `K23 khoa Hóa học`
+    excludes some chemistry students, so it must not conflict with all of them. Statuses
+    have their own cues, and excluded staff or parents do not restrict students.
+    """
+    elsewhere = [form for forms in lexicon.statuses.values() for form in forms]
+    elsewhere += lexicon.outside_population
+    markers = _surface_pattern(tuple(lexicon.exclusion))
+    for item in (item for text in excluded for item in _LIST_BREAK.split(text)):
+        if _has_form(elsewhere, [item]):
+            continue
+        rest = _EXCLUSION_FILLER.sub(" ", markers.sub(" ", item))
+        named = []
+        for codes, target in (
+            (lexicon.majors, cues.excluded_majors),
+            (lexicon.programs, cues.excluded_programs),
+        ):
+            for code, forms in codes.items():
+                if _has_form(forms, [item]):
+                    named.append((target, code))
+                    rest = _surface_pattern(tuple(forms)).sub(" ", rest)
+        if len(named) == 1 and not re.search(r"\w", rest):
+            target, code = named[0]
+            target.add(code)
+        elif named or re.search(r"\w", rest):
+            cues.unrepresented = True
 
 
 def extract_audience_cues(item: ApplicabilityInput, lexicon: Lexicon) -> AudienceCues:
@@ -181,31 +227,38 @@ def extract_audience_cues(item: ApplicabilityInput, lexicon: Lexicon) -> Audienc
 
     Counts and character length describe linked spans. Event-text-only mode
     has zero linked spans. Year-of-study cues keep missing dates unresolved.
+    Words such as `trừ` exclude what follows them, so a cohort, degree, major or
+    program named there is never an included one.
     """
     audiences = item.audience_texts or []
     conditions = item.condition_texts or []
     texts = [item.event_text] if item.audience_texts is None else audiences
     condition_texts = [item.event_text] if item.condition_texts is None else conditions
-    clauses = [
-        fold_text(clause)
-        for text in texts
-        for clause in _CLAUSE_BREAK.split(normalize("NFC", text.casefold()))
-    ]
     folded = [fold_text(text) for text in texts]
+    exclusion = _surface_pattern(tuple(lexicon.exclusion))
+    included, excluded = [], []
+    for text in texts:
+        for clause in _CLAUSE_BREAK.split(normalize("NFC", text.casefold())):
+            kept, dropped = _split_exclusions(fold_text(clause), exclusion)
+            included += kept
+            excluded += dropped
     cues = AudienceCues(
         n_audience=len(audiences),
         n_condition=len(conditions),
         audience_chars=sum(map(len, audiences)),
         condition=_has_form(lexicon.condition, [fold_text(text) for text in condition_texts]),
     )
-    _read_cohorts(cues, folded, item.reference_date)
-    _read_statuses(cues, clauses, lexicon)
-    cues.degrees = {code for code, forms in lexicon.degrees.items() if _has_form(forms, folded)}
+    _read_cohorts(cues, included, item.reference_date)
+    cues.statuses = {code for code, forms in lexicon.statuses.items() if _has_form(forms, included)}
+    cues.excluded_statuses = {
+        code for code, forms in lexicon.statuses.items() if _has_form(forms, excluded)
+    }
+    cues.degrees = {code for code, forms in lexicon.degrees.items() if _has_form(forms, included)}
     if "graduate" in cues.degrees:
         cues.degrees.remove("graduate")
         cues.degrees.update(("master", "doctoral"))
-    cues.majors = {code for code, forms in lexicon.majors.items() if _has_form(forms, folded)}
-    cues.programs = {code for code, forms in lexicon.programs.items() if _has_form(forms, folded)}
+    cues.majors = {code for code, forms in lexicon.majors.items() if _has_form(forms, included)}
+    cues.programs = {code for code, forms in lexicon.programs.items() if _has_form(forms, included)}
     cues.outside_population = _has_form(lexicon.outside_population, folded) and not _has_form(
         lexicon.student_terms, folded
     )
@@ -213,6 +266,7 @@ def extract_audience_cues(item: ApplicabilityInput, lexicon: Lexicon) -> Audienc
     cues.unrepresented = _has_form(lexicon.unrepresented, folded) or any(
         _CLASS_CODE.search(text) for text in folded
     )
+    _read_excluded_codes(cues, excluded, lexicon)
     cues.absent = not (
         cues.cohorts
         or cues.cohort_min is not None
@@ -223,6 +277,8 @@ def extract_audience_cues(item: ApplicabilityInput, lexicon: Lexicon) -> Audienc
         or cues.programs
         or cues.statuses
         or cues.excluded_statuses
+        or cues.excluded_majors
+        or cues.excluded_programs
         or cues.all_students
         or cues.outside_population
         or cues.unrepresented
@@ -249,7 +305,7 @@ def _code_comparison(
         known
         and mentioned
         and (not values or any(fold_text(actual) == fold_text(value) for value in values))
-        and actual not in (excluded or ())
+        and not any(fold_text(actual) == fold_text(value) for value in excluded or ())
     )
     return _comparison(mentioned, known, match, mentioned and known and not match)
 
@@ -279,8 +335,8 @@ def cross_features(cues: AudienceCues, item: ApplicabilityInput) -> dict[str, fl
             bool(endpoints) and year is not None and not cohort_match,
         ),
         "degree_level": _code_comparison(cues.degrees, item.degree_level),
-        "major": _code_comparison(cues.majors, item.major),
-        "program": _code_comparison(cues.programs, item.program),
+        "major": _code_comparison(cues.majors, item.major, cues.excluded_majors),
+        "program": _code_comparison(cues.programs, item.program, cues.excluded_programs),
         "status": _code_comparison(cues.statuses, item.status, cues.excluded_statuses),
     }
     mentioned = sum(values["mentioned"] for values in comparisons.values())
