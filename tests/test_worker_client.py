@@ -258,7 +258,7 @@ def test_oversized_worker_response_falls_back(client, upstreams, monkeypatch):
     "field,value",
     [
         ("date", "2099-01-01"),
-        ("date", None),
+        ("date", 20261225),
         ("inferred_year", True),
         ("inferred_year", 0),
         ("inferred_year", "false"),
@@ -274,6 +274,26 @@ def test_wrong_time_metadata_is_not_retried(client, upstreams, field, value):
     configure(lambda request: httpx.Response(200, json={"events": events}))
     response = _post(client, text=text)
     assert response.status_code == 502 and response.json()["code"] == "model_invalid_output"
+    assert len(worker) == 1 and not space
+
+
+@pytest.mark.parametrize(
+    ("value", "day", "due"),
+    [("trước 17h00 ngày 25/12/2026", None, "2026-12-25"), ("sau 25/12/2026", "2026-12-25", None)],
+)
+def test_the_service_reads_dates_itself_when_one_side_has_none(client, upstreams, value, day, due):
+    # The Space and an older worker can lack a date form that this version reads.
+    configure, worker, space, _ = upstreams
+    text = f"Nộp hồ sơ {value} qua Cổng đào tạo."
+    events = _events(text.replace(value, "25/12"))
+    start = text.index(value)
+    events[0]["arguments"] = [
+        dict(text=value, start=start, end=start + len(value), label="TIME", role="DEADLINE")
+        | {"date": day, "inferred_year": False}
+    ]
+    configure(lambda request: httpx.Response(200, json={"events": events}))
+    (task,) = expand(client, _post(client, text=text))["events"]
+    assert task["due"] == due
     assert len(worker) == 1 and not space
 
 
