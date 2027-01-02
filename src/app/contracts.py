@@ -6,6 +6,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
+MAX_TEXT = 16000
 Source = Literal["web", "email"]
 BamibertHost = Literal["worker", "space"]
 ErrorCode = Literal[
@@ -14,6 +15,9 @@ ErrorCode = Literal[
     "registration_closed",
     "invalid_credentials",
     "workspace_required",
+    "terms_outdated",
+    "agent_revoked",
+    "agent_outdated",
     "too_many_attempts",
     "not_found",
     "method_not_allowed",
@@ -101,6 +105,66 @@ class StorageConsent(Record):
     terms_version: int = Field(ge=1)
 
 
+class PairingCode(Record):
+    """Return a one-time code and its remaining lifetime in seconds."""
+
+    code: str = Field(max_length=20, repr=False)
+    expires_in: int
+
+
+class PairRequest(Record):
+    """Submit a one-time code and a computer name without control characters."""
+
+    code: str = Field(max_length=20, repr=False)
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+
+
+class AgentToken(Record):
+    """Return the paired computer's bearer token once."""
+
+    token: str = Field(min_length=1, repr=False)
+
+
+class PairedComputer(Record):
+    """Show a paired computer's name and UTC times, with no upload time before its first."""
+
+    id: str
+    name: str
+    paired: datetime
+    last_upload: datetime | None
+
+
+class MailUpload(Record):
+    """Hold everything that an upload contains.
+
+    `reference_date` comes from the mail header. `stream` is a keyed hash of the
+    thread root, so only this computer can link it to a message ID. Automatic
+    redaction does not find every identifier.
+    """
+
+    text: str = Field(min_length=1, max_length=MAX_TEXT, repr=False)
+    redaction_count: int = Field(ge=0)
+    reference_date: date | None
+    stream: Stream
+    parser_warnings: list[
+        Annotated[str, StringConstraints(pattern=r"^[a-z_]{1,64}(:[A-Z][A-Za-z0-9]{1,63})?$")]
+    ] = Field(max_length=20)
+    filter_version: int
+
+
+class MailReceipt(Record):
+    """Return the number of tasks changed by an agent upload."""
+
+    changed: int
+
+
+class AgentStatus(Record):
+    """Name the computer and show the UTC deletion date in the workspace's last 30 days."""
+
+    name: str
+    deletes_on: date | None
+
+
 class WorkspaceKey(Record):
     """Name a workspace that an earlier version saved under a key."""
 
@@ -132,7 +196,7 @@ class WebInput(Record):
     use_bamibert: bool = Field(default=False, strict=True)
     preserve_extractor: bool = Field(default=False, strict=True)
     stream: Stream
-    text: str = Field(min_length=1, max_length=16000)
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
     reference_date: date | None = None
 
 
@@ -562,9 +626,10 @@ class Snapshot(Record):
     """Persist one account workspace without raw source bytes or consent references.
 
     `seen` lists the known notices, oldest first. `latest` maps a stream to the raw hash
-    of its last committed notice. `last_change` counts all changes, and `removed_change`
-    is the newest one that is missing from `changes`. Workspaces saved before these
-    fields existed load without them.
+    of its last committed notice. `stream_links` maps an agent stream to the
+    stream that first supplied its mail, oldest link first. `last_change` counts all changes.
+    `removed_change` is the newest one that is missing from `changes`. Older
+    workspaces load without these fields.
     """
 
     profile: Student
@@ -575,6 +640,7 @@ class Snapshot(Record):
     wording_aliases: dict[str, str] = {}
     page_actions: dict[str, list[tuple[str, int, int]]] = {}
     latest: dict[str, str] = {}
+    stream_links: dict[str, str] = {}
     # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
     last_change: int = 0

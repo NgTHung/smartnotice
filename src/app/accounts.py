@@ -33,7 +33,7 @@ class AccountsFull(RuntimeError):
 
 
 def token_hash(token: str) -> str:
-    """Return the SHA-256 form under which a login token is stored."""
+    """Return the SHA-256 form used to store a token or pairing code."""
     return hashlib.sha256(token.encode()).hexdigest()
 
 
@@ -151,30 +151,31 @@ class Accounts:
                 raise AccountExists("Account already exists") from None
 
     def _change(self, username: str, statement: str, *values: object) -> None:
-        """Apply a statement ending in `WHERE username = ?` and end the account's logins."""
+        """Change the account and clear its logins, agents and codes together."""
         username = normalize_username(username)
         if not self.path.exists():
             raise ValueError("Unknown account")
         with self._db() as db:
-            db.execute(
-                "DELETE FROM logins WHERE account_id ="
-                " (SELECT id FROM accounts WHERE username = ?)",
-                (username,),
-            )
+            for table in ("logins", "agents", "pairing_codes"):
+                db.execute(
+                    f"DELETE FROM {table} WHERE account_id ="
+                    " (SELECT id FROM accounts WHERE username = ?)",
+                    (username,),
+                )
             if db.execute(statement, (*values, username)).rowcount != 1:
                 raise ValueError("Unknown account")
 
     def set_password(self, username: str, password: str) -> None:
-        """Replace a password and end the account's logins."""
+        """Replace a password and clear the account's logins, agents and codes."""
         stored = _protect(password)
         self._change(username, "UPDATE accounts SET password = ? WHERE username = ?", stored)
 
     def set_disabled(self, username: str, disabled: bool) -> None:
-        """Refuse or allow new logins; either change ends existing ones."""
+        """Set the disabled flag and clear the account's logins, agents and codes."""
         self._change(username, "UPDATE accounts SET disabled = ? WHERE username = ?", int(disabled))
 
     def delete(self, username: str) -> None:
-        """Remove the account with its logins, workspace and calendar token."""
+        """Remove the account and all its private rows."""
         self._change(username, "DELETE FROM accounts WHERE username = ?")
 
     def close(self, account: str, password: str) -> bool:
@@ -255,7 +256,7 @@ class Accounts:
         return row[0] if row else None
 
     def purge(self) -> None:
-        """Delete ended logins, unused registrations and expired workspaces right away."""
+        """Delete expired logins, unused registrations, pairing codes and workspaces."""
         if self.path.exists():
             with self._db() as db:
                 purge(db, self.clock())

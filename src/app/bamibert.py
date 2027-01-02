@@ -5,6 +5,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Callable
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -47,9 +48,11 @@ def _event_payload(data: str | bytes | bytearray, *, wrapped: bool = False) -> d
     return payload
 
 
-def _request(client: httpx.Client, notice: Notice) -> dict:
+def _request(client: httpx.Client, notice: Notice, authorize: Callable[[], None] | None) -> dict:
     reference = notice.reference_date
     try:
+        if authorize is not None:
+            authorize()
         response = client.post(
             _ENDPOINT, json={"data": [notice.text, reference.isoformat() if reference else ""]}
         )
@@ -59,6 +62,8 @@ def _request(client: httpx.Client, notice: Notice) -> dict:
         if not isinstance(key, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,128}", key):
             raise SpaceError
         deadline = monotonic() + 120
+        if authorize is not None:
+            authorize()
         with client.stream("GET", f"{_ENDPOINT}/{key}") as result:
             result.raise_for_status()
             event = ""
@@ -215,11 +220,17 @@ def check_worker_settings() -> None:
         raise ValueError(f"{_WORKER_TOKEN} must be an ASCII bearer token.")
 
 
-async def _worker_request(endpoint: httpx.URL, token: str, notice: Notice) -> dict:
+async def _worker_request(
+    endpoint: httpx.URL, token: str, notice: Notice, authorize: Callable[[], None] | None
+) -> dict:
     reference = notice.reference_date
     deadline = monotonic() + _WORKER_ANSWER_SECONDS
     body = bytearray()
+
     # Cancel socket waits too, including a stalled read after earlier chunks.
+    async def check(_: httpx.Request) -> None:
+        await asyncio.to_thread(authorize)
+
     async with (
         asyncio.timeout(_WORKER_ANSWER_SECONDS),
         httpx.AsyncClient(
@@ -227,6 +238,7 @@ async def _worker_request(endpoint: httpx.URL, token: str, notice: Notice) -> di
             timeout=httpx.Timeout(_WORKER_ANSWER_SECONDS, connect=3),
             trust_env=False,
             follow_redirects=False,
+            event_hooks={"request": [check]} if authorize is not None else None,
         ) as client,
         client.stream(
             "POST",
@@ -249,21 +261,22 @@ async def _worker_request(endpoint: httpx.URL, token: str, notice: Notice) -> di
     return _event_payload(body)
 
 
-def extract_worker(notice: Notice) -> Annotation:
-    """Extract from prepared web text of at most 16,000 characters.
+def extract_worker(notice: Notice, *, authorize: Callable[[], None] | None = None) -> Annotation:
+    """Extract from prepared text of at most 16,000 characters.
 
-    Raise InvalidInput for unsupported notices and WorkerUnavailable for transport,
+    Raise InvalidInput for longer text and WorkerUnavailable for transport,
     HTTP or response envelope failures. Invalid event evidence raises a validation error.
+    When supplied, call authorize immediately before the HTTP request.
     """
-    if notice.source_type != "web" or len(notice.text) > MAX_TEXT:
-        raise InvalidInput(f"Expected web text up to {MAX_TEXT} characters")
+    if len(notice.text) > MAX_TEXT:
+        raise InvalidInput(f"Expected text up to {MAX_TEXT} characters")
     url, token = _worker_settings()
     if not url or not token:
         raise WorkerUnavailable(_WORKER_UNAVAILABLE)
     base = httpx.URL(url)
     endpoint = base.copy_with(path=f"{base.path.rstrip('/')}/v1/extract")
     try:
-        payload = asyncio.run(_worker_request(endpoint, token, notice))
+        payload = asyncio.run(_worker_request(endpoint, token, notice, authorize))
     except (httpx.HTTPError, TimeoutError, ValueError, RecursionError) as exc:
         reason = (
             exc.response.status_code
@@ -276,17 +289,18 @@ def extract_worker(notice: Notice) -> Annotation:
     return _annotation(notice, payload)
 
 
-def extract_bamibert(notice: Notice) -> Annotation:
-    """Submit prepared web text and reference date. Reject email and invalid offsets.
+def extract_bamibert(notice: Notice, *, authorize: Callable[[], None] | None = None) -> Annotation:
+    """Submit prepared text and reference date. Reject invalid offsets.
 
-    Raise InvalidInput for unsupported inputs and SpaceError on upstream failures.
+    Raise InvalidInput above SPACE_TEXT characters and SpaceError on upstream failures.
+    When supplied, call authorize before sending the notice and before retrieving the result.
     """
-    if notice.source_type != "web" or len(notice.text) > SPACE_TEXT:
-        raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
+    if len(notice.text) > SPACE_TEXT:
+        raise InvalidInput(f"Expected text up to {SPACE_TEXT} characters")
     token = os.getenv("SMARTNOTICE_HF_TOKEN", "").strip()
     if not token:
         raise ModelUnavailable("BamiBERT is not configured on this server.")
     with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
-        payload = _request(client, notice)
+        payload = _request(client, notice, authorize)
     logger.info("bamibert: space answered")
     return _annotation(notice, payload)

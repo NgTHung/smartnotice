@@ -4,7 +4,7 @@ Annotations need stable evidence so every extracted task can be checked against 
 
 The Pydantic models in [`src/schemas.py`](../src/schemas.py) define accepted fields. JSON Lines files use UTF-8, one object per line. Unknown schema fields fail validation.
 
-The [tracker API](tracker.md) uses these preparation and evidence rules for transient predictions. Its [OpenAPI contract](openapi.json) defines session objects separately from corpus annotations.
+The [tracker API](tracker.md) uses these preparation and evidence rules for its predictions. Its [OpenAPI contract](openapi.json) defines tracker requests and responses separately from corpus annotations.
 
 ## Trace a document
 
@@ -70,7 +70,7 @@ The LLM draft schema in `src/labeling/llm.py` contains quoted spans and events. 
 
 Real notices require a `ProviderApproval` JSONL row matching the prepared-text hash, document ID, provider, recorded reviewer/time, privacy clearance, and provider-use permission. The prepared privacy flag does not satisfy this requirement. The same file is the human review ledger: `privacy_cleared` on a row matching the current text hash admits a real notice to `export-tasks`, while provider transfer also needs `provider_use_approved` and the provider's name in `providers`, which can be empty for a privacy-only review. `export-tasks` holds uncleared real notices out of its output and refuses to write when none qualify. An invalid ledger row stops either command. `privacy-review-queue` lists uncleared real notices as `PrivacyReviewItem` JSONL containing the text, its hash, review counts, and a blank `approval` template. That template fails validation until a person completes it. The queue contains prepared text, so keep it private. The [LLM review procedure](llm-labeling.md) owns the approval and provider configuration steps.
 
-This approval covers the research corpus. The tracker handles notices that students submit, and it can send the prepared text of a public web notice to a provider to [write questions for a student](tracker.md#know-what-the-service-sends). The questions never become annotations or training data. The [application design](system-design-2026-12-22.md#process-notices-in-the-queue) also allows prepared mail to go to Hugging Face for task extraction, but no tracker route sends mail to a provider. Mail in the corpus needs the approval above.
+This approval covers the research corpus. The tracker handles notices that students submit, and it can send the prepared text of a public web notice to a provider to [write questions for a student](tracker.md#know-what-the-service-sends). The questions never become annotations or training data. The [paired mail upload route](#redacted-mail-from-paired-computers) uses prepared mail for task extraction under the tracker storage notice. Mail in the corpus still requires the approval above.
 
 `import-reviewed-labels` compares a human Label Studio export with the original prediction task file and current Notice text. Each exported task needs exactly one completed or canceled annotation and an identifiable pseudonymous/numeric reviewer. Successful imports produce canonical annotations plus `ReviewRecord` JSONL rows. Decisions distinguish matching content (`accepted`), valid differences (`edited`), and cancellation (`skipped`). Records bind the source text, original prediction, run ID, and final annotation hash. Skipped tasks produce no annotation. This exchange records assisted review; it does not establish independent human agreement or adjudication.
 
@@ -108,8 +108,9 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 Select `Use BamiBERT` in `Add notice` for public or invented web text, or in
 `School notices` for a public school page. For `POST /v1/notices`, set the strict
 boolean `use_bamibert` to `true` on a `kind: "web"` or `kind: "url"` request.
-Omitting the flag or passing `false` uses the local extractor. Mail, background
-polling and synthetic demo feeds stay on the local path.
+Omitting the flag or passing `false` uses the local extractor. Raw MIME imports
+through `POST /v1/notices`, background polling and synthetic demo feeds use the
+local path.
 
 ```json
 {
@@ -283,3 +284,75 @@ version used as the calendar sequence. Change summaries include `status_review`.
 Repeating the same evidence after a change elsewhere on the page keeps the
 confirmed status and dates. Opening the task alone only clears ordinary alerts.
 Eligibility decisions use the configured predictor.
+
+### Redacted mail from paired computers
+
+| Route | Credential | Request and success response |
+|---|---|---|
+| `POST /v1/agents/pairing-codes` | Account login token | 201 with `code` and `expires_in: 600`. Replaces the workspace's unused code. The workspace must have accepted `TERMS_VERSION` 2 and have fewer than five computers. |
+| `POST /v1/agents` | One-use code | Accepts `code` and `name`. Case, whitespace and hyphens in the code are ignored when matching. The request accepts code strings up to 20 characters and names of 1 to 40 characters without control characters. Returns 201 with `token` once. |
+| `GET /v1/agents` | Account login token | 200 with paired computers, oldest pairing first. Each has `id`, `name`, UTC `paired` and nullable UTC `last_upload`. |
+| `DELETE /v1/agents/{id}` | Account login token | 204 on revocation, or 404 `not_found` when the ID is absent or belongs to another account. |
+| `GET /v1/agent/status` | Agent bearer token | 200 with `name` and `deletes_on`. The date is in UTC and is null if expiry is more than 30 days away. |
+| `POST /v1/agent/notices` | Agent bearer token | Accepts one `MailUpload` and requires current storage terms. Returns 200 with the integer `changed`, including zero for a duplicate. |
+
+The exchange route counts up to 100 attempts per client address in a 15-minute
+window, including successful attempts. IPv6 uses one counter per /64. The route
+returns 401 `invalid_credentials` for a wrong, used or expired code and 429
+`too_many_attempts` after the address limit. A full workspace gets 409 `conflict`
+when it requests a code. A code request without a workspace returns 409
+`workspace_required`. A code request or upload with outdated terms returns 409
+`terms_outdated`. The status and upload routes return 401 `agent_revoked`
+for an invalid or revoked agent token. The upload route returns 409
+`agent_outdated` for a filter version below 4. Uploads with current terms and
+filter version count toward a rolling limit of 120 per account per hour, shared
+by its paired computers. The limit applies before the second privacy pass and
+extraction. HTTP 429 `rate_limited` includes `Retry-After` in seconds. Restarting
+the service clears the limit. See the [tracker error table](tracker.md#handle-errors).
+
+`MailUpload` accepts only the following fields.
+
+| Field | Contract |
+|---|---|
+| `text` | Prepared text of 1 to 16,000 Unicode code points. |
+| `redaction_count` | Nonnegative integer count reported by the agent's filter. |
+| `reference_date` | ISO date from the message header, or null. |
+| `stream` | 1 to 64 lowercase ASCII letters, digits, underscores or hyphens. The agent uses the first 32 hex digits of a keyed digest of the thread root, or of the message bytes if the root is missing. |
+| `parser_warnings` | Up to 20 codes. Each matches `^[a-z_]{1,64}(:[A-Z][A-Za-z0-9]{1,63})?$`. |
+| `filter_version` | Integer version of the agent's privacy filter. |
+
+The tracker applies a second privacy filter, adds its replacements to the
+reported count, and hashes the received UTF-8 text. Task offsets refer to the
+service-prepared text. `privacy_review_required` stays true. New notices go
+through the configured BamiBERT providers using the same request and fallback
+rules as [web imports](#optional-bamibert-web-imports). The service checks the
+pairing before each provider request, including fallback and result retrieval
+from the Space. A snapshot changes only while the account and pairing remain
+active in the transaction that saves it.
+
+Account database schema 3 adds `agents` and `pairing_codes`. The tables store
+SHA-256 hashes of the agent tokens and codes. The computer ID, name, pairing
+and upload times, and code expiry are stored as readable metadata. Opening a
+version 1 or 2 account database upgrades it to version 3. Deleting or expiring
+a workspace cascades to its pairings and unused code. A password reset or
+account disable clears both as well. Agent requests do not extend workspace
+retention. `last_upload` records when the request passed the pairing, terms and
+filter checks, the hourly limit and the concurrent-import check. It precedes
+extraction and duplicate detection.
+
+The agent's local state records the mail connector, target folder or label,
+start date, random `connection_id` and hashes of finished messages. The optional
+`confirmed` field stores the SHA-256 of the UTF-8 service address, bearer token
+and connection ID, separated by zero bytes, after the student confirms the upload.
+A missing digest requires confirmation. The Gmail credential includes the
+connection ID. Missing or mismatched IDs require disconnecting and reconnecting
+before preview or upload. Disconnect removes the matching credential and clears
+the local state under an operating system lock. The service address and token
+stay in the credential store.
+
+When two computers upload mail with the same received-text hash and reference
+date, the duplicate is skipped. If the second stream has no committed notice,
+the workspace links it to the stream that supplied the match. Later uploads use
+the matching stream for duplicate checks and task revisions. A stream with its
+own committed notices keeps its task history. The workspace saves up to 2,000 links in
+`stream_links` and drops the oldest first. Older snapshots load without links.

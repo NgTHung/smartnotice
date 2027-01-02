@@ -11,24 +11,26 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Protocol
 
-from .errors import AgentError, MailRejected
+from .errors import AgentError, MailRejected, SourceUnavailable
 from .messages import MAX_RAW_BYTES
 
 GMAIL_HOST = "imap.gmail.com"
 TIMEOUT_SECONDS = 30
 # strftime would translate the month names that IMAP expects in English.
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_GMAIL_BUSY = re.compile(r"\[(?:UNAVAILABLE|THROTTLED|INUSE|SERVERBUG|LIMIT)\]", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
 class MailItem:
     """Name one message by a hash and read its MIME bytes on demand.
 
-    `read` raises MailRejected for a message that cannot be read.
+    `read` raises MailRejected for message failures and SourceUnavailable for outages.
     """
 
     key: str
     read: Callable[[], bytes] = field(repr=False)
+    filename: str | None = None
 
 
 class MailSource(Protocol):
@@ -75,7 +77,7 @@ class FolderSource:
             if stat.st_mtime >= start:
                 files.append((stat.st_mtime_ns, path.name, stat.st_size, path))
         for modified, name, size, path in sorted(files):
-            yield MailItem(_key(name, size, modified), lambda path=path: self._read(path))
+            yield MailItem(_key(name, size, modified), lambda path=path: self._read(path), name)
 
     def total(self) -> int:
         """Count the .eml files, including those from before the start date."""
@@ -114,6 +116,11 @@ def encode_label(label: str) -> str:
     return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _check_gmail_busy(*responses: object) -> None:
+    if any(_GMAIL_BUSY.search(str(response)) for response in responses):
+        raise SourceUnavailable("Gmail is busy. Try again later") from None
+
+
 class GmailSource:
     """Read one Gmail label over IMAP with an app password.
 
@@ -144,19 +151,25 @@ class GmailSource:
             self._client = self._open()
             try:
                 self._client.login(self._address, self._password)
-            except imaplib.IMAP4.abort:
-                raise
-            except imaplib.IMAP4.error:
+            except imaplib.IMAP4.error as exc:
+                _check_gmail_busy(exc)
+                if isinstance(exc, imaplib.IMAP4.abort):
+                    raise
                 raise AgentError(
                     "Gmail refused the login. Check the address and the app password"
                 ) from None
-            status, data = self._client.select(mailbox, readonly=True)
+            try:
+                status, data = self._client.select(mailbox, readonly=True)
+            except imaplib.IMAP4.error as exc:
+                _check_gmail_busy(exc)
+                raise
             if status != "OK":
+                _check_gmail_busy(*data)
                 raise AgentError("Gmail has no such label, or it is hidden from IMAP")
             self._total = int(data[0] or 0)
         except (OSError, imaplib.IMAP4.error):
             self.__exit__()
-            raise AgentError("Could not reach Gmail. Try again later") from None
+            raise SourceUnavailable("Could not reach Gmail. Try again later") from None
         except AgentError:
             self.__exit__()
             raise
@@ -174,9 +187,9 @@ class GmailSource:
         try:
             status, data = self._client.uid(*args)
         except (OSError, imaplib.IMAP4.error):
-            raise AgentError("The connection to Gmail was lost. Try again later") from None
+            raise SourceUnavailable("The connection to Gmail was lost. Try again later") from None
         if status != "OK":
-            raise AgentError("Gmail refused to list or read the label. Try again later")
+            raise SourceUnavailable("Gmail refused to list or read the label. Try again later")
         return data
 
     def items(self) -> Iterator[MailItem]:

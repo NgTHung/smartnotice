@@ -1,6 +1,7 @@
 """Parse source dates and threads around the adapted Data Email MIME cleaner."""
 
 import re
+from codecs import BOM_UTF8
 from dataclasses import dataclass, field
 from datetime import date
 from email import policy
@@ -8,8 +9,11 @@ from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 
 from smartnotice.parsers.boilerplate import remove_boilerplate
+from smartnotice.parsers.envelope import has_complete_headers
 from smartnotice.parsers.mime import extract_content
 from smartnotice.parsers.thread import split_thread
+
+_EXPORT_BLANK_LINES = re.compile(rb"\A(?:[ \t]*(?:\r\n|\r|\n))+")
 
 
 class EmptyEmailBodyError(ValueError):
@@ -17,7 +21,7 @@ class EmptyEmailBodyError(ValueError):
 
 
 class MalformedHeaderError(ValueError):
-    """Report an address header that cannot be parsed, without exposing content."""
+    """Report headers that were cut off or cannot be parsed, without exposing content."""
 
 
 @dataclass
@@ -46,15 +50,20 @@ def parse_email(raw: bytes) -> tuple[str, date | None, str | None]:
     return parsed.text, parsed.reference_date, parsed.thread_key
 
 
-def parse_email_details(raw: bytes) -> ParsedEmail:
+def parse_email_details(raw: bytes, *, require_headers: bool = False) -> ParsedEmail:
     """Decode one contribution plus private metadata and safe MIME warning codes.
 
     Missing From headers are accepted. No text MIME body and an address header that
     cannot be parsed raise ValueError; quote-only messages have an empty contribution
     for the caller to reject. A Message-ID that cannot be parsed gives a warning and no
-    thread key. Other broken headers can raise LookupError.
+    thread key. Other broken headers can raise LookupError. With require_headers,
+    skip an export's UTF-8 BOM and leading blank lines and reject missing or cut off headers.
     """
+    if require_headers:
+        raw = _EXPORT_BLANK_LINES.sub(b"", raw.removeprefix(BOM_UTF8), count=1)
     message = BytesParser(policy=policy.default).parsebytes(raw)
+    if require_headers and not has_complete_headers(message):
+        raise MalformedHeaderError("Email headers are missing or were cut off")
     warnings: list[str] = []
     text = extract_content(message, warnings)
     if not text:
