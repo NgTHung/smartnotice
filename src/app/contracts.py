@@ -151,11 +151,20 @@ class UrlInput(Record):
     The server reads the page and derives the stream from its address, so submitting
     a changed page again revises its tasks. Set use_bamibert to send the redacted
     text to a configured BamiBERT host. The default uses the local extractor.
+    Automated submissions add worker_only, which refuses the notice instead of
+    spending the small quota of the Hugging Face Space.
     """
 
     kind: Literal["url"]
     use_bamibert: bool = Field(default=False, strict=True)
+    worker_only: bool = Field(default=False, strict=True)
     url: str = Field(min_length=1, max_length=2000)
+
+    @model_validator(mode="after")
+    def _worker_only_needs_bamibert(self):
+        if self.worker_only and not self.use_bamibert:
+            raise ValueError("worker_only requires use_bamibert")
+        return self
 
 
 NoticeInput = Annotated[WebInput | MailInput, Field(discriminator="kind")]
