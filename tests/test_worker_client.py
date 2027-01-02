@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from smartnotice.app import api as service
 from smartnotice.app import bamibert
 from smartnotice.app.clients import ClientLimit
+from smartnotice.modeling.event_extractor import build_payload
 
 WORKER = "http://100.64.0.1:8100"
 WORKER_TOKEN = "fake-worker-token"
@@ -361,6 +362,53 @@ def test_a_revision_from_the_other_host_keeps_the_task(client, upstreams):
     assert task["id"] == original["id"] and task["extractor"] == "bamibert-space"
     assert task["channel"] == ["Phòng đào tạo"] and task["due"] == "2026-12-24"
     assert len(worker) == 2 and [r.method for r in space] == ["POST", "GET"]
+
+
+def test_a_date_with_two_roles_keeps_the_deadline_for_review(client, upstreams):
+    configure, *_ = upstreams
+
+    def reply(*roles):
+        def respond(request):
+            text = json.loads(request.content)["text"]
+            start = text.index("/12/2026") - 2
+            action, day = (0, len("Nộp hồ sơ"), "ACTION"), (start, start + 10, "TIME")
+            links = {(action, day, role) for role in roles}
+            return httpx.Response(200, json=build_payload(text, None, {action, day}, links))
+
+        return respond
+
+    configure(reply("DEADLINE"))
+    (original,) = expand(client, _post(client, text="Nộp hồ sơ trước 30/12/2026."))["events"]
+    assert original["due"] == "2026-12-30" and not original["extraction_review"]
+    configure(reply("DEADLINE", "START"))
+    revised = _post(client, text="Nộp hồ sơ từ 31/12/2026.")
+    (task,) = expand(client, revised)["events"]
+    assert (task["id"], task["due"], task["start"]) == (original["id"], "2026-12-30", None)
+    assert task["extraction_review"] and set(task["review_dates"]) == {"due", "start"}
+    assert "removed" not in task["attention"]
+
+
+@pytest.mark.parametrize(
+    ("unset", "hosts", "limit"),
+    [
+        ((), ["worker", "space"], 16000),
+        (("SMARTNOTICE_HF_TOKEN",), ["worker"], 16000),
+        (("SMARTNOTICE_WORKER_URL", "SMARTNOTICE_WORKER_TOKEN"), ["space"], 12000),
+        (
+            ("SMARTNOTICE_WORKER_URL", "SMARTNOTICE_WORKER_TOKEN", "SMARTNOTICE_HF_TOKEN"),
+            [],
+            None,
+        ),
+    ],
+)
+def test_the_board_names_the_hosts_that_can_receive_text(
+    client, upstreams, monkeypatch, unset, hosts, limit
+):
+    for variable in unset:
+        monkeypatch.delenv(variable)
+    board = client.get("/v1/timeline").json()
+    assert (board["bamibert_hosts"], board["bamibert_text_limit"]) == (hosts, limit)
+    assert board["bamibert_available"] is bool(hosts)
 
 
 def test_space_refusal_after_worker_failure_reports_unavailability(client, upstreams):

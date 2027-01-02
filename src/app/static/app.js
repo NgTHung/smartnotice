@@ -718,10 +718,16 @@ $('#profile').onclick = () => run(async () => {
 
 const bamibertProgress = 'Extracting with BamiBERT. This can take a few minutes…';
 
+const bamibertHosts = {worker: 'a computer of the SmartNotice team', space: 'Hugging Face'};
+
 function bamibertOption() {
   const remote = Object.assign(el('input', ''), {type: 'checkbox', disabled: !board.bamibert_available});
+  const [first, fallback] = board.bamibert_hosts.map(host => bamibertHosts[host]);
   const text = board.bamibert_available
-    ? 'Use BamiBERT. The redacted text and the publication date go to a computer of the SmartNotice team. If it gives no usable answer, they also go to Hugging Face. Use this only for public or invented notices.'
+    ? 'Use BamiBERT. The redacted text and the publication date go to ' + first + '. ' +
+      (fallback ? 'If it gives no usable answer, they also go to ' + fallback + '. ' : '') +
+      'It reads up to ' + board.bamibert_text_limit.toLocaleString('en-GB') + ' characters. ' +
+      'Use this only for public or invented notices.'
     : 'BamiBERT is not configured on this server.';
   return {remote, label: el('label', '', remote, text)};
 }
@@ -737,7 +743,9 @@ $('#import').onclick = () => {
   const published = Object.assign(el('input',''), {type:'date'});
   const demoText = text.value;
   const example = 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.';
+  const limit = text.maxLength;
   remote.onchange = () => {
+    text.maxLength = remote.checked ? board.bamibert_text_limit : limit;
     if (text.value === (remote.checked ? demoText : example)) text.value = remote.checked ? example : demoText;
   };
   const allowed = loggedIn() && service.checklists

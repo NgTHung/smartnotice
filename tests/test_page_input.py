@@ -415,6 +415,90 @@ def test_a_returning_page_revises_tasks_across_extractors(
     assert repeated.status_code == 200 and repeated.json() == board | {"changed": []}
 
 
+def shorten_actions(extract, length):
+    """Return the extractor with every ACTION span cut to its first characters."""
+
+    def shortened(notice):
+        annotation = extract(notice)
+        spans = [
+            s.model_copy(update={"end": s.start + length, "text": s.text[:length]})
+            if s.label == "ACTION"
+            else s
+            for s in annotation.spans
+        ]
+        return annotation.model_copy(update={"spans": spans})
+
+    return shortened
+
+
+@pytest.mark.parametrize("first_remote", [False, True])
+def test_a_returning_page_revises_its_task_despite_another_action_span(
+    site, client, monkeypatch, worker, first_remote
+):
+    monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
+    monkeypatch.setattr(
+        api, "extract_worker", shorten_actions(api.extract_worker, len("Nộp hồ sơ"))
+    )
+    headers = bearer(client)
+
+    def read(day, remote):
+        site.pages["/bai-viet/a"] = article(BODY.replace("30/12", day))
+        body = {"kind": "url", "url": URL, "use_bamibert": remote}
+        response = client.post("/v1/notices", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    (task,) = read("30/12", first_remote)["events"]
+    read("31/12", first_remote)
+    done = {"version": 2, "status": "done"}
+    client.patch(f"/v1/events/{task['id']}", json=done, headers=headers)
+
+    board = read("30/12", not first_remote)
+    (current,) = board["events"]
+    assert (current["id"], current["due"], current["status"]) == (task["id"], "2026-12-30", "done")
+    detail = client.get(f"/v1/events/{task['id']}", headers=headers).json()
+    assert [c["kind"] for c in detail["changes"]] == ["created", "revised", "edited", "revised"]
+    # Both wordings now name the task, so a later version cannot split it.
+    (later,) = read("29/12", not first_remote)["events"]
+    assert (later["id"], later["due"]) == (task["id"], "2026-12-29")
+
+
+def test_a_returning_page_with_an_ambiguous_action_span_does_not_guess(
+    site, client, monkeypatch, worker
+):
+    monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
+    headers = bearer(client)
+    page = "Nộp hồ sơ A, nộp hồ sơ B | K24 | Hạn 30/12/2026"
+    first, second = "Nộp hồ sơ A", "nộp hồ sơ B"
+
+    def both(notice):
+        annotation = extract_demo(notice)
+        (action,) = [s for s in annotation.spans if s.label == "ACTION"]
+        (event,) = annotation.events
+        rows = [(f"x{i}", notice.text.index(text), text) for i, text in enumerate((first, second))]
+        spans = [
+            action.model_copy(update={"span_id": i, "start": at, "end": at + len(t), "text": t})
+            for i, at, t in rows
+        ]
+        events = [event.model_copy(update={"event_id": i, "action_span_id": i}) for i, _, _ in rows]
+        kept = [s for s in annotation.spans if s.label != "ACTION"]
+        update = {"annotator_id": "bamibert-space", "spans": spans + kept, "events": events}
+        return annotation.model_copy(update=update)
+
+    monkeypatch.setattr(api, "extract_worker", both)
+    for day, remote in (("30/12", True), ("31/12", True), ("30/12", False)):
+        site.pages["/bai-viet/a"] = article(page.replace("30/12", day))
+        body = {"kind": "url", "url": URL, "use_bamibert": remote}
+        response = client.post("/v1/notices", json=body, headers=headers)
+        assert response.status_code == 200, response.text
+    dues = {t["action"]: t["due"] for t in response.json()["events"]}
+    assert dues == {
+        first: "2026-12-31",
+        second: "2026-12-31",
+        "Nộp hồ sơ A, nộp hồ sơ B": "2026-12-30",
+    }
+
+
 def test_an_extractor_switch_on_an_unchanged_page_keeps_its_task(client, worker):
     headers = bearer(client)
     original = submit(client, headers=headers)
