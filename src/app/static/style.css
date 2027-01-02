@@ -1825,6 +1825,15 @@ footer {
 .mailbox .sectionTitle {
   margin: 22px 0 10px;
 }
+.mailbox > .list {
+  padding: 10px 20px;
+}
+.mailbox > .list .item {
+  display: flex;
+  align-items: center;
+  min-height: auto;
+  padding: 10px;
+}
 .attention { margin-bottom: 26px; }
 .noticeHeading { margin: 18px 0 12px; }
 .noticeHeading h2 { margin: 0; flex-wrap: wrap; }
@@ -1895,7 +1904,7 @@ footer {
   position: relative;
   min-height: 60px;
   gap: 8px;
-  padding: 10px 0;
+  padding: 10px;
 }
 .noticeSteps .item::before,
 .noticeSteps .item::after {
@@ -2102,6 +2111,10 @@ summary {
 }
 .history:target,
 .history.selected {
+  margin-inline: -10px;
+  padding-inline: 10px;
+  border-radius: 12px;
+  border-bottom-color: transparent;
   background: var(--sky);
 }
 .original,
