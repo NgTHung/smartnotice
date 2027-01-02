@@ -1,4 +1,4 @@
-import { btn, el, dialog, icon, days, labels, show, sources, sourceIcons, badge, statusButtons } from './ui.js';
+import { btn, el, dialog, icon, noticeLink, days, labels, show, sources, sourceIcons, badge, statusButtons } from './ui.js';
 import { bindPickers } from './picker.js';
 import {
   fmt,
@@ -14,6 +14,7 @@ import {
   alerts,
   schoolStatus,
   dateKeys,
+  dateNames,
   timestamp,
   canMerge,
 } from './model.js';
@@ -119,7 +120,6 @@ function sourcePanel(e) {
  <h2>${esc(source.subject)}</h2>${source.sender ? '<small>' + esc(source.sender) + ' · ' + esc(source.received) + '</small>' : ''}
  <div class="bodyText">${e.task ? evidence(e.task) : highlightedText(source)}</div></article>`;
 }
-const dateNames = { due: 'Hạn chót', start: 'Bắt đầu', event_date: 'Diễn ra' };
 
 function sourceFacts(task) {
   const facts = [
@@ -152,10 +152,23 @@ function sourceFacts(task) {
   );
 }
 
+// A merged task can come from several pages. The current notice is the one to check.
+function currentPage(task) {
+  const url = task.page_urls?.[task.notice_stream];
+  return url ? noticeLink(url, 'Mở trang gốc', 'open') : '';
+}
+function sourceLinks(task) {
+  const others = Object.entries(task?.page_urls || {})
+    .filter(([stream]) => stream !== task.notice_stream)
+    .map(([, url]) => noticeLink(url, 'Mở trang của thông báo đã gộp', 'open'));
+  const links = [task && currentPage(task), ...others].filter(Boolean);
+  return links.length ? '<div class="pageLinks">' + links.join('') + '</div>' : '';
+}
 function disclosure(e) {
   const source = e.notice;
   if (!source) return '';
-  return `<details class="notice"><summary>${icon('book')}Xem nội dung thông báo${icon('down')}</summary>
+  const name = e.src === 0 ? 'thông báo' : 'email';
+  return `${sourceLinks(e.task)}<details class="notice"><summary>${icon('book')}Xem nội dung ${name}${icon('down')}</summary>
  <div class="noticeText">${e.task ? evidence(e.task) : highlightedText(source)}</div>
  ${e.task ? sourceFacts(e.task) : ''}
  <small>${sourceName(e)}${e.corrected ? ' · Nội dung nguồn được giữ nguyên' : ''}</small></details>`;
@@ -164,6 +177,7 @@ function sourceName(e) {
   if (!e.task) return 'Nội dung email đã nhập';
   return (
     'Nội dung đã xử lý' +
+    (e.task.source === 'email' ? ' · Đã tự động lọc thông tin cá nhân' : '') +
     (e.task.synthetic ? ' · Dữ liệu mẫu' : '') +
     (e.task.privacy_review_required ? ' · Cần duyệt riêng tư' : '')
   );
@@ -354,6 +368,7 @@ function extractionReview(task) {
   const status = task.status_review ? `<section class="hint">
     <b>Xác minh trạng thái</b>
     <p>BamiBERT không xác định được sự kiện có bị hoãn hoặc hủy. Hãy đối chiếu thông báo gốc rồi chọn trạng thái trường đã xác nhận.</p>
+    ${currentPage(task)}
     <div class="syncActions">${['scheduled', 'postponed', 'cancelled'].map(value =>
       btn('verify:' + value, schoolStatus[value], 'box')).join('')}</div></section>` : '';
   if (!task.extraction_review) return status;
@@ -364,20 +379,37 @@ function extractionReview(task) {
     <p class="alert" role="alert"></p></form>`);
   return status + `<section class="hint"><b>Ngày mâu thuẫn</b>
     <p>Đối chiếu từng mốc với thông báo gốc. Xác nhận ngày đang hiển thị, chọn ngày khác hoặc xác nhận không có ngày.</p>
+    ${currentPage(task)}
     ${dates.join('')}</section>`;
+}
+
+function dateFacts(e) {
+  const row = (label, day, note = '') => {
+    const date = day ? days[weekday(day)] + ', ' + fmt(day) : 'Chưa rõ ngày';
+    return `<dt>${icon('clock')}${label}</dt><dd>${date}${note ? '<small>' + esc(note) + '</small>' : ''}</dd>`;
+  };
+  if (!e.task) return row('Thời gian', e.day, timeLabel(e));
+  return ['start', 'event_date', 'due']
+    .filter(key => e.task[key])
+    .map(key => {
+      const primary = key === dateKeys[e.kind];
+      const hours = primary && e.from ? e.from + (e.to ? ' – ' + e.to : '') : '';
+      const edited = !primary && e.task.edited.includes(key) ? 'Đã sửa' : '';
+      return row(dateNames[key], localDate(e.task[key]), hours || edited);
+    })
+    .join('') || row('Thời gian', null);
 }
 
 export function detail(e, changes, submit, seq) {
   const task = e.task, personal = !task;
-  const date = e.day ? days[weekday(e.day)] + ', ' + fmt(e.day) : 'Chưa rõ ngày';
-  const time = timeLabel(e);
   const location = personal ? e.where : mailLocation(e);
   show(
     `<span class="tag e${e.cat}">${icon(sourceIcons[e.src])}${sources[e.src]}</span>`,
     `
  <h2>${esc(e.title)}</h2>
+ ${disclosure(e)}
  <dl class="facts"><dt>${icon('flag')}Hoạt động chính</dt><dd>${esc(e.action)}</dd>
- <dt>${icon('clock')}Thời gian</dt><dd>${date}<small>${time}</small></dd>
+ ${dateFacts(e)}
  <dt>${icon('pin')}Vị trí</dt><dd>${esc(location || 'Chưa rõ vị trí')}</dd>
  ${!personal && e.where ? '<dt>' + icon('web') + 'Kênh</dt><dd>' + esc(e.where) + '</dd>' : ''}
  ${e.series ? '<dt>' + icon('repeat') + 'Lặp lại</dt><dd>Hằng tuần đến ' + fmt(e.until) + '</dd>' : ''}</dl>
@@ -391,18 +423,6 @@ export function detail(e, changes, submit, seq) {
      : [schoolStatus[task.source_status], task.status_text].filter(Boolean).join(' · ')
  ) + '</p>' : ''}
  ${alerts(task) ? '<p class="hint">' + esc(alerts(task)) + '</p>' : ''}
- ${Object.entries(dateNames)
-   .filter(([k]) => task[k] && k !== dateKeys[e.kind])
-   .map(
-     ([k, label]) =>
-       '<small>' +
-       label +
-       ' · ' +
-       fmt(localDate(task[k])) +
-       (task.edited.includes(k) ? ' · Đã sửa' : '') +
-       '</small>'
-   )
-   .join('')}
  <div class="spread">${badge(e)}<small>${esc(e.who)}</small></div>
  <small>${task.decision.provider === 'demo-rules' ? 'Quy tắc minh họa' : esc(task.decision.provider)}${task.decision.confidence == null ? '' : ' · Độ tin cậy phân loại ' + (task.decision.confidence * 100).toFixed(1) + '%'} · ${statusText[task.status]}${task.inferred ? ' · Năm suy ra' : ''}${task.edited.includes(dateKeys[e.kind]) ? ' · Bạn đã sửa ngày' : ''}</small>
  ${e.condition ? '<p class="hint">' + esc(e.condition) + '</p>' : ''}
@@ -410,7 +430,6 @@ export function detail(e, changes, submit, seq) {
  `
  }
  ${e.corrected ? '<div class="row mailMark">' + icon('check') + 'Bạn đã cập nhật chi tiết trong phiên</div>' : ''}
- ${disclosure(e)}
  ${task ? extractionReview(task) : ''}
  ${task?.basis.map(basis => '<details class="notice"><summary>Thông báo trước đó</summary><div class="noticeText">' + evidence(basis) + '</div></details>').join('') || ''}
  ${task?.suggestion ? '<div class="hint">Thông báo này cập nhật “' + esc(task.suggestion.action) + '”? Gộp để áp dụng thay đổi và giữ lịch sử cả hai việc.<div class="syncActions">' + btn('merge:' + e.id, 'Gộp thông báo', 'primary') + btn('separate:' + e.id, 'Giữ riêng', 'box') + '</div></div>' : ''}

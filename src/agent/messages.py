@@ -2,9 +2,11 @@
 
 import hashlib
 import hmac
+import os
 import re
 
 from smartnotice.app.contracts import MAX_TEXT, MailUpload
+from smartnotice.app.extraction import prepare_title
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.preprocessing.pipeline import prepare_text
 from smartnotice.preprocessing.privacy import FILTER_VERSION, PrivacyRules
@@ -14,6 +16,11 @@ from .errors import MailRejected
 MAX_RAW_BYTES = 25 * 1024 * 1024
 # Mail programs break base64 into lines of 76 characters.
 _BASE64_LINES = re.compile(r"^[A-Za-z0-9+/]{76}\n[A-Za-z0-9+/]+={0,2}$", re.MULTILINE)
+
+
+def send_mail_title() -> bool:
+    """Return whether this agent requests consent to include redacted subjects."""
+    return os.getenv("SMARTNOTICE_SEND_MAIL_TITLE") == "1"
 
 
 def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
@@ -41,6 +48,7 @@ def prepare_upload(raw: bytes, stream_key: bytes) -> MailUpload:
     root = message.thread_key.encode("utf-8", "surrogateescape") if message.thread_key else raw
     return MailUpload(
         text=text,
+        notice_title=(prepare_title(message.subject, privacy) if send_mail_title() else None),
         redaction_count=count,
         reference_date=message.reference_date,
         stream=hmac.new(stream_key, root, hashlib.sha256).hexdigest()[:32],

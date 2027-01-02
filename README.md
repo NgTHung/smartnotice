@@ -56,6 +56,14 @@ uv run smartnotice privacy-review-queue
 
 The URL above illustrates the command syntax. Choose a verified public notice and its actual selector before collection. The collector fetches explicit URLs; it does not discover links.
 
+For a reviewed curated snapshot, freeze grouped 65/15/20 assignments and reserve a separate web holdout:
+
+```powershell
+uv run python tools/freeze_curated_split.py --input path/to/reviewed-snapshot --output data/processed/frozen-v1
+```
+
+Use `--previous data/processed/frozen-v1` with a cumulative reviewed snapshot and a new output directory when adding documents. Follow the [split procedure](docs/data-splitting.md) for input review, stratification, gold-test preparation and extensions.
+
 Preparation retains redacted URLs in `text` and copies them to `attachments`. To configure identifiers and reviewed public contacts, copy [the empty privacy template](config/privacy_rules.example.json) into private storage and pass it explicitly:
 
 ```powershell
@@ -88,6 +96,10 @@ uv run smartnotice suggest-labels --notices data/interim/demo/notices.jsonl --do
 
 Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/llm-labeling.md) explains `.env` configuration, batch selection, real-data approval, Label Studio review, and verified import with `import-reviewed-labels`.
 
+## Train the models
+
+The [training guide](docs/training.md) lists the code, evaluation and environment for every model in the report.
+
 ## Train span candidate filters
 
 Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It tunes Logistic Regression, Random Forest and LightGBM with grouped cross-validation inside train, refits them on train, and records validation predictions and metrics at the selected thresholds. Add `--development-folds 5` to tune with grouped K-fold on train plus validation and refit on both. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
@@ -99,6 +111,33 @@ uv run --extra ml smartnotice-candidates predict --models reports/generated/cand
 ```
 
 Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for Logistic Regression, Random Forest and LightGBM without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
+
+## Train the applicability model
+
+Run grouped cross-validation with pairs from the train and validation splits.
+
+```powershell
+uv run --extra ml smartnotice train-applicability --pairs path/to/train-validation-pairs.jsonl --notices path/to/notices.jsonl --assignments path/to/assignments.jsonl --audience-source human --audience-annotations path/to/events.jsonl
+```
+
+LightGBM is the default. Add `--model logreg` to run multinomial logistic regression on the same features and folds. `--fit-final` saves `model.txt` for LightGBM or `model.json` for logistic regression.
+
+Use the prepared notices and reviewed assignments for the pair snapshot. Use `--audience-source predicted` with aligned predicted annotations or `--audience-source none` for event text alone. Compare source mixes with `--train-sources`, sample nested web groups with `--learning-curve`, and toggle the feature blocks with `--no-tfidf` and `--no-source-feature`. The [data contract](docs/interface.md#train-applicability-features) defines the saved artifacts and how to read their silver-label scores.
+
+## Train BamiBERT on the LightGBM reference folds
+
+Rebuild the shared sample from the local v3.3 release. The recovery script verifies the exact 93,650 pairs and the five group folds per seed against the report. Keep the generated data in private workspace storage. [Ref50 data and runtime contract](docs/interface.md#train-bamibert-on-the-lightgbm-reference-folds)
+
+~~~powershell
+uv run --locked --extra ml python tools/recover_bamibert_ref50.py --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --output data/processed/applicability-v3_3-ref50-seed42
+~~~
+
+After setting up the pinned local checkpoint and a CUDA runtime, run training on all fit pairs in each of the 15 folds.
+
+~~~powershell
+uv run --no-sync --offline --cache-dir .uv-cache python tools/train_bamibert_ref50.py --split-dir data/annotations/split_65_15_20_v3_3_2026-11-15 --snapshot data/processed/applicability-v3_3-ref50-seed42 --checkpoint tmp/bamibert-checkpoint --output reports/generated/applicability/ref50-bamibert-cv
+uv run --no-sync --offline --cache-dir .uv-cache python tools/score_bamibert_ref50.py --snapshot data/processed/applicability-v3_3-ref50-seed42 --run reports/generated/applicability/ref50-bamibert-cv
+~~~
 
 ## Find the files
 
@@ -113,7 +152,8 @@ Add `--tune-thresholds-on-validation` to `train` to select the thresholds that m
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |
 | `src/labeling/` | Annotation validation, Label Studio exchange, and audience rules |
-| `src/modeling/` | Audience cues, applicability features, and packaged model loading |
+| `src/modeling/` | Extraction and applicability models: features, training, metrics, and packaged model loading |
+| `notebook/bamibert pipeline test/` | BamiBERT extraction experiments with aggregate scores and reports |
 | `src/app/` | Tracker API, dashboard, timeline, accounts, and source polling |
 | `notebooks/01_data_quality.ipynb` | Missing dates, privacy review, duplicates, and split checks |
 | `notebooks/02_eda.ipynb` | Email/web lengths, sentence counts, and date expressions |

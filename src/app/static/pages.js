@@ -1,4 +1,4 @@
-import { bamibertNotice, bamibertOption, btn, el, icon, show, sources } from './ui.js';
+import { bamibertNotice, bamibertOption, btn, el, icon, noticeLink, show, sources, sourceIcons } from './ui.js';
 import { loggedIn, request } from './api.js';
 import { bindPickers } from './picker.js';
 import {
@@ -7,18 +7,40 @@ import {
   alerts,
   esc,
   fmt,
+  groupByNotice,
+  noticeKey,
   localDate,
   reviewQueue,
   sourceSummary,
   timestamp,
 } from './model.js';
 import { item, reviewItem } from './schedule.js';
-export function inbox(events, changes) {
+function noticeCard(group, key, review, expanded) {
+  const { task, src } = group[0];
+  const titles = [...new Set(group.map(e => e.title))];
+  const title = task.notice_title?.trim() || titles.slice(0, 2).join(' · ') + (titles.length > 2 ? '…' : '');
+  const meta = [sources[src], task.reference_date && fmt(localDate(task.reference_date)),
+    group.length + ' hoạt động'].filter(Boolean).join(' · ');
+  return `<details class="card noticeGroup" data-notice="${esc(key)}"${expanded ? ' open' : ''}>
+    <summary><span class="noticeIcon">${icon(sourceIcons[src])}</span>
+      <span class="fill"><strong>${esc(title)}</strong><small>${esc(meta)}</small></span>
+      <span class="noticeToggle"><span>Mở rộng</span><span>Thu gọn</span>${icon('down')}</span>
+    </summary>
+    <div class="noticeBody"><div class="noticeCaption">${review ? 'Hoạt động cần kiểm tra' : 'Hoạt động được trích xuất'}</div>
+      <div class="noticeSteps">${group.map(e => review ? reviewItem(e) : item(e)).join('')}</div>
+    </div>
+  </details>`;
+}
+
+export function inbox(events, changes, expanded = new Map()) {
   const groups = reviewQueue(events);
+  const all = groupByNotice(events);
   const count = groups.flat().length;
-  const queue = groups
-    .map((group) => '<div>' + group.map((e) => reviewItem(e)).join('') + '</div>')
-    .join('');
+  const cards = (list, section) => list.map((group, index) => {
+    const key = section + ':' + noticeKey(group[0].task);
+    const initial = index === 0 && (section === 'review' || !count);
+    return noticeCard(group, key, section === 'review', expanded.get(key) ?? initial);
+  }).join('');
   const rows = changes
     .slice()
     .reverse()
@@ -53,15 +75,14 @@ export function inbox(events, changes) {
       );
     });
   return `<div class="wide mailbox"><h1>Hộp tin</h1>
- ${queue ? '<section class="card attention"><div class="spread"><h2 class="row">Cần chú ý <span class="counter">' + count + '</span></h2><span>Sự kiện cần kiểm tra</span></div><div class="items">' + queue + '</div></section>' : '<section class="card row clearInbox">' + icon('check') + 'Không có sự kiện cần kiểm tra</section>'}
+ ${count ? `<section class="attention"><div class="spread noticeHeading">
+   <h2 class="row">Cần chú ý <span class="counter">${count} hoạt động</span></h2>
+   <small>${groups.length} thông báo</small></div>${cards(groups, 'review')}</section>`
+   : '<section class="card row clearInbox">' + icon('check') + 'Không có sự kiện cần kiểm tra</section>'}
  ${rows.length ? '<h2 class="sectionTitle">Thay đổi gần đây</h2><div class="card list">' + rows.join('') + '</div>' : ''}
- <div class="spread"><h3>Tất cả thông báo</h3>${btn('search', icon('search') + 'Tìm kiếm', 'link')}</div><br>
- <div class="card list">${
-   events
-     .filter((e) => e.task)
-     .map((e) => item(e))
-     .join('') || '<p class="empty">Chưa có thông báo</p>'
- }</div></div>`;
+ <section><div class="spread noticeHeading"><h2 class="row">Tất cả thông báo <span class="counter">${all.length}</span></h2>
+ ${btn('search', icon('search') + 'Tìm kiếm', 'link')}</div>
+ ${cards(all, 'all') || '<p class="card empty">Chưa có thông báo</p>'}</section></div>`;
 }
 function sourceCard(board, source, index) {
   const { imported, sample, last, pending } = sourceSummary(board, source);
@@ -95,12 +116,6 @@ const schoolStates = {
   stale: 'Chưa cập nhật được, đang hiển thị tin cũ',
   blocked: 'Trang trường không cho phép thu thập tự động',
 };
-
-function noticeLink(url, title) {
-  const link = new URL(url);
-  if (!['https:', 'http:'].includes(link.protocol)) return esc(title);
-  return `<a href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a>`;
-}
 
 function schoolNotice(notice) {
   const facts = notice.published ? ['Ngày đăng ' + fmt(localDate(notice.published))] : [];
@@ -199,9 +214,7 @@ export async function schoolNotices(submit, board) {
 }
 
 export function feeds(board, automatic, lastCheck) {
-  return `<div class="wide sources"><div class="spread row"><h1>Nguồn tin</h1>
- <div class="row">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
- ${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div></div>
+  return `<div class="wide sources"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div>
  <section class="card panelBox">
  <div class="spread">
  <div><label class="row"><input id="automatic" class="check" type="checkbox" ${automatic ? 'checked' : ''}>Tự cập nhật lịch</label>
@@ -209,5 +222,6 @@ export function feeds(board, automatic, lastCheck) {
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
+ <div class="actions">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}</div>
  </section></div>`;
 }

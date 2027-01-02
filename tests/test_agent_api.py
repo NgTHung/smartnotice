@@ -237,6 +237,18 @@ def upload(**changes):
     } | changes
 
 
+def test_agent_title_is_filtered_separately_from_extraction(client, reads):
+    owner = join(client)
+    agent = pair(client, owner)
+    data = upload(notice_title="Đăng ký học phần test@example.invalid")
+    response = client.post("/v1/agent/notices", json=data, headers=agent)
+    assert response.json() == {"changed": 1}
+    (task,) = board(client, owner)["events"]
+    assert task["notice_title"].startswith("Đăng ký học phần")
+    assert "example.invalid" not in task["notice_title"]
+    assert task["text"] == data["text"]
+
+
 def test_mail_becomes_a_task_once(client, reads):
     owner = join(client)
     agent = pair(client, owner)

@@ -140,3 +140,44 @@ def test_html_excludes_view_counter_inside_article():
 )
 def test_a_date_with_a_cue_is_normalized(value, expected):
     assert normalize_time_evidence(value, date(2026, 12, 1)) == expected
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("09g00, 28/04/26", date(2026, 4, 28)),
+        ("21g00, 13/05/26", date(2026, 5, 13)),
+        ("Cột 1: 09g00, 28/04/26; Cột 2:", date(2026, 4, 28)),
+        ("; Cột 2: 11/12/2026", date(2026, 12, 11)),
+        ("Cột 2: ngày 28/04/26", date(2026, 4, 28)),
+        ("Cột 1: từ 9h ngày 10/12/2026", date(2026, 12, 10)),
+        ("Cột 1:10/12/2026", date(2026, 12, 10)),
+        ("09g00, 28/04/26; Cột", date(2026, 4, 28)),
+        ("1: 10/12/26; 2:", date(2026, 12, 10)),
+        ("Cột 1: sau ngày 10/12/2026", None),
+        ("1: 10/12/26; 2: 11/12/26", None),
+        ("11/12/26; 2", None),
+        ("Cột 1: 10/12/26; Cột 2: 12h00", None),
+        ("01/02/26 và 03/02/26", None),
+        ("28/04/26 09:00", date(2026, 4, 28)),
+        ("28.04.2026", date(2026, 4, 28)),
+        ("28-04-2026", date(2026, 4, 28)),
+        ("2026-04-28", None),
+        ("tháng 01/26", None),
+        ("1: 25/08/2026", date(2026, 8, 25)),
+        ("10/12/2026; Cột 2", date(2026, 12, 10)),
+        ("29/02/00", date(2000, 2, 29)),
+        ("31/12/49", date(2049, 12, 31)),
+        ("01/01/50", None),
+        ("29/02/26", None),
+        ("1: 04", None),
+        ("Mã 1: 10/12/2026", None),
+        ("10/12/26; Cột 2: 11/12/26", None),
+        ("10/12/26; Cột 2: 11", None),
+        ("10/12/26; Cột 2: K24", None),
+        ("10-12/11/26", None),
+        ("01/02/26/27", None),
+    ],
+)
+def test_time_evidence_with_table_fragments(value, expected):
+    assert normalize_time_evidence(value) == (expected, False)

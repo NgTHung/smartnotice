@@ -12,8 +12,11 @@ from boards import expand
 from fastapi.testclient import TestClient
 from smartnotice.app import api, web_feed
 from smartnotice.app.api import create_app
+from smartnotice.app.contracts import Merge, Snapshot
+from smartnotice.app.decisions import demo_decision
 from smartnotice.app.errors import WorkerUnavailable
 from smartnotice.app.extraction import extract_demo
+from smartnotice.app.timeline import Timeline
 from smartnotice.app.web_feed import WebFeed
 from smartnotice.collectors.sources import SOURCES, page_url
 
@@ -105,6 +108,7 @@ def test_a_page_of_a_followed_source_creates_a_task(client):
     response = submit(client)
     assert response.status_code == 200, response.text
     (task,) = response.json()["events"]
+    assert task["notice_title"] == TITLE
     assert (task["action"], task["due"]) == ("Nộp hồ sơ học bổng", "2026-12-30")
 
 
@@ -141,10 +145,98 @@ def test_the_unverified_page_date_does_not_resolve_a_year(site, client):
     assert task["due"] is None
 
 
+def page_urls(client, headers):
+    """Return the saved page addresses of the only task."""
+    (task,) = client.get("/v1/timeline", headers=headers).json()["events"]
+    detail = client.get("/v1/events/" + task["id"], headers=headers).json()
+    return detail["page_urls"], detail["task"]
+
+
+def test_a_task_links_to_the_page_it_came_from(client):
+    headers = bearer(client)
+    submit(client, URL + "?utm_source=mail#top", headers)
+    urls, task = page_urls(client, headers)
+    assert urls == {task["notice_stream"]: URL}
+
+
+def test_a_redirected_page_links_to_its_final_address(site, client):
+    site.pages["/bai-viet/old"] = httpx.Response(301, headers={"location": URL})
+    headers = bearer(client)
+    submit(client, ROOT + "/bai-viet/old", headers)
+    urls, _ = page_urls(client, headers)
+    assert list(urls.values()) == [URL]
+
+
+def test_pasted_text_has_no_page_link(client):
+    headers = bearer(client)
+    body = {"kind": "web", "stream": "course", "text": BODY}
+    assert client.post("/v1/notices", json=body, headers=headers).status_code == 200
+    assert page_urls(client, headers)[0] == {}
+
+
+def forget_links(monkeypatch):
+    """Save tasks as a version without page links did."""
+    monkeypatch.setattr(Timeline, "link_page", lambda *_: [])
+
+
+def test_adding_an_unchanged_page_again_links_an_older_task(client, monkeypatch):
+    headers = bearer(client)
+    with monkeypatch.context() as older:
+        forget_links(older)
+        submit(client, headers=headers)
+    assert page_urls(client, headers)[0] == {}
+    board = submit(client, headers=headers).json()
+    urls, task = page_urls(client, headers)
+    assert list(urls.values()) == [URL]
+    assert task["version"] == 1 and board["changed"] == [task["id"]]
+    assert submit(client, headers=headers).json()["changed"] == []
+
+
+def test_a_listed_page_links_an_older_task(feed, client, monkeypatch):
+    headers = bearer(client)
+    forget_links(monkeypatch)
+    submit(client, headers=headers)
+    feed.poll(NAME)
+    assert list(page_urls(client, headers)[0].values()) == [URL]
+
+
+def test_page_links_follow_merges_restarts_and_removal(site, feed, fast):
+    site.pages["/bai-viet/b"] = article(BODY.replace("30/12", "28/12"))
+    tracker = Timeline(demo_decision)
+    pages = [feed.read_page(ROOT + "/bai-viet/" + name, "client") for name in "ab"]
+    for page in pages:
+        tracker.commit(page.stream, page.notice, extract_demo(page.notice))
+        tracker.link_page(page.stream, page.url)
+    first, second = tracker.events.values()
+    tracker.merge(second.id, Merge(version=1, into=first.id))
+    state = tracker.snapshot().model_dump_json()
+    tracker = Timeline.restore(Snapshot.model_validate_json(state), demo_decision)
+    assert tracker.detail(first.id).page_urls == {page.stream: page.url for page in pages}
+
+    tracker.remove(first.id, tracker.events[first.id].version)
+    assert tracker.page_urls == {}
+    assert tracker.link_page(pages[0].stream, pages[0].url) == []
+
+
 def test_the_notice_stays_in_the_workspace_that_submitted_it(client):
     mine, other = bearer(client), bearer(client)
     assert len(submit(client, headers=mine).json()["events"]) == 1
     assert client.get("/v1/timeline", headers=other).json()["events"] == []
+
+
+def test_title_only_update_keeps_the_action(site, client, monkeypatch):
+    monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
+    headers = bearer(client)
+    with monkeypatch.context() as older:
+        forget_links(older)
+        first = submit(client, headers=headers).json()["events"][0]
+    site.pages["/bai-viet/a"] = article(title="Học bổng mới")
+    board = submit(client, headers=headers).json()
+    (updated,) = board["events"]
+    assert board["changed"] == [first["id"]]
+    assert list(page_urls(client, headers)[0].values()) == [URL]
+    assert updated["id"] == first["id"]
+    assert updated["notice_title"] == "Học bổng mới"
 
 
 def test_a_changed_page_revises_the_task(site, client, monkeypatch):

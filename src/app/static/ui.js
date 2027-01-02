@@ -25,6 +25,7 @@ const paths = {
   book: 'M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5Q16 3 12 6v14',
   award: 'M18 9a6 6 0 1 1-12 0 6 6 0 1 1 12 0M8 14l-1 8 5-3 5 3-1-8',
   wallet: 'M20 9V7H6a2 2 0 0 1 0-4h11v4M4 5v14q0 2 2 2h14v-5m1-5h-5a2.5 2.5 0 0 0 0 5h5z',
+  open: 'M14 4h6v6m0-6-9 9M18 13v5q0 2-2 2H6q-2 0-2-2V8q0-2 2-2h5',
   flag: 'M5 22V4c5-5 9 5 15 0v10c-6 5-10-5-15 0',
   question:
     'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9.5 9a2.6 2.6 0 1 1 4 2.3q-1.5.8-1.5 2.2M12 16.6v.1',
@@ -82,6 +83,11 @@ const views = ['Tháng', 'Tuần', 'Ngày', 'Danh sách'],
 const days = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
 const el = (s) => document.querySelector(s),
   dialog = el('dialog');
+export function noticeLink(url, title, symbol = '') {
+  const link = new URL(url);
+  if (!['https:', 'http:'].includes(link.protocol)) return esc(title);
+  return `<a href="${esc(link.href)}" target="_blank" rel="noopener noreferrer">${symbol && icon(symbol)}${esc(title)}</a>`;
+}
 const badge = (e) =>
   `<span class="tag ${['yes', 'maybe', 'no'][result(e)]}">${icon(['check', 'question', 'close'][result(e)])}${labels[result(e)]}</span>`;
 const btn = (action, content, cls = '', label = '') =>
