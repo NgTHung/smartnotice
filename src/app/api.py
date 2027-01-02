@@ -566,6 +566,18 @@ def create_app(
         with space.use() as tracker:
             return described(space, tracker, event_id)
 
+    @app.delete("/v1/events", tags=["events"])
+    def clear(space: Current) -> Board:
+        """Delete all tasks with their evidence, history and known notices.
+
+        The profile, calendar link and paired computers stay, and the same notices can add
+        their tasks again. The answer is 503 `busy` while the workspace reads a notice,
+        because its tasks would appear after the deletion.
+        """
+        with spaces.one_page(space), spaces.one_import(space), space.use() as tracker:
+            tracker.clear()
+            return spaces.publish(space)
+
     @app.delete("/v1/events/{event_id}", tags=["events"])
     def remove(event_id: EventId, version: Annotated[int, Query(ge=1)], space: Current) -> Board:
         """Delete the displayed version of a task with its evidence and history.

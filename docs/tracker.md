@@ -94,6 +94,7 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `POST /v1/demo`, `DELETE /v1/demo` | Open or discard a demo. `{"empty":true}` starts without the synthetic notices. |
 | `GET /v1/timeline` | Return the profile, the list of events, the sequence of the last change, remaining demo snapshots and the calendar path. Undated events sort last. |
 | `GET /v1/events/{event_id}` | Return one event with its evidence, question, history and [page addresses](#add-a-school-page). The list omits them, because notices can be long. |
+| `DELETE /v1/events` | Delete all events with their evidence, history and known notices. The profile, calendar link and paired computers stay. Returns `busy` while a notice is being read. |
 | `DELETE /v1/events/{event_id}?version=1` | Delete the displayed version of an event with its evidence and history. |
 | `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each of these needs a non-identifying stream ID. Send `{"kind":"url","url":"<address>"}` for a [page of a followed school](#add-a-school-page). |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
@@ -127,7 +128,7 @@ uv run pytest tests/test_tracker.py tests/test_watchers.py
 
 ## Manage accounts and login
 
-With accounts enabled, choose `Đăng ký` to create an account or `Đăng nhập` to open one. Registration sends the username and password first. After you select `Đồng ý và tiếp tục`, the dashboard creates the workspace and saves the five academic fields separately. Leaving the page before accepting discards the draft profile. The avatar opens `Quản lý tài khoản`. Use `Xóa dữ liệu lịch` to clear the workspace while keeping the account, or `Xóa tài khoản` and confirm your password to remove both.
+With accounts enabled, choose `Đăng ký` to create an account or `Đăng nhập` to open one. Registration sends the username and password first. After you select `Đồng ý và tiếp tục`, the dashboard creates the workspace and saves the five academic fields separately. Leaving the page before accepting discards the draft profile. The avatar opens `Quản lý tài khoản`. Use `Xóa lịch` to delete the school tasks, notices and history while keeping the profile, calendar link and paired computers. Use `Xóa toàn bộ dữ liệu` to delete those as well while keeping the account, or `Xóa tài khoản` and confirm your password to remove both.
 
 Visitors create their own accounts in the dashboard, and operators can also create them on the machine that runs the service. There is no forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset. The operator must confirm that the request comes from the owner by other means.
 
@@ -263,7 +264,7 @@ A submitted body must fit in 750,000 bytes and prepared text in 16,000 code poin
 | History entries | 1,500 | The oldest entries go, reassessments first. Each task keeps its newest entry. |
 | Known notices | 2,000 | The oldest is forgotten, so submitting it again counts as new. |
 
-A full timeline still accepts edits, answers, merges and profile changes. `Xóa` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task with the same action wording. If a removed task combined several actions, another extractor can still return those actions separately. A changed notice in the same stream adds the task as a new one.
+A full timeline still accepts edits, answers, merges and profile changes. `Xóa` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task with the same action wording. If a removed task combined several actions, another extractor can still return those actions separately. A changed notice in the same stream adds the task as a new one. `Xóa lịch` also forgets the known notices, so submitting one again restores its tasks. A paired computer does not send mail again that it already delivered.
 
 For an account, the service also removes a task 90 days after its last date or its last history entry, whichever is later. It checks once a day and shortly after a start. Database backups keep removed tasks until the operator deletes the backups.
 

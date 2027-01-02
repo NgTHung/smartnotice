@@ -655,6 +655,17 @@ class Timeline:
         self._current(event_id, version)
         self._remove({event_id})
 
+    def clear(self) -> None:
+        """Delete every task, its history and the record of known notices.
+
+        The profile and the pending synthetic feeds stay. Unlike after `remove`, the same
+        notice adds its tasks again. The new sequence makes clients that follow the
+        changes reload.
+        """
+        last = self.last_change + 1
+        fresh = Timeline(self.predict, profile=self.profile, pending=self.pending)
+        vars(self).update(vars(fresh) | {"last_change": last, "removed_change": last})
+
     def prune(self, today: date) -> bool:
         """Delete tasks RETENTION after their last date or change; return whether any ended."""
         ended = {i for i, task in self.events.items() if today - _last_day(task) > RETENTION}

@@ -661,3 +661,53 @@ def test_two_worker_failures_compete_for_one_space_call(build, monkeypatch):
         served = True
         assert [response.status_code for response in concurrent("next")] == [200, 200]
         assert len(space_calls) == 1
+
+
+def test_clearing_the_calendar_keeps_everything_but_the_tasks(build):
+    with TestClient(build()) as client:
+        ann, binh = join(client), join(client, BINH)
+        client.put("/v1/profile", json={"cohort": 2024}, headers=ann).raise_for_status()
+        link = client.post("/v1/calendar", headers=ann).json()
+        code = client.post("/v1/agents/pairing-codes", headers=ann).json()["code"]
+        paired = {"code": code, "name": "laptop"}
+        client.post("/v1/agents", json=paired).raise_for_status()
+        for headers in (ann, binh):
+            post(client, headers).raise_for_status()
+        before = board(client, ann)
+
+        response = client.delete("/v1/events", headers=ann)
+        assert response.status_code == 200, response.text
+        cleared = response.json()
+        assert cleared["events"] == [] and cleared["changed"] == []
+        assert cleared["profile"] == before["profile"] and cleared["profile"]["cohort"] == 2024
+        assert cleared["calendar"] == link["path"]
+        assert "SUMMARY" not in client.get(link["path"]).text
+        assert [a["name"] for a in client.get("/v1/agents", headers=ann).json()] == ["laptop"]
+        assert len(board(client, binh)["events"]) == 1
+        missed = client.get(f"/v1/changes?after={before['last_change']}", headers=ann)
+        refused(missed, 410, "history_removed")
+
+    with TestClient(build()) as client:  # The cleared timeline was saved.
+        ann = bearer(login(client))
+        assert board(client, ann)["events"] == []
+        post(client, ann).raise_for_status()
+        (task,) = board(client, ann)["events"]
+        assert task["version"] == 1 and task["status"] == "open"
+
+
+def test_clearing_waits_for_a_running_import(build):
+    started, release = Event(), Event()
+
+    def slow(notice):
+        started.set()
+        assert release.wait(10)
+        return extract_demo(notice)
+
+    with TestClient(build(extract=slow)) as client, ThreadPoolExecutor(1) as pool:
+        ann = join(client)
+        running = pool.submit(post, client, ann)
+        assert started.wait(10)
+        refused(client.delete("/v1/events", headers=ann), 503, "busy")
+        release.set()
+        running.result().raise_for_status()
+        assert client.delete("/v1/events", headers=ann).json()["events"] == []

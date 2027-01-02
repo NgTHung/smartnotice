@@ -116,6 +116,17 @@ def test_removing_a_task_leaves_no_trace_of_it(tracker):
         tracker.changes_after(tracker.last_change - 1)
 
 
+def test_clearing_leaves_only_the_profile_and_used_sequences(tracker):
+    add(tracker)
+    tracker.replace_profile(tracker.profile.model_copy(update={"cohort": 2024}))
+    tracker.page_urls["course"] = "https://school.example/a"
+    last = tracker.last_change
+    tracker.clear()
+    fresh = Timeline(tracker.predict, profile=tracker.profile, pending=tracker.pending)
+    fresh.last_change = fresh.removed_change = last + 1
+    assert tracker.snapshot() == fresh.snapshot() and tracker.profile.cohort == 2024
+
+
 def test_a_removed_task_returns_only_with_a_changed_notice(tracker):
     add(tracker)
     tracker.remove(task_id(tracker), 1)
