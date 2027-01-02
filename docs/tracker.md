@@ -56,7 +56,7 @@ Under `Nguồn tin`, select the activity count next to a source to see its event
 
 The dashboard reuses task details while their versions and the student profile stay the same. If the server saves a change but the dashboard cannot load its details, select `Thử lại`. The dashboard reads the timeline again without repeating the change.
 
-Run `uv run node --test tests/frontend.test.mjs tests/dashboard.test.mjs tests/routes.test.mjs tests/session.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, review counts, session recovery and refresh behavior. The app itself runs directly from FastAPI.
+Run `uv run node --test tests/mail.test.mjs tests/frontend.test.mjs tests/dashboard.test.mjs tests/routes.test.mjs tests/session.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, review counts, session recovery, refresh behavior, mail import and pairing. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 
