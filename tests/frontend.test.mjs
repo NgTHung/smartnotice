@@ -324,3 +324,19 @@ test('dated tasks remain in review until school status and date conflicts are re
     assert.equal(reviewQueue([schoolEvent({...resolved, [key]:true})]).length, 1);
   assert.deepEqual(reviewQueue([schoolEvent(resolved)]), []);
 });
+
+test('an unclear task shows which way the model leans until the student answers', async (t) => {
+  globalThis.document = { querySelector: () => null };
+  globalThis.window = new EventTarget();
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const { questions } = await import('../src/app/static/details.js');
+  const unclear = (lean) => ({ label: 'UNCLEAR', provider: 'lightgbm', confidence: 0.95, lean });
+  assert.match(questions({ decision: unclear('APPLIES') }), /Gợi ý của mô hình: có thể áp dụng/);
+  assert.match(questions({ decision: unclear('NOT_APPLIES') }), /có thể không áp dụng/);
+  assert.doesNotMatch(questions({ decision: unclear(null) }), /Gợi ý của mô hình/);
+  const mail = { label: 'APPLIES', provider: 'mail-recipient' };
+  const hint = { decision: mail, prediction: unclear('NOT_APPLIES') };
+  assert.match(questions(hint), /có thể không áp dụng/);
+  assert.match(questions({ ...hint, confirmation: 'unsure' }), /Gợi ý của mô hình/);
+  assert.doesNotMatch(questions({ ...hint, confirmation: 'yes' }), /Gợi ý của mô hình/);
+});
