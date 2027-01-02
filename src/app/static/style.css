@@ -971,6 +971,25 @@ details.notice {
 .notice[open] summary svg:last-child {
   transform: rotate(180deg);
 }
+.pageLinks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.pageLinks a,
+.hint > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #1d56d4;
+  font-size: 14px;
+  font-weight: 600;
+}
+.pageLinks .i,
+.hint > a .i {
+  width: 16px;
+  height: 16px;
+}
 .noticeText {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
