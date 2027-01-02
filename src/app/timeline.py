@@ -51,6 +51,7 @@ from .errors import Conflict, HistoryRemoved, InvalidInput, SessionFull, Unknown
 from .extraction import CANCELLED, POSTPONED, extract_demo, prepare_input, run_extractor
 from .feeds import FEEDS
 from .questions import normalize_profile
+from .schedule_tables import ScheduleRow, audience_key, read_schedule_rows
 
 DATE_ROLES: dict[str, DateField] = {"DEADLINE": "due", "START": "start", "EVENT_TIME": "event_date"}
 DATE_FIELDS: tuple[DateField, ...] = ("due", "start", "event_date")
@@ -100,6 +101,18 @@ def _current_notice(task: Task, stream: str, notice: Notice) -> bool:
         and task.doc_id == notice.doc_id
         and task.reference_date == notice.reference_date
     )
+
+
+def _task_id(identity: str) -> str:
+    return sha256(identity.encode()).hexdigest()[:20]
+
+
+def _row_audience(text: str, rows: list[ScheduleRow], action: Span) -> str | None:
+    """Return the audience key of the schedule row that holds the action, if any."""
+    for row in rows:
+        if row.line[0] <= action.start and action.end <= row.line[1]:
+            return audience_key(text, row)
+    return None
 
 
 def _switch_matches(
@@ -903,6 +916,49 @@ class Timeline:
             for owner, spans in actions.items()
         ]
 
+    def _event_ids(self, stream: str, notice: Notice, annotation: Annotation) -> list[str]:
+        """Return the task ID of each event, before aliases apply.
+
+        The stream and the action name a task. When schedule rows repeat an action for
+        different audiences, the audience joins the identity. A task that already has
+        the plain identity keeps it: for the row with its audience, or for the first row
+        when it was saved without one and no other event on the page uses it.
+        """
+        spans = {span.span_id: span for span in annotation.spans}
+        actions = [spans[event.action_span_id] for event in annotation.events]
+        names = [f"{stream}|{action.text.casefold()}" for action in actions]
+        rows = read_schedule_rows(notice.text)
+        audiences = [_row_audience(notice.text, rows, action) for action in actions]
+        stated: dict[str, set[str]] = {}
+        for name, audience in zip(names, audiences, strict=True):
+            stated.setdefault(name, set()).add(audience or "")
+        known = self.events.keys() | self.aliases.keys() | self.wording_aliases.keys()
+        owners: dict[str, str] = {}
+        for name, held in stated.items():
+            plain = _task_id(name)
+            task = self.events.get(self._resolve(self.wording_aliases.get(plain, plain)))
+            if task and "" not in held:
+                owned = [span for span in task.spans if span.label == "ACTION"]
+                saved_rows = read_schedule_rows(task.text)
+                found = {_row_audience(task.text, saved_rows, span) for span in owned}
+                owners[name] = (found.pop() if len(found) == 1 else None) or ""
+        ids = []
+        for name, audience in zip(names, audiences, strict=True):
+            plain = _task_id(name)
+            separate = _task_id(f"{name}|{audience}")
+            if not audience:
+                ids.append(plain)
+            elif separate in known:
+                ids.append(separate)
+            elif owners.get(name) == audience or (name not in owners and len(stated[name]) == 1):
+                ids.append(plain)
+            elif owners.get(name) == "":
+                owners[name] = audience
+                ids.append(plain)
+            else:
+                ids.append(separate)
+        return ids
+
     def accepts(
         self,
         stream: str,
@@ -986,7 +1042,8 @@ class Timeline:
         match is unambiguous.
 
         Match exact case-folded actions within an explicit stream, following merge
-        aliases. An omitted action never means cancellation; cancellation comes from
+        aliases. Schedule rows that state one action for different audiences are
+        separate tasks. An omitted action never means cancellation; cancellation comes from
         words such as `hủy` in the notice. Commits apply in call order, except that a
         notice with an older reference date never replaces a newer one.
         """
@@ -995,10 +1052,9 @@ class Timeline:
         groups: dict[str, list[Event]] = {}
         updates: list[_Update] = []
         raw_groups: dict[str, list[Event]] = {}
-        for event in annotation.events:
-            action = spans[event.action_span_id]
-            identity = stream + "|" + action.text.casefold()
-            event_id = sha256(identity.encode()).hexdigest()[:20]
+        for event, event_id in zip(
+            annotation.events, self._event_ids(stream, notice, annotation), strict=True
+        ):
             raw_groups.setdefault(event_id, []).append(event)
         # Separate mentions disprove an inferred match, never a user's merge.
         wording = dict(self.wording_aliases)
