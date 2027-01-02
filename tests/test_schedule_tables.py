@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 from smartnotice.app.bamibert import _annotation
-from smartnotice.app.contracts import WebInput
+from smartnotice.app.contracts import Edit, WebInput
 from smartnotice.app.decisions import demo_decision
 from smartnotice.app.extraction import prepare_input, run_extractor
 from smartnotice.app.timeline import Timeline
@@ -244,6 +244,20 @@ def test_a_moved_row_revises_only_its_cohort():
         "K2025": 2,
     }
     assert dates(tracker)["K2025"][1] == date(2027, 1, 9)
+
+
+def test_replacing_the_only_cohort_does_not_transfer_completion():
+    tracker = tracker_of(page(FIRST))
+    (old,) = tracker.events.values()
+    tracker.edit(old.id, Edit(version=old.version, status="done"))
+    commit(tracker, page(SECOND))
+    current = tracker.events[ids(tracker)["K2025"]]
+    assert current.id != old.id
+    assert current.status == "open"
+    assert tracker.events[old.id].status == "done"
+    assert tracker.events[old.id].audience == [FIRST[2]]
+    commit(tracker, page(("15/12/2026", "16/12/2026", *FIRST[2:])))
+    assert ids(tracker) == {FIRST[2]: old.id, "K2025": current.id}
 
 
 def test_a_cohort_keeps_its_task_when_other_rows_come_and_go():

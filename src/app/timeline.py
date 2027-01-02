@@ -950,7 +950,7 @@ class Timeline:
                 ids.append(plain)
             elif separate in known:
                 ids.append(separate)
-            elif len(stated[name]) == 1 or owners.get(name) == audience:
+            elif owners.get(name) == audience or (name not in owners and len(stated[name]) == 1):
                 ids.append(plain)
             elif owners.get(name) == "":
                 owners[name] = audience
