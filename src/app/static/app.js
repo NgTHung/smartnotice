@@ -4,7 +4,7 @@ import { workspace } from './workspace.js';
 import { signIn, storageNotice } from './auth.js';
 import {
   request, loggedIn, logout, enter, closeDemo, openDemo, forgetLogin,
-  serviceAvailable, expandBoard, bearer, lastSeen, rememberSeen, oldKey,
+  serviceAvailable, expandBoard, copyToken, bearer, lastSeen, rememberSeen, oldKey,
 } from './api.js';
 import { downloadCalendar } from './calendar.js';
 import { calendar, filter, item, reset, visible } from './schedule.js';
@@ -78,6 +78,9 @@ function account() {
  ${loggedIn() ? `<section class="panel card"><h3>Quản lý tài khoản</h3>
  <div class="syncActions">${btn('mailAgents', 'Kết nối email', 'box')}${btn('sync', 'Đồng bộ lịch', 'box')}${btn('deleteData', 'Xóa dữ liệu lịch', 'trash')}
  ${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div></section>` : ''}
+ ${loggedIn() || ['localhost', '127.0.0.1'].includes(location.hostname) ? `<details class="panel card">
+   <summary>Công cụ dòng lệnh</summary><p>Mã truy cập cho phép đọc và thay đổi toàn bộ lịch. Chỉ dán vào tools/watch.py trên máy của bạn.</p>
+   ${btn('copyToken', 'Sao chép mã truy cập', 'box')}</details>` : ''}
  <div class="actions">${loggedIn() ? btn('logout', 'Đăng xuất', 'box') :
    (service.accounts ? btn('login', service.registration ? 'Đăng nhập / Đăng ký' : 'Đăng nhập', 'box') : '') +
    btn('restart', 'Mở lại lịch mẫu', 'box') + btn('start', 'Mở lịch trống', 'box')}
@@ -673,6 +676,7 @@ document.addEventListener('click', (ev) => {
   if (cmd === 'signOut') return run(logout, () => entry(false, 'Đã đăng xuất.'));
   if (cmd === 'deleteAccount' || cmd === 'deleteData') return confirmDeletion(cmd === 'deleteAccount');
   if (!board) return;
+  if (cmd === 'copyToken') return run(copyToken, () => notify('Đã sao chép mã truy cập'));
   if (cmd === 'mailAgents') return run(() => mailAgents(run, service));
   if (cmd === 'sync') {
     if (dirty) return notify('Hãy lưu hồ sơ trước khi đồng bộ.');
