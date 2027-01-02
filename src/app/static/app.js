@@ -514,7 +514,7 @@ function details(task, changes) {
   if (fresh(task).length) pane.append(chips(fresh(task)));
   const path = 'events/' + task.id;
   if (['postponed', 'cancelled'].includes(task.source_status)) {
-    const text = ['bamibert-space', 'bamibert-local'].includes(task.extractor) && !task.status_verified && anchor(task)
+    const text = task.extractor === 'bamibert-space' && !task.status_verified && anchor(task)
       ? 'The previous school status was ' + task.source_status + '. Verify the date with the school before acting.'
       : task.source_status === 'postponed'
       ? 'The school postponed this event. The old date no longer applies; wait for a new notice.'

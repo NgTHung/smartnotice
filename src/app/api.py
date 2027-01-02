@@ -18,7 +18,6 @@ from fastapi import Path as PathParam
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from smartnotice.agent.messages import MailUpload
 from smartnotice.schemas import Annotation, Notice
 from starlette.exceptions import HTTPException
 
@@ -60,7 +59,7 @@ from .contracts import (
     TaskDetail,
 )
 from .database import open_from_env
-from .decisions import LightGBMAdapter, Predictor, demo_decision, predictor_from_env
+from .decisions import Predictor, demo_decision, predictor_from_env
 from .errors import (
     Busy,
     Conflict,
@@ -84,7 +83,6 @@ from .spaces import DEMO_PREFIX, IDLE_SECONDS, Spaces, Workspace, log_storage_fa
 from .store import Store
 from .timeline import Timeline
 from .vault import DecryptionError
-from .watch_pipeline import agent_notice, watcher_from_env
 from .web_feed import WebFeed
 from .workspaces import AccountWorkspaces
 
@@ -120,7 +118,6 @@ def create_app(
     *,
     extract: Extractor = extract_demo,
     models: ModelProcesses | None = None,
-    watcher: ModelProcesses | None = None,
     predict: Predictor = demo_decision,
     max_extractions: int = 2,
     accounts: Accounts | None = None,
@@ -134,9 +131,6 @@ def create_app(
     api_reference: bool = False,
 ) -> FastAPI:
     """Build an isolated, single-process app with injectable model callables.
-
-    watcher runs BamiBERT locally for selected school listings and approved mail.
-    It requires a LightGBM predictor and never uses the Space fallback.
 
     Local and BamiBERT imports each have max_extractions slots, one import per
     workspace, and at most one of them comes from a demo. Further submissions receive a
@@ -171,8 +165,6 @@ def create_app(
     """
     if (accounts is None) != (workspaces is None):
         raise ValueError("Configure accounts and workspaces together")
-    if watcher and not isinstance(predict, LightGBMAdapter):
-        raise ValueError("SMARTNOTICE_WATCH_MODEL requires SMARTNOTICE_APPLICABILITY_MODEL")
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
     remote_slots = BoundedSemaphore(max_extractions)
     remote_demo = BoundedSemaphore(1)
@@ -255,28 +247,22 @@ def create_app(
         current: bool = False,
         remote_client: str | None = None,
         preserve_extractor: bool = False,
-        watched: bool = False,
     ) -> Board:
         """Extract and commit a prepared notice. Callers hold the import claim."""
-        if watched and not watcher:
-            raise ModelUnavailable("Local watcher model is disabled")
-        learned = watched or remote_client is not None
         with space.use() as tracker:
             if not tracker.accepts(
                 stream,
                 notice,
                 current=current,
-                remote=learned,
+                remote=remote_client is not None,
                 preserve_extractor=preserve_extractor,
             ):
                 return space.view()
-        if watched and watcher:
-            with spaces.one_extraction(space):
-                annotation = watcher.extract(notice)
-        else:
-            annotation = run_limited(space, notice, remote_client)
+        annotation = run_limited(space, notice, remote_client)
         with space.use() as tracker:
-            changed = tracker.commit(stream, notice, annotation, remote=learned, current=current)
+            changed = tracker.commit(
+                stream, notice, annotation, remote=remote_client is not None, current=current
+            )
             return spaces.publish(space, changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
@@ -302,8 +288,6 @@ def create_app(
         worker = asyncio.create_task(cleanup())
         if models:
             models.start()
-        if watcher:
-            watcher.start()
         if schools:
             schools.start()
         try:
@@ -311,8 +295,6 @@ def create_app(
         finally:
             if models:
                 await asyncio.to_thread(models.stop)
-            if watcher:
-                await asyncio.to_thread(watcher.stop)
             if schools:
                 await asyncio.to_thread(schools.stop)
             if checklists:
@@ -507,38 +489,6 @@ def create_app(
                     else None,
                 )
 
-    @app.post("/v1/watchers/mail/import", tags=["ingestion"])
-    def import_mail(mail: MailUpload, space: Current) -> Board:
-        """Process one approved, locally filtered message without a remote provider."""
-        with spaces.one_submission(space), spaces.one_import(space):
-            return import_notice(space, mail.stream, agent_notice(mail), watched=True)
-
-    @app.post("/v1/watchers/school/{source_id}/{stream}", tags=["ingestion"])
-    def import_school(source_id: str, stream: str, space: Current, request: Request) -> Board:
-        """Import the current prepared copy of a listed school notice."""
-        if not schools or source_id not in schools.sources:
-            raise NotFound("Unknown school")
-        if not watcher:
-            raise ModelUnavailable("Local watcher model is disabled")
-        if schools.status(source_id).state != "ok":
-            raise NotFound("No current listing")
-        article = next(
-            (
-                item
-                for item in schools.notices(source_id)
-                if item.stream == stream and not item.removed
-            ),
-            None,
-        )
-        if not article:
-            raise NotFound("No current notice")
-        with spaces.one_submission(space), spaces.one_page(space):
-            owner, notice = schools.read_page(article.url, address(request))
-            if owner != stream:
-                raise NotFound("The listed page changed address")
-            with spaces.one_import(space):
-                return import_notice(space, stream, notice, watched=True, current=True)
-
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
     def poll(source: Source, space: Current) -> Board:
         """Replay the next synthetic snapshot, if available, for this feed."""
@@ -716,7 +666,6 @@ def __getattr__(name: str) -> FastAPI:
     opened = open_from_env()
     globals()["app"] = service = create_app(
         models=ModelProcesses(timeout=timeout),
-        watcher=watcher_from_env(timeout),
         predict=predictor_from_env(),
         accounts=Accounts(opened[0]) if opened else None,
         workspaces=AccountWorkspaces(*opened) if opened else None,
