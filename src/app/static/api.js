@@ -136,7 +136,6 @@ export async function logout() {
 }
 
 export const forgetLogin = () => setLogin(null);
-export const copyToken = () => navigator.clipboard.writeText(bearer());
 
 // Earlier versions saved a timeline under a key that this browser remembers.
 export const oldKey = () => read('localStorage', OLD_KEY);
