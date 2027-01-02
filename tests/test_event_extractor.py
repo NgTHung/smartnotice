@@ -31,10 +31,18 @@ def test_a_payload_passes_the_service_validation():
     assert (argument["start"], argument["end"], argument["text"]) == (31, 41, "25/12/2026")
 
 
-def test_an_argument_with_two_roles_is_left_out():
+def test_an_argument_with_two_roles_keeps_both_for_review():
     action, day = key("nộp hồ sơ", "ACTION"), key("25/12/2026", "TIME")
     links = {(action, day, "DEADLINE"), (action, day, "START")}
-    assert build_payload(TEXT, None, {action, day}, links)["events"][0]["arguments"] == []
+    payload = build_payload(TEXT, None, {action, day}, links)
+    arguments = payload["events"][0]["arguments"]
+    assert [item["role"] for item in arguments] == ["DEADLINE", "START"]
+    assert {(item["text"], item["date"]) for item in arguments} == {("25/12/2026", "2026-12-25")}
+    notice = prepare_input(WebInput(kind="web", stream="s", text=TEXT))
+    assert [a.role for a in _annotation(notice, payload).events[0].arguments] == [
+        "DEADLINE",
+        "START",
+    ]
 
 
 def test_text_without_an_action_has_no_events():

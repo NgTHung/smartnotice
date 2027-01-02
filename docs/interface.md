@@ -218,7 +218,9 @@ A later BamiBERT reading of 28 December updates the task and raises
 Automated web submissions can set `preserve_extractor: true` to skip a notice
 already processed by the other extractor. The default is false for manual imports.
 Repeated actions share one task. Identical arguments are deduplicated. When one
-time span has competing roles in a task, each affected field requires review. For each role, matching dates count once. Conflicting
+time span has competing roles in a task, each affected field requires review. The
+worker returns such a span once per role. The Space leaves it out, so after a fallback
+the date is missing without a review flag, and a task that had it shows a `removed` alert. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
 list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
 or a checked confirmation box. For a disputed date, explicitly sending JSON
