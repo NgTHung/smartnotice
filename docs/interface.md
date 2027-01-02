@@ -173,8 +173,10 @@ Switching extractors on the same document and reference date records `reextracte
 for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
 replace its newer revision by changing extractors. Newly detected actions create tasks.
 When a live school page returns to an earlier version, the tracker applies the
-current page as a revision even if the extractor changed. Historical pasted text
-follows the replay rules. An omitted action alone keeps its existing task.
+current page as a revision even if the extractor changed. The action offsets saved
+for that version then identify a task whose action the new reading states with a
+shorter or longer span, under the same rule of one unambiguous match. Historical
+pasted text follows the replay rules. An omitted action alone keeps its existing task.
 When switching on the same document, one unambiguous nested action span can match
 an existing task in either direction. Exact matches take precedence. Later notices
 in the same stream can use either matched wording to revise that task. If a later
