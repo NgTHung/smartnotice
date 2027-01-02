@@ -23,7 +23,14 @@ from starlette.exceptions import HTTPException
 
 from .account_routes import Credentials, account_router, address, login_checker
 from .accounts import Accounts
-from .bamibert import configured, extract_bamibert
+from .bamibert import (
+    SPACE_TEXT,
+    check_worker_settings,
+    extract_bamibert,
+    extract_worker,
+    space_configured,
+    worker_configured,
+)
 from .checklist_writer import ChecklistWriter
 from .clients import ClientLimit
 from .contracts import (
@@ -64,6 +71,7 @@ from .errors import (
     StorageUnavailable,
     TrackerError,
     UnknownEvent,
+    WorkerUnavailable,
     origin,
 )
 from .extraction import Extractor, extract_demo, prepare_input, run_extractor
@@ -178,6 +186,25 @@ def create_app(
                 # Expired rows are deleted on the next access; memory cleanup must continue.
                 log_storage_failure(exc)
 
+    def check_space_quota(now: float, client: str, demo: bool) -> None:
+        while remote_calls and remote_calls[0][0] <= now - 3600:
+            remote_calls.popleft()
+        if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
+            raise RateLimited(
+                "BamiBERT hourly limit reached.",
+                ceil(remote_calls[0][0] + 3600 - now),
+            )
+        if demo:
+            demos = [at for at, _, from_demo in remote_calls if from_demo]
+            if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
+                raise RateLimited("BamiBERT demo limit reached.", ceil(demos[0] + 3600 - now))
+        attempts = [at for at, owner, _ in remote_calls if owner == client]
+        if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
+            raise RateLimited(
+                "BamiBERT hourly limit for this client reached.",
+                ceil(attempts[0] + 3600 - now),
+            )
+
     def run_limited(space: Workspace, notice: Notice, client: str | None) -> Annotation:
         pool, demo_pool = (remote_slots, remote_demo) if client is not None else (slots, demo_slot)
         with ExitStack() as held:
@@ -185,38 +212,32 @@ def create_app(
                 if not slot.acquire(blocking=False):
                     raise Busy("The extractor is busy. Retry shortly.")
                 held.callback(slot.release)
-            if client is not None:
-                if not configured():
+            if client is None:
+                with spaces.one_extraction(space):
+                    return run_extractor(extract, notice)
+
+            use_worker = worker_configured()
+            if use_worker:
+                held.enter_context(spaces.one_extraction(space))
+                try:
+                    return run_extractor(extract_worker, notice)
+                except WorkerUnavailable:
+                    if not space_configured() or len(notice.text) > SPACE_TEXT:
+                        raise
+            else:
+                if not space_configured():
                     raise ModelUnavailable("BamiBERT is not configured on this server.")
-                if len(notice.text) > 12000:
-                    raise InvalidInput("Expected web text up to 12000 characters")
-                with guard:
-                    now = monotonic()
-                    while remote_calls and remote_calls[0][0] <= now - 3600:
-                        remote_calls.popleft()
-                    if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
-                        raise RateLimited(
-                            "BamiBERT hourly limit reached.",
-                            ceil(remote_calls[0][0] + 3600 - now),
-                        )
-                    if not space.account:
-                        demos = [at for at, _, demo in remote_calls if demo]
-                        if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
-                            raise RateLimited(
-                                "BamiBERT demo limit reached.",
-                                ceil(demos[0] + 3600 - now),
-                            )
-                    attempts = [at for at, owner, _ in remote_calls if owner == client]
-                    if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
-                        raise RateLimited(
-                            "BamiBERT hourly limit for this client reached.",
-                            ceil(attempts[0] + 3600 - now),
-                        )
+                if len(notice.text) > SPACE_TEXT:
+                    raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
+
+            demo = not space.account
+            with guard:
+                now = monotonic()
+                check_space_quota(now, client, demo)
+                if not use_worker:
                     held.enter_context(spaces.one_extraction(space))
-                    remote_calls.append((now, client, not space.account))
-                return run_extractor(extract_bamibert, notice)
-            with spaces.one_extraction(space):
-                return run_extractor(extract, notice)
+                remote_calls.append((now, client, demo))
+            return run_extractor(extract_bamibert, notice)
 
     def import_notice(
         space: Workspace,
@@ -239,7 +260,9 @@ def create_app(
                 return space.view()
         annotation = run_limited(space, notice, remote_client)
         with space.use() as tracker:
-            changed = tracker.commit(stream, notice, annotation, remote=remote_client is not None)
+            changed = tracker.commit(
+                stream, notice, annotation, remote=remote_client is not None, current=current
+            )
             return spaces.publish(space, changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
@@ -444,7 +467,13 @@ def create_app(
                 with spaces.one_page(space):
                     stream, notice = schools.read_page(data.url, address(request))
                     with spaces.one_import(space):
-                        return import_notice(space, stream, notice, current=True)
+                        return import_notice(
+                            space,
+                            stream,
+                            notice,
+                            current=True,
+                            remote_client=address(request) if data.use_bamibert else None,
+                        )
             with spaces.one_import(space):
                 try:
                     notice = prepare_input(data)
@@ -630,6 +659,7 @@ def __getattr__(name: str) -> FastAPI:
     if name != "app":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     refuse_removed_login_setting()
+    check_worker_settings()
     registration = flag_from_env("SMARTNOTICE_REGISTRATION", default=True)
     max_accounts = whole_number_from_env("SMARTNOTICE_MAX_ACCOUNTS", MAX_ACCOUNTS, 100000)
     timeout = whole_number_from_env("SMARTNOTICE_EXTRACTION_TIMEOUT", EXTRACTION_SECONDS, 600)

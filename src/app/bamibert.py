@@ -1,15 +1,30 @@
-"""Call the private SmartNotice Space only for explicitly selected web imports."""
+"""Call BamiBERT hosts for explicitly selected web imports."""
 
+import asyncio
 import json
+import logging
 import os
 import re
-from datetime import date
 from time import monotonic
+from urllib.parse import urlsplit
 
 import httpx
+from smartnotice.preprocessing.dates import normalize_time_evidence
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
-from .errors import InvalidInput, ModelUnavailable
+from .contracts import BamibertHost
+from .errors import InvalidInput, ModelUnavailable, WorkerUnavailable
+from .extraction import MAX_TEXT
+
+SPACE_TEXT = 12000
+_WORKER_URL = "SMARTNOTICE_WORKER_URL"
+_WORKER_TOKEN = "SMARTNOTICE_WORKER_TOKEN"
+_WORKER_UNAVAILABLE = "The BamiBERT worker is unavailable. Retry later."
+_WORKER_ANSWER_SECONDS = 30
+# A 16,000-character notice can yield at most 60 usable events. Allow over
+# 270 KiB of JSON per event for repeated evidence and metadata.
+_MAX_WORKER_RESPONSE_BYTES = 16 * 1024 * 1024
+logger = logging.getLogger("uvicorn.error.bamibert")
 
 _ENDPOINT = "https://phattruong344-smartnotice.hf.space/gradio_api/call/extract"
 
@@ -18,29 +33,46 @@ class SpaceError(RuntimeError):
     """Signal an unavailable or invalid upstream response without exposing input."""
 
 
+def _event_payload(data: str | bytes | bytearray, *, wrapped: bool = False) -> dict:
+    def reject_constant(_: str) -> None:
+        raise ValueError("Expected a JSON value")
+
+    payload = json.loads(data, parse_constant=reject_constant)
+    if wrapped:
+        if not isinstance(payload, list) or len(payload) != 1:
+            raise ValueError("Expected one Space result")
+        (payload,) = payload
+    if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
+        raise ValueError("Expected an events list")
+    return payload
+
+
 def _request(client: httpx.Client, notice: Notice) -> dict:
     reference = notice.reference_date
-    response = client.post(
-        _ENDPOINT, json={"data": [notice.text, reference.isoformat() if reference else ""]}
-    )
-    response.raise_for_status()
-    key = response.json()["event_id"]
-    if not re.fullmatch("[a-zA-Z0-9_-]{1,128}", key):
-        raise SpaceError
-    deadline = monotonic() + 120
-    with client.stream("GET", f"{_ENDPOINT}/{key}") as result:
-        result.raise_for_status()
-        event = ""
-        for line in result.iter_lines():
-            if monotonic() > deadline:
-                raise SpaceError
-            if line.startswith("event:"):
-                event = line[6:].strip()
-                if event == "error":
+    try:
+        response = client.post(
+            _ENDPOINT, json={"data": [notice.text, reference.isoformat() if reference else ""]}
+        )
+        response.raise_for_status()
+        ticket = response.json()
+        key = ticket.get("event_id") if isinstance(ticket, dict) else None
+        if not isinstance(key, str) or not re.fullmatch("[a-zA-Z0-9_-]{1,128}", key):
+            raise SpaceError
+        deadline = monotonic() + 120
+        with client.stream("GET", f"{_ENDPOINT}/{key}") as result:
+            result.raise_for_status()
+            event = ""
+            for line in result.iter_lines():
+                if monotonic() > deadline:
                     raise SpaceError
-            elif event == "complete" and line.startswith("data:"):
-                (payload,) = json.loads(line[5:])
-                return payload
+                if line.startswith("event:"):
+                    event = line[6:].strip()
+                    if event == "error":
+                        raise SpaceError
+                elif event == "complete" and line.startswith("data:"):
+                    return _event_payload(line[5:], wrapped=True)
+    except (httpx.HTTPError, ValueError, RecursionError) as exc:
+        raise SpaceError from exc
     raise SpaceError
 
 
@@ -51,7 +83,10 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
         evidence = set()
         arguments = []
         linked = set()
-        for index, item in enumerate([row["action"], *row["arguments"]]):
+        items = row["arguments"]
+        if not isinstance(items, list):
+            raise ValueError("Invalid BamiBERT evidence")
+        for index, item in enumerate([row["action"], *items]):
             start, end, label = item["start"], item["end"], item["label"]
             if (
                 type(start) is not int
@@ -68,9 +103,17 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
                 raise ValueError("Invalid BamiBERT evidence")
             evidence.add(sentence.sentence_id)
             # Distinct time interpretations need separate links for validation.
-            interpretation = (
-                (item["role"], item["date"], item["inferred_year"]) if label == "TIME" else None
-            )
+            interpretation = None
+            if label == "TIME":
+                normalized, inferred = normalize_time_evidence(item["text"], notice.reference_date)
+                stated, flag = item["date"], item["inferred_year"]
+                if not isinstance(stated, str | None) or type(flag) is not bool:
+                    raise ValueError("Invalid BamiBERT evidence")
+                # A host of another version can know fewer or more date forms, so
+                # only two different readings show an invalid answer.
+                if stated and normalized and (stated, flag) != (normalized.isoformat(), inferred):
+                    raise ValueError("Invalid BamiBERT evidence")
+                interpretation = item["role"], normalized, inferred
             key = start, end, label, interpretation
             if key not in spans:
                 spans[key] = Span(
@@ -84,15 +127,10 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
             linked.add(sid)
             if index == 0:
                 action = sid
-            elif label == "TIME":
-                value = item["date"]
+            elif interpretation is not None:
+                role, normalized, inferred = interpretation
                 arguments.append(
-                    Argument(
-                        span_id=sid,
-                        role=item["role"],
-                        normalized_date=date.fromisoformat(value) if value else None,
-                        inferred=item["inferred_year"],
-                    )
+                    Argument(span_id=sid, role=role, normalized_date=normalized, inferred=inferred)
                 )
             else:
                 arguments.append(Argument(span_id=sid))
@@ -114,9 +152,128 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
     )
 
 
-def configured() -> bool:
+def _worker_settings() -> tuple[str, str]:
+    return os.getenv(_WORKER_URL, "").strip(), os.getenv(_WORKER_TOKEN, "").strip()
+
+
+def worker_configured() -> bool:
+    """Return whether the server has both worker settings."""
+    return all(_worker_settings())
+
+
+def space_configured() -> bool:
     """Return whether the server has a nonempty Space credential."""
     return bool(os.getenv("SMARTNOTICE_HF_TOKEN", "").strip())
+
+
+def configured_hosts() -> list[BamibertHost]:
+    """Return the hosts that can receive notice text, in the order of the calls."""
+    hosts: list[BamibertHost] = []
+    if worker_configured():
+        hosts.append("worker")
+    if space_configured():
+        hosts.append("space")
+    return hosts
+
+
+def text_limit() -> int | None:
+    """Return the longest prepared text the first host accepts, or None without a host."""
+    if worker_configured():
+        return MAX_TEXT
+    return SPACE_TEXT if space_configured() else None
+
+
+def check_worker_settings() -> None:
+    """Raise ValueError for a missing setting, invalid worker URL or non-ASCII token."""
+    url, token = _worker_settings()
+    if not url and not token:
+        return
+    if not url:
+        raise ValueError(f"Set {_WORKER_URL} to enable the worker.")
+    if not token:
+        raise ValueError(f"Set {_WORKER_TOKEN} to enable the worker.")
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or (port is not None and not 1 <= port <= 65535)
+            or parts.username is not None
+            or parts.password is not None
+            or "?" in url
+            or "#" in url
+        ):
+            raise ValueError
+        httpx.URL(url)
+    except (ValueError, httpx.InvalidURL):
+        raise ValueError(
+            f"{_WORKER_URL} must be an HTTP or HTTPS URL "
+            "with a valid port and without credentials, a query or a fragment."
+        ) from None
+    if not token.isascii():
+        raise ValueError(f"{_WORKER_TOKEN} must be an ASCII bearer token.")
+
+
+async def _worker_request(endpoint: httpx.URL, token: str, notice: Notice) -> dict:
+    reference = notice.reference_date
+    deadline = monotonic() + _WORKER_ANSWER_SECONDS
+    body = bytearray()
+    # Cancel socket waits too, including a stalled read after earlier chunks.
+    async with (
+        asyncio.timeout(_WORKER_ANSWER_SECONDS),
+        httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"},
+            timeout=httpx.Timeout(_WORKER_ANSWER_SECONDS, connect=3),
+            trust_env=False,
+            follow_redirects=False,
+        ) as client,
+        client.stream(
+            "POST",
+            endpoint,
+            json={
+                "text": notice.text,
+                "reference_date": reference.isoformat() if reference else None,
+            },
+        ) as response,
+    ):
+        response.raise_for_status()
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise ValueError("Unexpected worker response encoding")
+        async for chunk in response.aiter_bytes():
+            if monotonic() >= deadline:
+                raise TimeoutError
+            if len(body) + len(chunk) > _MAX_WORKER_RESPONSE_BYTES:
+                raise ValueError("Worker response is too large")
+            body.extend(chunk)
+    return _event_payload(body)
+
+
+def extract_worker(notice: Notice) -> Annotation:
+    """Extract from prepared web text of at most 16,000 characters.
+
+    Raise InvalidInput for unsupported notices and WorkerUnavailable for transport,
+    HTTP or response envelope failures. Invalid event evidence raises a validation error.
+    """
+    if notice.source_type != "web" or len(notice.text) > MAX_TEXT:
+        raise InvalidInput(f"Expected web text up to {MAX_TEXT} characters")
+    url, token = _worker_settings()
+    if not url or not token:
+        raise WorkerUnavailable(_WORKER_UNAVAILABLE)
+    base = httpx.URL(url)
+    endpoint = base.copy_with(path=f"{base.path.rstrip('/')}/v1/extract")
+    try:
+        payload = asyncio.run(_worker_request(endpoint, token, notice))
+    except (httpx.HTTPError, TimeoutError, ValueError, RecursionError) as exc:
+        reason = (
+            exc.response.status_code
+            if isinstance(exc, httpx.HTTPStatusError)
+            else type(exc).__name__
+        )
+        logger.warning("bamibert: worker unavailable (%s)", reason)
+        raise WorkerUnavailable(_WORKER_UNAVAILABLE) from None
+    logger.info("bamibert: worker answered")
+    return _annotation(notice, payload)
 
 
 def extract_bamibert(notice: Notice) -> Annotation:
@@ -124,13 +281,12 @@ def extract_bamibert(notice: Notice) -> Annotation:
 
     Raise InvalidInput for unsupported inputs and SpaceError on upstream failures.
     """
-    if notice.source_type != "web" or len(notice.text) > 12000:
-        raise InvalidInput("Expected web text up to 12000 characters")
+    if notice.source_type != "web" or len(notice.text) > SPACE_TEXT:
+        raise InvalidInput(f"Expected web text up to {SPACE_TEXT} characters")
     token = os.getenv("SMARTNOTICE_HF_TOKEN", "").strip()
     if not token:
         raise ModelUnavailable("BamiBERT is not configured on this server.")
-    try:
-        with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
-            return _annotation(notice, _request(client, notice))
-    except httpx.HTTPError as exc:
-        raise SpaceError from exc
+    with httpx.Client(headers={"Authorization": f"Bearer {token}"}, timeout=45) as client:
+        payload = _request(client, notice)
+    logger.info("bamibert: space answered")
+    return _annotation(notice, payload)

@@ -7,6 +7,7 @@ from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
 Source = Literal["web", "email"]
+BamibertHost = Literal["worker", "space"]
 ErrorCode = Literal[
     "session_required",
     "login_required",
@@ -148,10 +149,12 @@ class UrlInput(Record):
     """Submit the address of a page from a source that this server follows.
 
     The server reads the page and derives the stream from its address, so submitting
-    a changed page again revises its tasks.
+    a changed page again revises its tasks. Set use_bamibert to send the redacted
+    text to a configured BamiBERT host. The default uses the local extractor.
     """
 
     kind: Literal["url"]
+    use_bamibert: bool = Field(default=False, strict=True)
     url: str = Field(min_length=1, max_length=2000)
 
 
@@ -500,12 +503,17 @@ class Board(Record):
     `last_change` is the sequence of the newest change, from which a client can follow
     `/v1/changes`. `changed` names the tasks that the submitted notice created or
     changed. `calendar` holds the subscription path after the user creates a link.
+    `bamibert_hosts` lists who can receive the text of an import that selects BamiBERT:
+    the team worker, the Hugging Face Space, or the worker with the Space as fallback.
+    `bamibert_text_limit` is the longest redacted text that such an import accepts.
     """
 
     profile: Student
     events: list[ListedTask]
     pending_feeds: list[Source]
     bamibert_available: bool = False
+    bamibert_hosts: list[BamibertHost] = []
+    bamibert_text_limit: int | None = None
     last_change: int
     changed: list[str] = []
     calendar: str | None = None

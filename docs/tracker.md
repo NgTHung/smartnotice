@@ -262,9 +262,7 @@ These limits apply to pages that need a request:
 
 Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
 
-The redacted text of a submitted page goes to the configured extractor, and no person reviews it first.
-
-The default extractor reads only the pipe-delimited format. An ordinary school page therefore returns `invalid_input` until the service runs with a [selected model](#connect-the-selected-models).
+Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
 
 ## Subscribe to a calendar
 
@@ -331,6 +329,28 @@ Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extra
 The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. The reference date belongs to the notice that states the audience, so a study year kept from an earlier mail keeps its meaning. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this repository.
 
 Pass the abstention threshold as `LightGBMAdapter(score, threshold)`. A firm label with a lower probability becomes `UNCLEAR`, and `lean` keeps the firm label as a hint. Rule outputs and synthetic test scores provide no estimate of model accuracy.
+
+## Run the BamiBERT worker
+
+The worker loads the BamiBERT checkpoint on a team computer with CUDA. Ask a team member for the checkpoint directory. The weights stay outside Git, and the worker verifies their hashes before loading the model. From the repository root on that computer, set a nonblank ASCII bearer token and run the worker with the `bamibert` extra.
+
+```powershell
+$env:SMARTNOTICE_WORKER_TOKEN = '<shared ASCII token>'
+$checkpointDirectory = '<checkpoint directory>'
+$workerAddress = '<private worker address>'
+uv run --extra bamibert smartnotice worker --model $checkpointDirectory --host $workerAddress --port 8100
+```
+
+The worker uses HTTP without TLS. Bind it to an address on a private encrypted network such as Tailscale that the service can reach. Do not open a router port. Both `GET /health` and `POST /v1/extract` require the bearer token. The health response reports the checkpoint identifier.
+
+Set the worker URL and the same token in the tracker service environment, then restart the service or recreate its Compose container. Keep credentials out of browser code and version control.
+
+```powershell
+$env:SMARTNOTICE_WORKER_URL = 'http://<private worker address>:8100'
+$env:SMARTNOTICE_WORKER_TOKEN = '<shared ASCII token>'
+```
+
+For the optional fallback, also set `SMARTNOTICE_HF_TOKEN` to a read token scoped to the team's private Hugging Face Space. Either host can be configured on its own. The service does not load the checkpoint and needs neither PyTorch nor Transformers. See the [import contract](interface.md#optional-bamibert-web-imports) for routing and limits.
 
 ## Load the applicability model
 
