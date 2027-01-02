@@ -111,8 +111,12 @@ def _annotation(notice: Notice, payload: dict) -> Annotation:
             interpretation = None
             if label == "TIME":
                 normalized, inferred = normalize_time_evidence(item["text"], notice.reference_date)
-                expected_date = normalized.isoformat() if normalized is not None else None
-                if item["date"] != expected_date or item["inferred_year"] is not inferred:
+                stated, flag = item["date"], item["inferred_year"]
+                if not isinstance(stated, str | None) or type(flag) is not bool:
+                    raise ValueError("Invalid BamiBERT evidence")
+                # A host of another version can know fewer or more date forms, so
+                # only two different readings show an invalid answer.
+                if stated and normalized and (stated, flag) != (normalized.isoformat(), inferred):
                     raise ValueError("Invalid BamiBERT evidence")
                 interpretation = item["role"], normalized, inferred
             key = start, end, label, interpretation

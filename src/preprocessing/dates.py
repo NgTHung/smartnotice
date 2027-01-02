@@ -22,22 +22,50 @@ def normalize_date(value: str, reference_date: date | None = None) -> tuple[date
         return None, False
 
 
-_DATE_WITH_CUE = re.compile(
-    r"\s*(?:(?:trước|chậm nhất|hạn chót|đến(?: hết)?|từ)\s*:?\s*)?"
-    r"(?:ngày\s+)?(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{4})?)\s*",
+# A date never starts or ends inside a longer number, a range such as `10-12/11/2026`,
+# a month such as `11/2026` or a clock range such as `9h00-11h00`.
+_DATE = re.compile(
+    r"(?<![\dhg:/.-])(\d{1,2})(?:[/.-](\d{1,2})(?:[/.-](\d{4}))?(?![/.-]?\d|\s*(?:h|g|:))"
+    r"|\s+tháng\s+(\d{1,2})(?:\s+năm\s+(\d{4}))?(?!\d))",
     re.IGNORECASE,
 )
+_CLOCK_OR_WEEKDAY = (
+    r"(?<!\d)\d{1,2}\s*(?:(?:giờ|h|g)(?:\s*\d{2}(?!\d))?(?:\s*(?:phút|ph|p)\b)?|:\s*\d{2}(?!\d))"
+    r"|\bthứ\s*(?:[2-7]|hai|ba|tư|năm|sáu|bảy|bẩy)\b|\bchủ\s+nhật\b|\bCN\b"
+    r"|\b(?:buổi\s+)?(?:sáng|trưa|chiều|tối)\b"
+)
+_BEFORE_DATE = re.compile(
+    _CLOCK_OR_WEEKDAY
+    + r"|\b(?:trước|chậm\s+nhất|hạn\s+chót|hạn\s+cuối|đến|tới|hết|(?:kể\s+)?từ|nay|vào|lúc|là"
+    r"|dự\s+kiến|ngày|mai|hôm\s+nay|tuần\s+(?:này|sau|tới))\b",
+    re.IGNORECASE,
+)
+_AFTER_DATE = re.compile(_CLOCK_OR_WEEKDAY + r"|\b(?:từ|đến|lúc|dự\s+kiến)\b", re.IGNORECASE)
+_PUNCTUATION = re.compile(r"[\s,;:.|()–—-]*")
 
 
 def normalize_time_evidence(
     value: str, reference_date: date | None = None
 ) -> tuple[date | None, bool]:
-    """Normalize a single numeric date with an optional cue while preserving source evidence.
+    """Normalize the single date of a time expression while preserving source evidence.
 
-    Missing years follow the reference-date policy of normalize_date. Durations, intervals,
-    relative expressions, and text with multiple dates remain unresolved.
+    A cue such as `trước`, a clock time or range, a weekday, a part of the day and
+    Markdown emphasis can surround the date. Missing years follow the reference-date
+    policy of normalize_date. Durations, intervals, relative expressions, text with
+    several dates and any other wording remain unresolved.
     """
-    match = _DATE_WITH_CUE.fullmatch(value)
-    if not match:
+    value = value.replace("*", "")
+    dates = list(_DATE.finditer(value))
+    if len(dates) != 1:
         return None, False
-    return normalize_date(match[1].replace(".", "/"), reference_date)
+    (match,) = dates
+    for pattern, rest in (
+        (_BEFORE_DATE, value[: match.start()]),
+        (_AFTER_DATE, value[match.end() :]),
+    ):
+        if not _PUNCTUATION.fullmatch(pattern.sub(" ", rest)):
+            return None, False
+    day, month, year, named_month, named_year = match.groups()
+    year = year or named_year
+    parts = [day, month or named_month, *([year] if year else [])]
+    return normalize_date("/".join(parts), reference_date)
