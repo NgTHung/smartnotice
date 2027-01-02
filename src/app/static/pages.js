@@ -199,7 +199,9 @@ export async function schoolNotices(submit, board) {
 }
 
 export function feeds(board, automatic, lastCheck) {
-  return `<div class="wide sources"><div class="spread"><h1>Nguồn tin</h1>${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div>
+  return `<div class="wide sources"><div class="spread row"><h1>Nguồn tin</h1>
+ <div class="row">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
+ ${btn('refresh', icon('repeat') + 'Làm mới lịch', 'box')}</div></div>
  <section class="card panelBox">
  <div class="spread">
  <div><label class="row"><input id="automatic" class="check" type="checkbox" ${automatic ? 'checked' : ''}>Tự cập nhật lịch</label>
@@ -207,6 +209,5 @@ export function feeds(board, automatic, lastCheck) {
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
- <div class="actions">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}</div>
  </section></div>`;
 }

@@ -205,7 +205,7 @@ function render() {
   ][page]();
   const footer = `<footer>${board.events.some((t) => t.synthetic) ? 'Có thông báo mẫu · ' : ''}${loggedIn() ? 'Lịch trường đã lưu · Lịch cá nhân chỉ ở thẻ này' : 'Dữ liệu chỉ lưu trong phiên'}</footer>`;
   el('#app').innerHTML = `
- <header><div class="top row"><div class="brand">${logo}SmartNotice</div>${nav()}
+ <header><div class="top row">${btn('page:0', logo + 'SmartNotice', 'brand', 'SmartNotice – Về trang chủ')}${nav()}
  <div class="fill"></div>
  ${page !== PROFILE ? btn('search', icon('search'), 'icon', 'Tìm kiếm sự kiện') + btn('add', icon('plus') + 'Thêm', 'primary', 'Thêm sự kiện') : ''}
  ${btn('account', '<span class="avatar">SV</span>', page === PROFILE ? 'user selected' : 'user', 'Tài khoản sinh viên')}
