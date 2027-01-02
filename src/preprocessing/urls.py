@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from smartnotice.parsers.addresses import find_email_addresses
+from smartnotice.parsers.addresses import EMAIL_LIKE, find_email_addresses, normalize_email
 
 MAX_PERCENT_DECODINGS = 8
 
@@ -48,13 +48,14 @@ class URLInspection:
     addresses: set[str]
 
 
-def inspect_url(raw: str) -> URLInspection:
+def inspect_url(raw: str, *, personal_mail: bool = False) -> URLInspection:
     """Inspect HTTP(S)/www URLs without changing encoded component boundaries.
 
     Split path segments and query pairs before percent decoding. Decode at most
     eight layers with strict UTF-8; malformed/excessive encoding raises a safe
     ValueError. Only query components interpret literal + as a space. HTML
-    entities are not decoded here. No request is made.
+    entities are not decoded here. Personal mail includes extra address forms and
+    address-like strings in the returned sets. No request is made.
     """
     parts = urlsplit("https://" + raw if raw.lower().startswith("www.") else raw)
     if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
@@ -71,11 +72,20 @@ def inspect_url(raw: str) -> URLInspection:
             outside_values.extend([_decode(key, query=True), _decode(value, query=True)])
     else:
         outside_values.append(_decode(parts.fragment))
-    outside = {email.address for value in outside_values for email in find_email_addresses(value)}
+
+    def addresses_in(value: str) -> set[str]:
+        addresses = {
+            email.address for email in find_email_addresses(value, personal_mail=personal_mail)
+        }
+        if personal_mail:
+            addresses.update(normalize_email(match.group()) for match in EMAIL_LIKE.finditer(value))
+        return addresses
+
+    outside = {address for value in outside_values for address in addresses_in(value)}
     addresses = outside | {
-        email.address
+        address
         for pair in query
         for value in (pair.key, pair.value)
-        for email in find_email_addresses(value)
+        for address in addresses_in(value)
     }
     return URLInspection(parts, query, outside, addresses)

@@ -1,5 +1,5 @@
-import { btn, el, icon, show, sources } from './ui.js';
-import { request } from './api.js';
+import { bamibertOption, btn, el, icon, show, sources } from './ui.js';
+import { loggedIn, request } from './api.js';
 import { bindPickers } from './picker.js';
 import {
   anchor,
@@ -107,18 +107,18 @@ function schoolNotice(notice) {
   if (notice.revision > 1) facts.push('Cập nhật ' + timestamp(notice.changed_at));
   if (notice.warnings.includes('attachment_context_review')) facts.push('Có tệp đính kèm');
   if (notice.removed) facts.push('Trường đã gỡ tin');
-  return `<li>${noticeLink(notice.url, notice.title)}<br><small>${esc(facts.join(' · '))}</small></li>`;
+  const add = notice.removed ? '' : `<br><button type="button" class="link" data-url="${esc(notice.url)}"
+    aria-label="Thêm vào lịch: ${esc(notice.title)}">Thêm vào lịch</button>`;
+  return `<li>${noticeLink(notice.url, notice.title)}<br><small>${esc(facts.join(' · '))}</small>${add}</li>`;
 }
 
-export function addNotice(submit, available) {
+export function addNotice(submit, board) {
   show('Thêm thông báo', `<form id="notice" class="stack">
     <p class="hint">Chỉ nhập thông báo web công khai hoặc dữ liệu mẫu. Nội dung có thể được gửi đến dịch vụ AI khi bạn yêu cầu tạo câu hỏi. Không dán thư riêng.</p>
     <label class="field">Mã luồng tin<input name="stream" value="course" required maxlength="64" pattern="[a-z0-9_\\-]+"></label>
     <small>Giữ nguyên mã luồng và tên hoạt động để cập nhật việc đã có.</small>
     <label class="field">Ngày đăng (nếu đã xác minh)<input name="reference_date" type="date"></label>
-    <label class="side"><input name="use_bamibert" type="checkbox" ${available ? '' : 'disabled'}>
-      ${available ? 'Dùng BamiBERT để đọc văn bản tự do' : 'Máy chủ chưa cấu hình BamiBERT'}</label>
-    ${available ? '<small>Chỉ chọn khi dùng dữ liệu mẫu hoặc nội dung đã được duyệt để gửi đến Hugging Face. Dịch vụ nhận văn bản đã xử lý và ngày đăng.</small>' : ''}
+    ${bamibertOption(board)}
     <label class="field">Nội dung<textarea name="text" required rows="5" maxlength="16000" placeholder="Đăng ký hội thảo | K24 | Hạn 26/12/2026 | Moodle"></textarea></label>
     <button class="primary">Thêm vào lịch</button>
     <p class="alert" role="alert"></p></form><p role="status"></p>`);
@@ -127,13 +127,13 @@ export function addNotice(submit, available) {
   const {stream, text, reference_date, use_bamibert} = form.elements;
   const example = text.placeholder;
   use_bamibert.onchange = () => {
-    text.maxLength = use_bamibert.checked ? 12000 : 16000;
+    text.maxLength = use_bamibert.checked ? board.bamibert_text_limit : 16000;
     text.placeholder = use_bamibert.checked ? 'Sinh viên nộp hồ sơ học bổng trước ngày 25/12/2026.' : example;
   };
   form.onsubmit = event => {
     event.preventDefault();
     if (text.value.length > text.maxLength) {
-      form.querySelector('.alert').textContent = 'BamiBERT nhận tối đa 12.000 ký tự.';
+      form.querySelector('.alert').textContent = 'Chỉ nhận tối đa ' + text.maxLength.toLocaleString('vi-VN') + ' ký tự.';
       return;
     }
     submit({
@@ -143,7 +143,7 @@ export function addNotice(submit, available) {
   };
 }
 
-export async function schoolNotices(submit) {
+export async function schoolNotices(submit, board) {
   const schools = await request('sources');
   const sections = await Promise.all(schools.map(async (school) => {
     const notices = await request('sources/' + encodeURIComponent(school.id) + '/notices');
@@ -162,12 +162,22 @@ export async function schoolNotices(submit) {
   show('Thông báo từ trường', schools.length
     ? `<form id="readPage" class="stack">
         <label class="field">Địa chỉ thông báo từ trang trường được hỗ trợ<input name="url" type="url" maxlength="2000" required placeholder="https://"></label>
+        ${bamibertOption(board, true)}
+        <p class="alert" role="alert"></p>
         <button class="primary">Đọc trang và thêm vào lịch</button></form><p role="status"></p>` +
-      '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Tin này không tự thêm vào lịch.</p>' + sections.join('')
+      '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Chọn “Thêm vào lịch” dưới một tin để đọc tin đó.</p>' + sections.join('')
     : '<p class="hint">Máy chủ chưa theo dõi trang thông báo nào.</p>');
-  if (schools.length) el('#readPage').onsubmit = event => {
+  if (!schools.length) return;
+  const form = el('#readPage');
+  form.onsubmit = event => {
     event.preventDefault();
-    submit({kind:'url', url:event.target.elements.url.value.trim()}, event.target);
+    const {url, use_bamibert} = form.elements;
+    submit({kind:'url', url:url.value.trim(), ...(use_bamibert.checked && {use_bamibert:true})}, form);
+  };
+  for (const button of document.querySelectorAll('dialog [data-url]')) button.onclick = () => {
+    form.elements.url.value = button.dataset.url;
+    form.scrollIntoView({block:'nearest'});
+    form.requestSubmit();
   };
 }
 
@@ -180,7 +190,8 @@ export function feeds(board, automatic, lastCheck) {
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
- <div class="actions">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
+ <div class="actions">${loggedIn() ? btn('mailAgents', icon('mail') + 'Kết nối email', 'box') : ''}
+ ${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
  ${btn('addNotice', 'Thêm thông báo', 'box')}
  ${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
  <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a></div>

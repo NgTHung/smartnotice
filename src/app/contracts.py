@@ -6,13 +6,18 @@ from typing import Annotated, Literal, get_args
 from pydantic import Field, StringConstraints, field_validator, model_validator
 from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Span, StudentStatus
 
+MAX_TEXT = 16000
 Source = Literal["web", "email"]
+BamibertHost = Literal["worker", "space"]
 ErrorCode = Literal[
     "session_required",
     "login_required",
     "registration_closed",
     "invalid_credentials",
     "workspace_required",
+    "terms_outdated",
+    "agent_revoked",
+    "agent_outdated",
     "too_many_attempts",
     "not_found",
     "method_not_allowed",
@@ -100,6 +105,66 @@ class StorageConsent(Record):
     terms_version: int = Field(ge=1)
 
 
+class PairingCode(Record):
+    """Return a one-time code and its remaining lifetime in seconds."""
+
+    code: str = Field(max_length=20, repr=False)
+    expires_in: int
+
+
+class PairRequest(Record):
+    """Submit a one-time code and a computer name without control characters."""
+
+    code: str = Field(max_length=20, repr=False)
+    name: str = Field(min_length=1, max_length=40, pattern=r"^[^\x00-\x1f\x7f-\x9f]+$")
+
+
+class AgentToken(Record):
+    """Return the paired computer's bearer token once."""
+
+    token: str = Field(min_length=1, repr=False)
+
+
+class PairedComputer(Record):
+    """Show a paired computer's name and UTC times, with no upload time before its first."""
+
+    id: str
+    name: str
+    paired: datetime
+    last_upload: datetime | None
+
+
+class MailUpload(Record):
+    """Hold everything that an upload contains.
+
+    `reference_date` comes from the mail header. `stream` is a keyed hash of the
+    thread root, so only this computer can link it to a message ID. Automatic
+    redaction does not find every identifier.
+    """
+
+    text: str = Field(min_length=1, max_length=MAX_TEXT, repr=False)
+    redaction_count: int = Field(ge=0)
+    reference_date: date | None
+    stream: Stream
+    parser_warnings: list[
+        Annotated[str, StringConstraints(pattern=r"^[a-z_]{1,64}(:[A-Z][A-Za-z0-9]{1,63})?$")]
+    ] = Field(max_length=20)
+    filter_version: int
+
+
+class MailReceipt(Record):
+    """Return the number of tasks changed by an agent upload."""
+
+    changed: int
+
+
+class AgentStatus(Record):
+    """Name the computer and show the UTC deletion date in the workspace's last 30 days."""
+
+    name: str
+    deletes_on: date | None
+
+
 class WorkspaceKey(Record):
     """Name a workspace that an earlier version saved under a key."""
 
@@ -131,15 +196,21 @@ class WebInput(Record):
     use_bamibert: bool = Field(default=False, strict=True)
     preserve_extractor: bool = Field(default=False, strict=True)
     stream: Stream
-    text: str = Field(min_length=1, max_length=16000)
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
     reference_date: date | None = None
 
 
 class MailInput(Record):
-    """Submit base64 MIME bytes with a local consent reference for this import."""
+    """Submit base64 MIME bytes with a local consent reference for this import.
+
+    Without a stream the server derives one from the bytes, so the same mail is added
+    once. Set use_bamibert to send the redacted text to a configured BamiBERT host. The
+    default uses the local extractor, which reads only the structured demo format.
+    """
 
     kind: Literal["email"]
-    stream: Stream
+    use_bamibert: bool = Field(default=False, strict=True)
+    stream: Stream | None = None
     eml: str = Field(min_length=1, max_length=700000)
     consent_ref: Code
 
@@ -148,10 +219,12 @@ class UrlInput(Record):
     """Submit the address of a page from a source that this server follows.
 
     The server reads the page and derives the stream from its address, so submitting
-    a changed page again revises its tasks.
+    a changed page again revises its tasks. Set use_bamibert to send the redacted
+    text to a configured BamiBERT host. The default uses the local extractor.
     """
 
     kind: Literal["url"]
+    use_bamibert: bool = Field(default=False, strict=True)
     url: str = Field(min_length=1, max_length=2000)
 
 
@@ -500,12 +573,17 @@ class Board(Record):
     `last_change` is the sequence of the newest change, from which a client can follow
     `/v1/changes`. `changed` names the tasks that the submitted notice created or
     changed. `calendar` holds the subscription path after the user creates a link.
+    `bamibert_hosts` lists who can receive the text of an import that selects BamiBERT:
+    the team worker, the Hugging Face Space, or the worker with the Space as fallback.
+    `bamibert_text_limit` is the longest redacted text that such an import accepts.
     """
 
     profile: Student
     events: list[ListedTask]
     pending_feeds: list[Source]
     bamibert_available: bool = False
+    bamibert_hosts: list[BamibertHost] = []
+    bamibert_text_limit: int | None = None
     last_change: int
     changed: list[str] = []
     calendar: str | None = None
@@ -545,9 +623,10 @@ class Snapshot(Record):
     """Persist one account workspace without raw source bytes or consent references.
 
     `seen` lists the known notices, oldest first. `latest` maps a stream to the raw hash
-    of its last committed notice. `last_change` counts all changes, and `removed_change`
-    is the newest one that is missing from `changes`. Workspaces saved before these
-    fields existed load without them.
+    of its last committed notice. `stream_links` maps an agent stream to the
+    stream that first supplied its mail, oldest link first. `last_change` counts all changes.
+    `removed_change` is the newest one that is missing from `changes`. Older
+    workspaces load without these fields.
     """
 
     profile: Student
@@ -558,6 +637,7 @@ class Snapshot(Record):
     wording_aliases: dict[str, str] = {}
     page_actions: dict[str, list[tuple[str, int, int]]] = {}
     latest: dict[str, str] = {}
+    stream_links: dict[str, str] = {}
     # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
     last_change: int = 0

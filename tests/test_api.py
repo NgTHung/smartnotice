@@ -14,7 +14,7 @@ from smartnotice.app.api import create_app
 from smartnotice.app.clients import ClientLimit
 from smartnotice.app.extraction import extract_demo
 from smartnotice.app.vault import Vault
-from smartnotice.app.workspaces import AccountWorkspaces
+from smartnotice.app.workspaces import TERMS_VERSION, AccountWorkspaces
 from smartnotice.schemas import Annotation
 
 TEXT = "Đăng ký học phần | K24 | Hạn 18/12/2026 | Cổng đào tạo"
@@ -175,7 +175,7 @@ def test_demos_leave_an_extraction_slot_to_accounts(pool, tmp_path):
         credentials = {"username": "student-01", "password": "an invented phrase"}
         token = client.post("/v1/auth/register", json=credentials).json()["token"]
         owner = {"Authorization": "Bearer " + token}
-        client.put("/v1/workspace", json={"terms_version": 1}, headers=owner)
+        client.put("/v1/workspace", json={"terms_version": TERMS_VERSION}, headers=owner)
         pending = pool.submit(_import, client, _open(client))
         try:
             assert extract.started[TEXT].wait(WAIT)

@@ -67,12 +67,16 @@ export function signIn(service, register, submit, message = '') {
   window.scrollTo(0, 0);
 }
 
+// Raise TERMS_VERSION in workspaces.py when this text changes its meaning.
+export const storageTerms = `<p>SmartNotice lưu lịch trên máy chủ để bạn mở lại từ các thiết bị khác. Dữ liệu gồm nội dung thông báo đã tự động lọc thông tin cá nhân, công việc, lịch sử, câu trả lời, hồ sơ sinh viên, liên kết lịch, tên các máy tính đã kết nối và thời điểm gửi thư gần nhất của chúng.</p>
+    <p>Dữ liệu trên đĩa được mã hóa, trừ tên máy tính đã kết nối và thời điểm gửi thư. Người vận hành có thể đọc được tất cả. Bộ lọc có thể bỏ sót thông tin cá nhân. Hãy kiểm tra thông báo trước khi thêm.</p>
+    <p>Nếu bạn kết nối email, chương trình trên máy tính của bạn lọc thông tin cá nhân rồi gửi phần văn bản còn lại và ngày gửi thư đến đây. Một máy tính của nhóm SmartNotice đọc văn bản để tìm công việc. Nếu máy đó không trả lời được, Hugging Face sẽ đọc. Thư không được dùng để nghiên cứu hoặc huấn luyện.</p>
+    <p>Mỗi việc cùng lịch sử được xóa sau 90 ngày kể từ mốc ngày hoặc thay đổi cuối cùng. Dữ liệu lịch được xóa sau 180 ngày kể từ lần đăng nhập cuối hoặc lần đồng ý điều khoản này, tùy mốc nào muộn hơn, hoặc khi bạn yêu cầu xóa. Bản sao lưu có thể tồn tại lâu hơn. Tên đăng nhập và thời điểm đăng nhập được giữ đến khi xóa tài khoản.</p>`;
+
 export function storageNotice(username) {
   el('#app').innerHTML = `<main class="wide"><section class="card panelBox stack">
     <h1>Lưu lịch của ${esc(username)}</h1>
-    <p>SmartNotice lưu lịch trên máy chủ để bạn mở lại từ các thiết bị khác. Dữ liệu gồm nội dung thông báo đã tự động lọc thông tin cá nhân, công việc, lịch sử, câu trả lời, hồ sơ sinh viên và liên kết lịch.</p>
-    <p>Dữ liệu trên đĩa được mã hóa nhưng người vận hành có thể đọc được. Bộ lọc có thể bỏ sót thông tin cá nhân. Hãy kiểm tra thông báo trước khi thêm.</p>
-    <p>Mỗi việc cùng lịch sử được xóa sau 90 ngày kể từ mốc ngày hoặc thay đổi cuối cùng. Dữ liệu lịch được xóa sau 180 ngày kể từ lần đăng nhập cuối hoặc khi bạn yêu cầu xóa. Bản sao lưu có thể tồn tại lâu hơn. Tên đăng nhập và thời điểm đăng nhập được giữ đến khi xóa tài khoản.</p>
+    ${storageTerms}
     <p class="authStatus" role="status"></p>
     <div class="actions">${btn('accept', 'Đồng ý và tiếp tục', 'primary')}${btn('signOut', 'Đăng xuất', 'box')}${btn('deleteAccount', 'Xóa tài khoản', 'trash')}</div>
   </section></main>`;

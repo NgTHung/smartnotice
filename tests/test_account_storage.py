@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -11,8 +12,9 @@ from fastapi.testclient import TestClient
 from smartnotice.app import accounts as module
 from smartnotice.app import vault as vault_module
 from smartnotice.app.accounts import Accounts
+from smartnotice.app.agents import Agents, AgentsFull
 from smartnotice.app.api import create_app
-from smartnotice.app.database import RETENTION_SECONDS, connect, open_from_env
+from smartnotice.app.database import RETENTION_SECONDS, SCHEMA_VERSION, connect, open_from_env
 from smartnotice.app.vault import DecryptionError, Vault, create_key_file, key_id
 from smartnotice.app.workspaces import AccountWorkspaces
 from smartnotice.cli import main
@@ -82,6 +84,19 @@ def owners(accounts, workspaces):
     return result
 
 
+@pytest.fixture
+def agents(path, clock, owners):
+    return Agents(path, clock=clock)
+
+
+def new_code(agents, account):
+    with connect(agents.path) as db:
+        (login,) = db.execute(
+            "SELECT token_hash FROM logins WHERE account_id = ?", (account,)
+        ).fetchone()
+    return agents.new_code(account, login)
+
+
 def rows(path, table):
     with connect(path) as db:
         return db.execute(f"SELECT * FROM {table}").fetchall()
@@ -135,16 +150,121 @@ def test_a_new_calendar_token_disables_the_old_one(workspaces, owners):
     assert workspaces.calendar(owners[0]) is None and workspaces.by_calendar("c" * 32) is None
 
 
-def test_deleting_an_account_removes_every_private_row(path, accounts, workspaces, owners):
+def test_deleting_an_account_removes_every_private_row(path, accounts, workspaces, owners, agents):
     ann, binh = owners
+    for account in owners:
+        assert agents.pair(new_code(agents, account), "Laptop")
+        new_code(agents, account)
     accounts.delete(ANN)
     with connect(path) as db:
         tables = [n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-        assert set(tables) == {"accounts", "logins", "workspaces"}
+        assert set(tables) == {"accounts", "agents", "logins", "pairing_codes", "workspaces"}
         for table in tables:
             found = db.execute(f"SELECT * FROM {table}").fetchall()
             assert found and not any(ann in row for row in found)
     assert workspaces.by_calendar(TOKEN) is None and workspaces.load(binh) == OTHER_STATE
+
+
+def test_a_code_pairs_one_computer_once(path, agents, owners):
+    code = new_code(agents, owners[0])
+    assert re.fullmatch("[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}", code)
+    (account, code_hash, _) = rows(path, "pairing_codes")[0]
+    assert account == owners[0]
+    assert code_hash == module.token_hash(code.replace("-", ""))
+    token = agents.pair(" " + code.lower().replace("-", " "), "Laptop")
+    assert agents.owner(token)[1:] == (owners[0], "Laptop")
+    assert agents.pair(code, "Laptop") is None
+    assert rows(path, "agents")[0][2] == module.token_hash(token)
+    stored = str(rows(path, "agents") + rows(path, "pairing_codes"))
+    assert token not in stored and code not in stored
+
+
+def test_codes_expire_and_replace_each_other(agents, owners, clock):
+    first, second = new_code(agents, owners[0]), new_code(agents, owners[0])
+    assert agents.pair(first, "Laptop") is None
+    clock.now += 600
+    assert agents.pair(second, "Laptop") is None
+
+
+def test_an_account_pairs_five_computers(agents, owners):
+    for number in range(5):
+        agents.pair(new_code(agents, owners[0]), f"PC {number}")
+    with pytest.raises(AgentsFull):
+        new_code(agents, owners[0])
+    assert new_code(agents, owners[1])
+    paired = agents.list(owners[0])
+    assert [agent["name"] for agent in paired] == [f"PC {number}" for number in range(5)]
+    assert agents.revoke(owners[0], paired[0]["id"])
+    assert new_code(agents, owners[0])
+
+
+def test_an_account_cannot_revoke_the_computer_of_another(agents, owners):
+    token = agents.pair(new_code(agents, owners[0]), "Laptop")
+    assert not agents.revoke(owners[1], agents.owner(token).id)
+    assert agents.list(owners[1]) == [] and agents.owner(token)
+
+
+@pytest.mark.parametrize(
+    "event", ["revoke", "workspace", "password", "disable", "delete", "expiry"]
+)
+def test_a_token_ends_with_its_pairing(agents, accounts, workspaces, owners, clock, event):
+    token, code = agents.pair(new_code(agents, owners[0]), "Laptop"), new_code(agents, owners[0])
+    other = agents.pair(new_code(agents, owners[1]), "Desktop")
+    if event == "expiry":
+        clock.now += 180 * 24 * 3600
+    else:
+        {
+            "revoke": lambda: agents.revoke(owners[0], agents.owner(token).id),
+            "workspace": lambda: workspaces.delete(owners[0]),
+            "password": lambda: accounts.set_password(ANN, PASSWORD),
+            "disable": lambda: accounts.set_disabled(ANN, True),
+            "delete": lambda: accounts.delete(ANN),
+        }[event]()
+        assert agents.owner(other)
+    assert agents.owner(token) is None
+    if event not in ("revoke", "expiry"):
+        assert agents.pair(code, "Laptop") is None
+
+
+def test_uploads_do_not_extend_the_workspace(agents, workspaces, owners, clock):
+    end = workspaces.ends(owners[0])
+    token = agents.pair(new_code(agents, owners[0]), "Laptop")
+    agent = agents.owner(token)
+    assert agents.list(owners[0]) == [
+        {"id": agent.id, "name": "Laptop", "paired": clock.now, "last_upload": None}
+    ]
+    clock.now += 60
+    agents.uploaded(agent.id)
+    assert agents.list(owners[0])[0]["last_upload"] == clock.now
+    assert workspaces.ends(owners[0]) == end
+
+
+def test_accepting_terms_updates_the_version_and_the_workspace_end(workspaces, owners, clock):
+    account = owners[0]
+    assert workspaces.terms(account) == 1
+    assert workspaces.ends(account) == clock.now + RETENTION_SECONDS
+    clock.now += DAY
+    workspaces.accept_terms(account, 2)
+    assert workspaces.terms(account) == 2
+    assert workspaces.load(account) == STATE
+    assert workspaces.ends(account) == clock.now + RETENTION_SECONDS
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_an_older_database_gains_the_agent_tables(
+    path, accounts, workspaces, owners, clock, version
+):
+    with sqlite3.connect(path) as db:
+        db.execute("DROP TABLE agents")
+        db.execute("DROP TABLE pairing_codes")
+        if version == 1:
+            db.execute("ALTER TABLE accounts DROP COLUMN expires")
+        db.execute(f"PRAGMA user_version = {version}")
+    db.close()
+    agents = Agents(path, clock=clock)
+    assert agents.owner(agents.pair(new_code(agents, owners[0]), "Laptop"))
+    assert workspaces.load(owners[0]) == STATE
+    accounts.add("student-03", PASSWORD, lifetime=60)
 
 
 def test_a_reused_username_inherits_nothing(accounts, workspaces, owners):
@@ -220,6 +340,7 @@ def test_a_value_moved_to_another_column_does_not_open(path, workspaces, owners)
 def test_a_workspace_ends_180_days_after_the_last_login(accounts, workspaces, owners, clock):
     clock.now += 100 * DAY
     accounts.login(ANN, PASSWORD)
+    assert workspaces.ends(owners[0]) == clock.now + RETENTION_SECONDS
     clock.now += RETENTION_SECONDS - 100 * DAY
     assert workspaces.load(owners[1]) is None and workspaces.by_calendar(OTHER_TOKEN) is None
     assert workspaces.load(owners[0]) == STATE
@@ -496,7 +617,7 @@ def test_a_version_1_database_is_upgraded_with_its_accounts(path, accounts, work
     assert workspaces.load(owners[0]) == STATE
     accounts.add("student-03", PASSWORD, lifetime=60)
     with connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA user_version").fetchone() == (SCHEMA_VERSION,)
 
 
 def test_a_database_of_a_later_version_is_refused(settings, path, accounts):

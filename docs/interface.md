@@ -4,7 +4,7 @@ Annotations need stable evidence so every extracted task can be checked against 
 
 The Pydantic models in [`src/schemas.py`](../src/schemas.py) define accepted fields. JSON Lines files use UTF-8, one object per line. Unknown schema fields fail validation.
 
-The [tracker API](tracker.md) uses these preparation and evidence rules for transient predictions. Its [OpenAPI contract](openapi.json) defines session objects separately from corpus annotations.
+The [tracker API](tracker.md) uses these preparation and evidence rules for its predictions. Its [OpenAPI contract](openapi.json) defines tracker requests and responses separately from corpus annotations.
 
 ## Trace a document
 
@@ -70,7 +70,7 @@ The LLM draft schema in `src/labeling/llm.py` contains quoted spans and events. 
 
 Real notices require a `ProviderApproval` JSONL row matching the prepared-text hash, document ID, provider, recorded reviewer/time, privacy clearance, and provider-use permission. The prepared privacy flag does not satisfy this requirement. The same file is the human review ledger: `privacy_cleared` on a row matching the current text hash admits a real notice to `export-tasks`, while provider transfer also needs `provider_use_approved` and the provider's name in `providers`, which can be empty for a privacy-only review. `export-tasks` holds uncleared real notices out of its output and refuses to write when none qualify. An invalid ledger row stops either command. `privacy-review-queue` lists uncleared real notices as `PrivacyReviewItem` JSONL containing the text, its hash, review counts, and a blank `approval` template. That template fails validation until a person completes it. The queue contains prepared text, so keep it private. The [LLM review procedure](llm-labeling.md) owns the approval and provider configuration steps.
 
-This approval covers the research corpus. The tracker handles notices that students submit, and it can send the prepared text of a public web notice to a provider to [write questions for a student](tracker.md#know-what-the-service-sends). The questions never become annotations or training data. The [application design](system-design-2026-12-22.md#process-notices-in-the-queue) also allows prepared mail to go to Hugging Face for task extraction, but no tracker route sends mail to a provider. Mail in the corpus needs the approval above.
+This approval covers the research corpus. The tracker handles notices that students submit, and it can send the prepared text of a public web notice to a provider to [write questions for a student](tracker.md#know-what-the-service-sends). The questions never become annotations or training data. The [paired mail upload route](#redacted-mail-from-paired-computers) uses prepared mail for task extraction under the tracker storage notice. Mail in the corpus still requires the approval above.
 
 `import-reviewed-labels` compares a human Label Studio export with the original prediction task file and current Notice text. Each exported task needs exactly one completed or canceled annotation and an identifiable pseudonymous/numeric reviewer. Successful imports produce canonical annotations plus `ReviewRecord` JSONL rows. Decisions distinguish matching content (`accepted`), valid differences (`edited`), and cancellation (`skipped`). Records bind the source text, original prediction, run ID, and final annotation hash. Skipped tasks produce no annotation. This exchange records assisted review; it does not establish independent human agreement or adjudication.
 
@@ -105,13 +105,17 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 
 ### Optional BamiBERT web imports
 
-Set `SMARTNOTICE_HF_TOKEN` on the backend to a read token scoped to the private
-`phattruong344/SmartNotice` Space. Restart the server or recreate the Compose service.
-Keep the token out of browser code and version control. Anyone with import access can
-consume the server account's GPU quota. The dashboard supports accounts and demos. Limit access to the service if the Space quota is intended only for a private group.
+Select `Dùng BamiBERT` in `Thêm thông báo` for public or invented web text, or in
+`Thông báo từ trường` for a public school page. The `Từ email` tab of `Thêm` always
+uses BamiBERT when a host is configured. For `POST /v1/notices`, set the strict boolean
+`use_bamibert` to `true`. Omitting the flag or passing `false` uses the local
+extractor, as do background polling and synthetic demo feeds.
 
-In **Nguồn tin** → **Thêm thông báo**, select **Dùng BamiBERT** for synthetic text or reviewed web content
-approved for this provider. The equivalent `POST /v1/notices` request is
+A `kind: "email"` request carries the raw MIME bytes of one mail in base64. The service
+redacts the mail in memory before extraction and keeps only the prepared text. Omit
+`stream` to let the service derive one from the bytes, so the same mail is added once.
+Set `consent_ref` to a reference for the sender's consent. The service checks that it is
+present and does not store it.
 
 ```json
 {
@@ -123,22 +127,74 @@ approved for this provider. The equivalent `POST /v1/notices` request is
 }
 ```
 
-Only prepared text (up to 12,000 characters) and the optional publication date go to
-the Space. The flag defaults to false. Email, background polling and demo feeds do
-not call the Space. The board exposes availability as `bamibert_available` without returning credentials.
-The task list includes both review flags. Fetch full evidence and history from `GET /v1/events/{event_id}`.
-Local and remote imports have independent concurrency limits. A process accepts up to
-12 remote attempts per rolling hour, with at most 4 per client across sessions.
-Demos collectively can use at most 8 of the 12 attempts. Signed-in accounts can use any remaining capacity.
-Clients share a key by IPv4 address or IPv6 /64. Failed outbound attempts count.
-Requests refused before extraction because of missing configuration, input length
-or a remote rate limit consume no demo extraction quota.
-Identical retries after success use no quota. HTTP 429 includes `Retry-After`.
-The counter resets on restart. Use a shared proxy limit for multiple workers.
+For a URL request, replace the stream, text and reference date with a `url` from
+an enabled school source. The service reads and redacts the page. An unverified
+publication date on the page leaves the reference date unset.
+
+The service sends only the redacted text and optional reference date to either
+host. The board sets `bamibert_available` when either host is configured.
+`bamibert_hosts` lists the configured hosts in the order of the calls: `worker` for
+the team computer and `space` for the Hugging Face Space. `bamibert_text_limit` is
+the longest redacted text that such an import accepts, 16,000 characters with the
+worker and 12,000 with only the Space, or `null` without a host. Both dashboard forms
+use these fields to name the recipients before the user submits a notice.
+The [worker setup](tracker.md#run-the-bamibert-worker) lists the required settings.
+
+The worker on a team computer accepts up to 16,000 characters. The service calls
+it first when configured. The connection timeout is 3 seconds. The service
+allows 30 seconds from the start of the request to receive the complete response.
+If the worker cannot acquire its inference lock within 10 seconds, it returns
+HTTP 503. A transport failure, an unsuccessful HTTP response, a response body
+over 16 MiB or a malformed response envelope allows fallback to the configured
+Hugging Face Space when the text fits its 12,000-character limit. With only the Space configured, longer text returns
+`invalid_input`. If the configured worker is unavailable and there is no eligible
+fallback, or if both hosts fail, the service returns retryable HTTP 503
+`model_unavailable`. A valid empty event list returns `no_events`. Invalid event
+evidence returns HTTP 502 `model_invalid_output`. Both results end the request
+without another host call. Each event supplies an argument list. Each `TIME`
+argument supplies the ISO date or `null` and the boolean `inferred_year` derived
+from its exact span text and the notice's reference date. The tracker reads the date
+from the span text itself and uses only its own result. An answer that states another
+date for the same text is rejected. If only one side reads a date, the hosts run
+different versions of the normalizer, and the answer stays valid.
+
+The normalizer accepts one date per span, in digits or as `ngày 25 tháng 12 năm 2026`.
+Cues such as `trước` and `đến hết`, a clock time or range, a weekday, a part of the day
+and Markdown emphasis can surround it. Intervals, several dates, durations and other
+wording stay unresolved.
+
+The Space refuses a notice when the number of predicted actions multiplied by the
+number of token windows exceeds 256. It can also refuse a request when its ZeroGPU
+run limit is reached. The number of allowed runs is unspecified in the ZeroGPU
+documentation. These refusals return `model_unavailable`. The Space hit its run
+limit after a few calls with invented notices during the
+[recorded validation](../reports/validation-2027-01-01-inference-worker.md).
+That check compares outputs and measures runtime on invented notices.
+
+Local and remote imports have independent concurrency limits. Only Space calls
+count toward the rolling hourly quota of 12 per service process, 4 per client
+and 8 across all demos. Clients share a key by IPv4 address or IPv6 /64. Failed
+Space calls count. A demo that reaches either host consumes one submission from
+the general demo limit, even when the worker falls back to the Space. An identical
+successful import can be replayed without another extraction. A quota refusal
+returns HTTP 429 with `Retry-After`. A service restart resets these counters.
+
+Both hosts return event payloads. The tracker builds the annotation and assigns
+`annotator_id="bamibert-space"` for either host. The task shows this value in
+`extractor`. The shared identifier prevents a change of host from triggering
+the tracker rules for a change of extractor. The service logs which host
+answered. Both hosts keep notice text out of their logs. The task list
+includes the status and date review flags. Fetch full evidence and history from
+`GET /v1/events/{event_id}`.
 
 Switching extractors on the same document and reference date records `reextracted`
 for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
 replace its newer revision by changing extractors. Newly detected actions create tasks.
+When a live school page returns to an earlier version, the tracker applies the
+current page as a revision even if the extractor changed. The action offsets saved
+for that version then identify a task whose action the new reading states with a
+shorter or longer span, under the same rule of one unambiguous match. Historical
+pasted text follows the replay rules. An omitted action alone keeps its existing task.
 When switching on the same document, one unambiguous nested action span can match
 an existing task in either direction. Exact matches take precedence. Later notices
 in the same stream can use either matched wording to revise that task. If a later
@@ -182,7 +238,9 @@ A later BamiBERT reading of 28 December updates the task and raises
 Automated web submissions can set `preserve_extractor: true` to skip a notice
 already processed by the other extractor. The default is false for manual imports.
 Repeated actions share one task. Identical arguments are deduplicated. When one
-time span has competing roles in a task, each affected field requires review. For each role, matching dates count once. Conflicting
+time span has competing roles in a task, each affected field requires review. The
+worker returns such a span once per role. The Space leaves it out, so after a fallback
+the date is missing without a review flag, and a task that had it shows a `removed` alert. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
 list names the affected fields. An explicit date in PATCH confirms that field. Choose **Xác nhận ngày** in the task details to confirm the displayed date or a new value. For a disputed date, explicitly sending JSON
 `null` for the field confirms that no date applies. The dashboard offers this
@@ -224,6 +282,77 @@ without specifying the result leaves a previously scheduled event unconfirmed.
 Clearing an active status warning adds an `edited` change and increments the task
 version used as the calendar sequence. Change summaries include `status_review`.
 Repeating the same evidence after a change elsewhere on the page keeps the
-confirmed status and dates. Opening the task alone only clears ordinary alerts. Invalid evidence returns 502. Missing credentials or an
-unavailable Space return 503. The tracker identifies predictions with
-`extractor="bamibert-space"`. Eligibility decisions still use the configured predictor.
+confirmed status and dates. Opening the task alone only clears ordinary alerts.
+Eligibility decisions use the configured predictor.
+
+### Redacted mail from paired computers
+
+| Route | Credential | Request and success response |
+|---|---|---|
+| `POST /v1/agents/pairing-codes` | Account login token | 201 with `code` and `expires_in: 600`. Replaces the workspace's unused code. The workspace must have accepted `TERMS_VERSION` 2 and have fewer than five computers. |
+| `POST /v1/agents` | One-use code | Accepts `code` and `name`. Case, whitespace and hyphens in the code are ignored when matching. The request accepts code strings up to 20 characters and names of 1 to 40 characters without control characters. Returns 201 with `token` once. |
+| `GET /v1/agents` | Account login token | 200 with paired computers, oldest pairing first. Each has `id`, `name`, UTC `paired` and nullable UTC `last_upload`. |
+| `DELETE /v1/agents/{id}` | Account login token | 204 on revocation, or 404 `not_found` when the ID is absent or belongs to another account. |
+| `GET /v1/agent/status` | Agent bearer token | 200 with `name` and `deletes_on`. The date is in UTC and is null if expiry is more than 30 days away. |
+| `POST /v1/agent/notices` | Agent bearer token | Accepts one `MailUpload` and requires current storage terms. Returns 200 with the integer `changed`, including zero for a duplicate. |
+
+The exchange route counts up to 100 attempts per client address in a 15-minute
+window, including successful attempts. IPv6 uses one counter per /64. The route
+returns 401 `invalid_credentials` for a wrong, used or expired code and 429
+`too_many_attempts` after the address limit. A full workspace gets 409 `conflict`
+when it requests a code. A code request without a workspace returns 409
+`workspace_required`. A code request or upload with outdated terms returns 409
+`terms_outdated`. The status and upload routes return 401 `agent_revoked`
+for an invalid or revoked agent token. The upload route returns 409
+`agent_outdated` for a filter version below 4. Uploads with current terms and
+filter version count toward a rolling limit of 120 per account per hour, shared
+by its paired computers. The limit applies before the second privacy pass and
+extraction. HTTP 429 `rate_limited` includes `Retry-After` in seconds. Restarting
+the service clears the limit. See the [tracker error table](tracker.md#handle-errors).
+
+`MailUpload` accepts only the following fields.
+
+| Field | Contract |
+|---|---|
+| `text` | Prepared text of 1 to 16,000 Unicode code points. |
+| `redaction_count` | Nonnegative integer count reported by the agent's filter. |
+| `reference_date` | ISO date from the message header, or null. |
+| `stream` | 1 to 64 lowercase ASCII letters, digits, underscores or hyphens. The agent uses the first 32 hex digits of a keyed digest of the thread root, or of the message bytes if the root is missing. |
+| `parser_warnings` | Up to 20 codes. Each matches `^[a-z_]{1,64}(:[A-Z][A-Za-z0-9]{1,63})?$`. |
+| `filter_version` | Integer version of the agent's privacy filter. |
+
+The tracker applies a second privacy filter, adds its replacements to the
+reported count, and hashes the received UTF-8 text. Task offsets refer to the
+service-prepared text. `privacy_review_required` stays true. New notices go
+through the configured BamiBERT providers using the same request and fallback
+rules as [web imports](#optional-bamibert-web-imports). The service checks the
+pairing before each provider request, including fallback and result retrieval
+from the Space. A snapshot changes only while the account and pairing remain
+active in the transaction that saves it.
+
+Account database schema 3 adds `agents` and `pairing_codes`. The tables store
+SHA-256 hashes of the agent tokens and codes. The computer ID, name, pairing
+and upload times, and code expiry are stored as readable metadata. Opening a
+version 1 or 2 account database upgrades it to version 3. Deleting or expiring
+a workspace cascades to its pairings and unused code. A password reset or
+account disable clears both as well. Agent requests do not extend workspace
+retention. `last_upload` records when the request passed the pairing, terms and
+filter checks, the hourly limit and the concurrent-import check. It precedes
+extraction and duplicate detection.
+
+The agent's local state records the mail connector, target folder or label,
+start date, random `connection_id` and hashes of finished messages. The optional
+`confirmed` field stores the SHA-256 of the UTF-8 service address, bearer token
+and connection ID, separated by zero bytes, after the student confirms the upload.
+A missing digest requires confirmation. The Gmail credential includes the
+connection ID. Missing or mismatched IDs require disconnecting and reconnecting
+before preview or upload. Disconnect removes the matching credential and clears
+the local state under an operating system lock. The service address and token
+stay in the credential store.
+
+When two computers upload mail with the same received-text hash and reference
+date, the duplicate is skipped. If the second stream has no committed notice,
+the workspace links it to the stream that supplied the match. Later uploads use
+the matching stream for duplicate checks and task revisions. A stream with its
+own committed notices keeps its task history. The workspace saves up to 2,000 links in
+`stream_links` and drops the oldest first. Older snapshots load without links.

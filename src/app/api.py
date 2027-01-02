@@ -4,9 +4,11 @@ import asyncio
 import logging
 import sqlite3
 from collections import deque
+from collections.abc import Callable
 from contextlib import ExitStack, asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
+from functools import partial
 from math import ceil
 from pathlib import Path
 from threading import BoundedSemaphore, Lock
@@ -23,7 +25,16 @@ from starlette.exceptions import HTTPException
 
 from .account_routes import Credentials, account_router, address, login_checker
 from .accounts import Accounts
-from .bamibert import configured, extract_bamibert
+from .agent_routes import agent_router
+from .agents import Agents
+from .bamibert import (
+    SPACE_TEXT,
+    check_worker_settings,
+    extract_bamibert,
+    extract_worker,
+    space_configured,
+    worker_configured,
+)
 from .checklist_writer import ChecklistWriter
 from .clients import ClientLimit
 from .contracts import (
@@ -64,9 +75,10 @@ from .errors import (
     StorageUnavailable,
     TrackerError,
     UnknownEvent,
+    WorkerUnavailable,
     origin,
 )
-from .extraction import Extractor, extract_demo, prepare_input, run_extractor
+from .extraction import Extractor, extract_demo, mail_stream, prepare_input, run_extractor
 from .ical import calendar, has_dates, subscribed
 from .model_processes import EXTRACTION_SECONDS, ModelProcesses
 from .questions import PROFILE_OPTIONS
@@ -158,6 +170,7 @@ def create_app(
     if (accounts is None) != (workspaces is None):
         raise ValueError("Configure accounts and workspaces together")
     spaces = Spaces(predict, clients or ClientLimit(), workspaces)
+    agents = Agents(workspaces.path, clock=workspaces.clock) if workspaces else None
     remote_slots = BoundedSemaphore(max_extractions)
     remote_demo = BoundedSemaphore(1)
     remote_calls: deque[tuple[float, str, bool]] = deque()
@@ -178,45 +191,73 @@ def create_app(
                 # Expired rows are deleted on the next access; memory cleanup must continue.
                 log_storage_failure(exc)
 
-    def run_limited(space: Workspace, notice: Notice, client: str | None) -> Annotation:
+    def check_space_quota(now: float, client: str, demo: bool) -> None:
+        while remote_calls and remote_calls[0][0] <= now - 3600:
+            remote_calls.popleft()
+        if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
+            raise RateLimited(
+                "BamiBERT hourly limit reached.",
+                ceil(remote_calls[0][0] + 3600 - now),
+            )
+        if demo:
+            demos = [at for at, _, from_demo in remote_calls if from_demo]
+            if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
+                raise RateLimited("BamiBERT demo limit reached.", ceil(demos[0] + 3600 - now))
+        attempts = [at for at, owner, _ in remote_calls if owner == client]
+        if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
+            raise RateLimited(
+                "BamiBERT hourly limit for this client reached.",
+                ceil(attempts[0] + 3600 - now),
+            )
+
+    def run_limited(
+        space: Workspace, notice: Notice, client: str | None, recheck: Callable[[], None] | None
+    ) -> Annotation:
         pool, demo_pool = (remote_slots, remote_demo) if client is not None else (slots, demo_slot)
         with ExitStack() as held:
             for slot in (pool,) if space.account else (demo_pool, pool):
                 if not slot.acquire(blocking=False):
                     raise Busy("The extractor is busy. Retry shortly.")
                 held.callback(slot.release)
-            if client is not None:
-                if not configured():
+            if client is None:
+                with spaces.one_extraction(space):
+                    return run_extractor(extract, notice)
+
+            use_worker = worker_configured()
+            if use_worker:
+                held.enter_context(spaces.one_extraction(space))
+                try:
+                    extractor = (
+                        extract_worker
+                        if recheck is None
+                        else partial(extract_worker, authorize=recheck)
+                    )
+                    return run_extractor(extractor, notice)
+                except WorkerUnavailable:
+                    if not space_configured() or len(notice.text) > SPACE_TEXT:
+                        raise
+            else:
+                if not space_configured():
                     raise ModelUnavailable("BamiBERT is not configured on this server.")
-                if len(notice.text) > 12000:
-                    raise InvalidInput("Expected web text up to 12000 characters")
-                with guard:
-                    now = monotonic()
-                    while remote_calls and remote_calls[0][0] <= now - 3600:
-                        remote_calls.popleft()
-                    if len(remote_calls) >= REMOTE_IMPORTS_PER_HOUR:
-                        raise RateLimited(
-                            "BamiBERT hourly limit reached.",
-                            ceil(remote_calls[0][0] + 3600 - now),
-                        )
-                    if not space.account:
-                        demos = [at for at, _, demo in remote_calls if demo]
-                        if len(demos) >= REMOTE_DEMO_IMPORTS_PER_HOUR:
-                            raise RateLimited(
-                                "BamiBERT demo limit reached.",
-                                ceil(demos[0] + 3600 - now),
-                            )
-                    attempts = [at for at, owner, _ in remote_calls if owner == client]
-                    if len(attempts) >= REMOTE_IMPORTS_PER_CLIENT:
-                        raise RateLimited(
-                            "BamiBERT hourly limit for this client reached.",
-                            ceil(attempts[0] + 3600 - now),
-                        )
+                if len(notice.text) > SPACE_TEXT:
+                    raise InvalidInput(f"Expected text up to {SPACE_TEXT} characters")
+
+            demo = not space.account
+            if recheck is not None:
+                # An upload whose pairing ended must not use up the shared quota.
+                recheck()
+            with guard:
+                now = monotonic()
+                check_space_quota(now, client, demo)
+                if not use_worker:
                     held.enter_context(spaces.one_extraction(space))
-                    remote_calls.append((now, client, not space.account))
-                return run_extractor(extract_bamibert, notice)
-            with spaces.one_extraction(space):
-                return run_extractor(extract, notice)
+                remote_calls.append((now, client, demo))
+            extractor = (
+                extract_bamibert
+                if recheck is None
+                else partial(extract_bamibert, authorize=recheck)
+            )
+            return run_extractor(extractor, notice)
 
     def import_notice(
         space: Workspace,
@@ -226,8 +267,13 @@ def create_app(
         current: bool = False,
         remote_client: str | None = None,
         preserve_extractor: bool = False,
+        recheck: Callable[[], None] | None = None,
+        agent_id: str | None = None,
     ) -> Board:
-        """Extract and commit a prepared notice. Callers hold the import claim."""
+        """Extract and commit a prepared notice. Callers hold the import claim.
+
+        Run recheck with the workspace locked just before committing extracted tasks.
+        """
         with space.use() as tracker:
             if not tracker.accepts(
                 stream,
@@ -237,10 +283,34 @@ def create_app(
                 preserve_extractor=preserve_extractor,
             ):
                 return space.view()
-        annotation = run_limited(space, notice, remote_client)
+        annotation = run_limited(space, notice, remote_client, recheck)
         with space.use() as tracker:
-            changed = tracker.commit(stream, notice, annotation, remote=remote_client is not None)
-            return spaces.publish(space, changed)
+            if recheck is not None:
+                recheck()
+            changed = tracker.commit(
+                stream, notice, annotation, remote=remote_client is not None, current=current
+            )
+            return spaces.publish(space, changed, agent_id=agent_id)
+
+    def import_mail(
+        space: Workspace,
+        notice: Notice,
+        stream: str,
+        client: str,
+        agent_id: str,
+        recheck: Callable[[], None],
+    ) -> int:
+        with space.use() as tracker:
+            recheck()
+            target, linked = tracker.mail_stream(stream, notice)
+            if target is None:
+                if linked:
+                    spaces.publish(space, agent_id=agent_id)
+                return 0
+        board = import_notice(
+            space, target, notice, remote_client=client, recheck=recheck, agent_id=agent_id
+        )
+        return len(board.changed)
 
     def described(space: Workspace, tracker: Timeline, event_id: str) -> TaskDetail:
         """Return a task detail that tells whether a checklist can be requested."""
@@ -362,6 +432,8 @@ def create_app(
         )
     )
 
+    app.include_router(agent_router(agents, spaces, logged_in, import_mail))
+
     @app.get("/health", tags=["service"])
     async def health() -> dict[str, str]:
         """Check service availability without touching a workspace."""
@@ -444,7 +516,13 @@ def create_app(
                 with spaces.one_page(space):
                     stream, notice = schools.read_page(data.url, address(request))
                     with spaces.one_import(space):
-                        return import_notice(space, stream, notice, current=True)
+                        return import_notice(
+                            space,
+                            stream,
+                            notice,
+                            current=True,
+                            remote_client=address(request) if data.use_bamibert else None,
+                        )
             with spaces.one_import(space):
                 try:
                     notice = prepare_input(data)
@@ -452,12 +530,10 @@ def create_app(
                     raise InvalidInput from exc
                 return import_notice(
                     space,
-                    data.stream,
+                    data.stream or mail_stream(notice.raw_sha256),
                     notice,
                     preserve_extractor=data.kind == "web" and data.preserve_extractor,
-                    remote_client=address(request)
-                    if data.kind == "web" and data.use_bamibert
-                    else None,
+                    remote_client=address(request) if data.use_bamibert else None,
                 )
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
@@ -630,6 +706,7 @@ def __getattr__(name: str) -> FastAPI:
     if name != "app":
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     refuse_removed_login_setting()
+    check_worker_settings()
     registration = flag_from_env("SMARTNOTICE_REGISTRATION", default=True)
     max_accounts = whole_number_from_env("SMARTNOTICE_MAX_ACCOUNTS", MAX_ACCOUNTS, 100000)
     timeout = whole_number_from_env("SMARTNOTICE_EXTRACTION_TIMEOUT", EXTRACTION_SECONDS, 600)

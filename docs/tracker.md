@@ -2,7 +2,7 @@
 
 The tracker shows how a new notice changes a student's tasks. It keeps one timeline entry per event and follows reschedules, postponements and cancellations as the school revises a notice. The default app uses invented Vietnamese notices, a structured text parser and deterministic rules. You can test the integration without training models, accessing a mailbox or sharing research data.
 
-This guide describes the code in this repository. The [application design](system-design-2026-12-22.md) plans a notice queue, school subscriptions and a mail agent on top of the account timelines described here. Each step updates this guide.
+This guide describes the code in this repository. The [application design](system-design-2026-12-22.md) records the plan for accounts, the notice queue, school subscriptions and the mail agent.
 
 ## Demonstrate a revision
 
@@ -82,9 +82,15 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `POST /v1/auth/logout` | End the login sent as the bearer token. |
 | `GET /v1/me` | Return the username and whether the account has a stored timeline. |
 | `DELETE /v1/me` | Send `{"password":"..."}` to delete the account and everything stored for it. |
-| `PUT /v1/workspace` | Send `{"terms_version":1}` to accept the storage notice and create the timeline. An existing one stays. |
-| `DELETE /v1/workspace` | Delete the stored timeline, profile and calendar link. The account stays. |
+| `PUT /v1/workspace` | Send `{"terms_version":2}` to accept the current storage notice. This creates a timeline or updates the acceptance on an existing timeline. |
+| `DELETE /v1/workspace` | Delete the stored timeline, profile, calendar link, paired computers and pending pairing code. The account stays. |
 | `POST /v1/workspace/import` | Move a timeline that an earlier version [saved under a key](#move-a-timeline-saved-under-a-key). |
+| `POST /v1/agents/pairing-codes` | Issue a one-use code for an account workspace with current terms. |
+| `POST /v1/agents` | Exchange a code and computer name for an agent bearer token. |
+| `GET /v1/agents` | List computers paired to the signed-in account. |
+| `DELETE /v1/agents/{id}` | Revoke a computer paired to the signed-in account. |
+| `GET /v1/agent/status` | Check an agent token and return the computer name and upcoming workspace deletion date, if due within 30 days. |
+| `POST /v1/agent/notices` | Upload one redacted notice with an agent token. The request waits for the result. |
 | `POST /v1/demo`, `DELETE /v1/demo` | Open or discard a demo. `{"empty":true}` starts without the synthetic notices. |
 | `GET /v1/timeline` | Return the profile, the list of events, the sequence of the last change, remaining demo snapshots and the calendar path. Undated events sort last. |
 | `GET /v1/events/{event_id}` | Return one event with its evidence, question and history. The list omits them, because notices can be long. |
@@ -110,6 +116,8 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `GET /v1/sources` | List the followed school listings with the result of their last check. Needs no token. |
 | `GET /v1/sources/{source_id}/notices` | List the titles, links and dates of one source's notices. Needs no token. |
 
+The [mail upload contract](interface.md#redacted-mail-from-paired-computers) defines the agent records, authorizations and responses.
+
 The [OpenAPI file](openapi.json) mirrors [the running schema](http://127.0.0.1:8000/openapi.json). Regenerate it after editing routes or record types. The contract test checks for drift.
 
 ```powershell
@@ -123,7 +131,7 @@ With accounts enabled, choose `Đăng ký` to create an account or `Đăng nhậ
 
 Visitors create their own accounts in the dashboard, and operators can also create them on the machine that runs the service. There is no forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset. The operator must confirm that the request comes from the owner by other means.
 
-Accounts need a data key file, which encrypts what the service stores for them. Create it once, outside the repository and apart from the database:
+Accounts need a data key file to encrypt workspace snapshots and calendar tokens. See the [stored-data table](#protect-stored-account-data) for readable metadata and hashed credentials. Create the key once, outside the repository and apart from the database.
 
 ```powershell
 $env:SMARTNOTICE_DATA_KEY_FILE = "$HOME\.smartnotice\data.key"
@@ -193,10 +201,12 @@ Accounts live in a SQLite file at `SMARTNOTICE_DATABASE`, by default `data/track
 | Login tokens | SHA-256 hashes |
 | Workspace of an account | Encrypted with AES-256-GCM |
 | Calendar token of an account | Encrypted, with a SHA-256 hash for lookup |
+| Agent tokens and pairing codes | SHA-256 hashes |
+| Computer names and pairing and upload times, pairing code expiry | Readable |
 
-Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry, except [registrations that never accept the storage notice](#control-registration); `delete` removes the row. An account workspace ends 180 days after the last login. A running service deletes ended workspaces and registrations every 30 seconds, but older database backups still hold them.
+Each password check uses 16 MiB, and the service runs at most four at a time. Accounts have no expiry, except [registrations that never accept the storage notice](#control-registration); `delete` removes the row. An account workspace ends 180 days after the later of the last login or storage notice acceptance. A running service deletes ended workspaces and registrations every 30 seconds, but older database backups still hold them.
 
-Every change is saved before the service answers. If saving fails, the timeline keeps its previous content and the request returns `storage_unavailable`. The process keeps a timeline in memory while it is in use and for up to about five minutes after that.
+Every change is saved before the service answers. If a storage error prevents a save, the timeline keeps its previous content and the request returns `storage_unavailable`. The process keeps an active timeline in memory while it is in use and for up to about five minutes after that. An expired workspace cannot be opened. Accept the storage notice again to start with an empty timeline.
 
 Keep a backup of the key file apart from the backups of the database. Without the key, nobody can read the encrypted data. To change the key, create a second key file and put its line above the old one in the key file, then restart the service. New values use the first key. Keep the old line while the database or a backup may contain values sealed with it. Copy whole lines: the ID before the colon is derived from the key, so a damaged or mixed line is refused. Save the file as UTF-8. In Windows PowerShell 5.1, `>` writes UTF-16, which the service refuses.
 
@@ -211,7 +221,7 @@ The service and the account commands also stop when `SMARTNOTICE_DATABASE` and `
 
 Disabling an account ends its logins and stops its calendar link. Its workspace stays until retention ends, and `enable` makes the same link work again.
 
-Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set or an `accounts.sqlite3` file is beside the database. A database with schema version 1 gets the new column for unused registrations when it is first opened, and earlier releases then refuse it. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
+Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer read, and `SMARTNOTICE_DATABASE` refuses it, like any file that this version did not create. Create its accounts again under a new path and delete the old file. The service logs a warning while the old variable `SMARTNOTICE_ACCOUNTS` is set or an `accounts.sqlite3` file is beside the database. Opening a version 1 or 2 account database upgrades it to schema 3. The upgrade adds `agents` and `pairing_codes`, linked to the workspace. Version 1 also gains the expiry column for unused registrations. Earlier releases refuse the upgraded file. A database from a later release is also refused, and the error names its schema version. Run a release that supports it, because a new path starts without its accounts.
 
 ## Follow changes to an event
 
@@ -298,9 +308,7 @@ These limits apply to pages that need a request:
 
 Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
 
-The redacted text of a submitted page goes to the configured extractor, and no person reviews it first.
-
-The default extractor reads only the pipe-delimited format. An ordinary school page therefore returns `invalid_input` until the service runs with a [selected model](#connect-the-selected-models).
+Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
 
 ## Subscribe to a calendar
 
@@ -330,20 +338,23 @@ Every error body holds a stable `code` and a `detail` message for display. Branc
 |---|---|---|
 | 401 | `session_required` | Open a new demo. The previous one closed, expired or was lost in a restart. |
 | 401 | `login_required` | Log in again. The login is missing, expired or ended. |
-| 401 | `invalid_credentials` | Ask for the username and password again. A disabled account gives the same answer. |
+| 401 | `invalid_credentials` | Ask for the username and password again, or request a new code for a failed pairing. A disabled account gives the same login answer. |
+| 401 | `agent_revoked` | Pair the computer again. |
 | 403 | `registration_closed` | Ask the operator for an account. |
 | 404 | `not_found` | Refresh the timeline or check the path. A source may not be enabled on this server. A calendar or an old workspace key may have expired or been deleted. |
 | 405 | `method_not_allowed` | Use a method listed in the OpenAPI file. |
-| 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Choose another username if it is taken. Remove the calendar link before moving an old timeline. Split notices with ambiguous actions or deadlines. |
+| 409 | `conflict` | Refresh before resubmitting a stale version, answer, merge or snapshot. Choose another username if it is taken. Remove the calendar link before moving an old timeline. Split notices with ambiguous actions or deadlines. Revoke a paired computer before requesting a sixth. |
 | 409 | `workspace_required` | Show the storage notice and send `PUT /v1/workspace` after the user accepts it. |
+| 409 | `terms_outdated` | Accept the current storage notice in the dashboard before requesting a pairing code or uploading mail. |
+| 409 | `agent_outdated` | Update the agent to a supported privacy filter version before uploading mail. |
 | 409 | `session_full` | Tell the user that the timeline is full. Remove tasks before adding the notice. |
 | 410 | `history_removed` | Load the timeline again and continue from its `last_change`. |
 | 413 | `too_large` | Send a body under the size limit with a `Content-Length` header. |
 | 422 | `invalid_input` | Correct the request or the notice format. |
 | 422 | `page_rejected` | Show the message. The page is missing, not allowed by robots rules or not a readable student notice. |
 | 422 | `no_events` | Tell the reader that no task was found. The input itself was readable. |
-| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network opened too many demos or submitted too many demo notices, or too many pages of one school were submitted, by this network or in total. The account or the service can also have requested its last checklist for the hour or the day. |
-| 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login, registration, account deletion or move. |
+| 429 | `rate_limited` | Wait for the `Retry-After` seconds. This network opened too many demos or submitted too many demo notices, or too many pages of one school were submitted, by this network or in total. The request may also exceed a checklist or BamiBERT Space limit. |
+| 429 | `too_many_attempts` | Wait for the `Retry-After` seconds before another login, registration, account deletion, workspace move or pairing. |
 | 500 | `internal` | Report the failure. The service log holds the exception type and code location. |
 | 502 | `model_invalid_output` | Report the model. Its offsets, labels, probabilities or checklist break the contract. |
 | 502 | `page_unavailable` | Retry later, after the `Retry-After` seconds if given. The school site failed or asked for a pause. |
@@ -367,6 +378,28 @@ Raise `InvalidInput` from [the error module](../src/app/errors.py) when an extra
 The scorer receives one dictionary with event evidence, audience and condition text, source type, reference date, IDs and the five profile attributes. The reference date belongs to the notice that states the audience, so a study year kept from an earlier mail keeps its meaning. Identifiers support tracing. Exclude them from learned features. The scorer must apply the fitted transforms and return probabilities in `APPLIES`, `NOT_APPLIES`, `UNCLEAR` order. Map the artifact's classes explicitly. Ties abstain. A bare booster lacks the preprocessing pipeline. No model weights ship with this repository.
 
 Pass the abstention threshold as `LightGBMAdapter(score, threshold)`. A firm label with a lower probability becomes `UNCLEAR`, and `lean` keeps the firm label as a hint. Rule outputs and synthetic test scores provide no estimate of model accuracy.
+
+## Run the BamiBERT worker
+
+The worker loads the BamiBERT checkpoint on a team computer with CUDA. Ask a team member for the checkpoint directory. The weights stay outside Git, and the worker verifies their hashes before loading the model. From the repository root on that computer, set a nonblank ASCII bearer token and run the worker with the `bamibert` extra.
+
+```powershell
+$env:SMARTNOTICE_WORKER_TOKEN = '<shared ASCII token>'
+$checkpointDirectory = '<checkpoint directory>'
+$workerAddress = '<private worker address>'
+uv run --extra bamibert smartnotice worker --model $checkpointDirectory --host $workerAddress --port 8100
+```
+
+The worker uses HTTP without TLS. Bind it to an address on a private encrypted network such as Tailscale that the service can reach. Do not open a router port. Both `GET /health` and `POST /v1/extract` require the bearer token. The health response reports the checkpoint identifier.
+
+Set the worker URL and the same token in the tracker service environment, then restart the service or recreate its Compose container. Keep credentials out of browser code and version control.
+
+```powershell
+$env:SMARTNOTICE_WORKER_URL = 'http://<private worker address>:8100'
+$env:SMARTNOTICE_WORKER_TOKEN = '<shared ASCII token>'
+```
+
+For the optional fallback, also set `SMARTNOTICE_HF_TOKEN` to a read token scoped to the team's private Hugging Face Space. Either host can be configured on its own. The service does not load the checkpoint and needs neither PyTorch nor Transformers. See the [import contract](interface.md#optional-bamibert-web-imports) for routing and limits.
 
 ## Load the applicability model
 
@@ -436,7 +469,7 @@ A revision keeps the checklist while the audience and condition keep their meani
 |---|---|
 | The prepared text of the web notices behind the task, their dates, the action, and the quoted audience and conditions | Mail, the profile, answers, the username and task IDs |
 
-This table covers checklists only. The [application design](system-design-2026-12-22.md#process-notices-in-the-queue) allows redacted mail to go to Hugging Face for task extraction, which is a separate provider and purpose.
+Paired mail uses the BamiBERT worker and Hugging Face Space for task extraction. [Connect mail from your computer](#connect-mail-from-your-computer)
 
 A task with details from mail never qualifies for a checklist, even when a web notice revised it later. The service cannot recognize private text that a user pastes as a web notice. The dashboard therefore asks users to add public web text only.
 
@@ -470,36 +503,74 @@ Replace the illustrative path, consent reference or URL with an approved source.
 
 Mail polling reads a flat directory of exported `.eml` files in modification order, up to 525,000 bytes each. The consent reference must cover the entire selection. Use an opaque reference. The watcher hashes thread roots, falling back to the individual message hash. It does not access an inbox provider. The web watcher sets `preserve_extractor: true` so a repeat poll of the same notice cannot undo a manual BamiBERT import. A changed page still goes through local extraction. The web watcher uses the [collector](../src/collectors/web.py) for robots checks, spacing and size limits, restricts redirects to the original origin and extracts the selected HTML region. The API accepts no arbitrary fetch URLs.
 
-## Preview mail on your computer
+## Connect mail from your computer
 
-The mail agent reads one folder or Gmail label and shows the redacted text that an upload would contain. It has no upload command, because the service has no route that accepts agent mail. The [application design](system-design-2026-12-22.md#read-mail-on-the-students-computer) describes the complete agent.
+The mail agent turns messages from one folder of exported `.eml` files or one Gmail label into tasks in your stored timeline. Install SmartNotice on the computer that reads the mail. [Set up the package with uv](../README.md#install-and-run).
+
+### Pair the computer and choose mail
+
+1. Sign in to the tracker and set up your stored timeline if prompted. If registration is closed, ask the operator for an account. Open `Account` → `Connect mail` → `New code`. An existing workspace with version 1 of the storage notice can use the rest of the tracker. The dashboard asks existing workspace users to accept version 2 only when they request a code to connect mail. Read it and select `Accept` to get a code. [Control registration](#control-registration)
+2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `New code` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name. Select `Refresh` beside `Paired computers` to see the new pairing and clear the used code.
+3. Pick one source and run its `connect` command. Check the redacted text with `preview`.
 
 ```powershell
+uv run smartnotice agent pair https://tracker.example.invalid --name "School laptop"
 uv run smartnotice agent connect folder path/to/school-mail
 uv run smartnotice agent preview
-uv run smartnotice agent status
-uv run smartnotice agent disconnect
 ```
 
-For Gmail, create a label such as `SmartNotice` and a filter that applies it to school mail. Turn on 2-Step Verification and create an [app password](https://support.google.com/accounts/answer/185833?hl=en). Then connect the label. The command prompts for the address and the app password.
+Replace the example address with your tracker origin. The agent requires HTTPS except for a loopback address on your computer. It rejects redirects and origins with a path, credentials, query or fragment. If the service moves to another address, get a code from the dashboard at the new address and pair again.
+
+For Gmail, create a label such as `SmartNotice` and a filter that applies it to school mail. Turn on 2-Step Verification and create an app password. The command prompts for your Gmail address and the app password. [Google app passwords](https://support.google.com/accounts/answer/185833?hl=en)
 
 ```powershell
 uv run smartnotice agent connect gmail --label SmartNotice
 ```
 
-An app password opens the whole mailbox, and only the agent limits access to the label. The agent opens the label read-only and does not mark, move or delete messages. Revoke the app password in the Google account after `disconnect`.
+The app password grants access to the mailbox. The agent opens the chosen label read-only and preserves the messages' unread state. A folder connection is filtered by each file's modification time and reads exported files in that order. Gmail filters by arrival date and reads in IMAP UID order. The message's Date header supplies the extraction reference date.
 
-`connect` selects mail from the last 30 days. Gmail uses the date when the message arrived, not when it received the label, and a folder uses the modification time of each `.eml` file. `preview` reports how many older messages it skipped. Run `smartnotice agent since 2026-10-01` to choose an earlier start without connecting again. `preview` prints ten messages, oldest first, or the number set by `--limit`. Check the text for names and personal details, because the filter does not find every identifier.
+`connect` sets the start date to 30 days before the computer's current date. Use `uv run smartnotice agent since 2026-10-01`, replacing the date with your desired start date, to keep the same connection and finished-message history. `preview` displays up to ten waiting messages by default. Set `--limit` to change that number. When it finds older messages outside the start date, it reports how many it skipped.
 
-| Message result | Meaning |
+### Review and send
+
+```powershell
+uv run smartnotice agent run
+```
+
+The first upload requires a terminal for both the automatic preview and confirmation. When there is readable waiting mail, the agent prints redacted text and names the tracker address and the two places that can read it. Check for missed names and other personal details. Type `yes` at `Type yes to send:` only if you agree to send messages from this source, including later arrivals. If the agent prints `No readable mail is waiting. The agent asks for confirmation when mail arrives.`, it waits for readable mail. Later runs can be unattended. A new pairing or mail connection requires another confirmation. The separate `preview` command can write to redirected output. Refresh the timeline in the dashboard after your first upload.
+
+The tracker applies its privacy filter again. It sends the prepared text and reference date first to the SmartNotice team's BamiBERT worker when configured. A configured Hugging Face Space handles fallback when the worker cannot answer, or serves as the extractor when the worker is unconfigured. The Space accepts up to 12,000 code points, with a limit of four requests per client address and 12 across the service in a rolling hour. IPv6 addresses share a limit per /64. Each account can submit up to 120 agent uploads in a rolling hour across all its computers. Processing a backlog through the Space can take hours. If neither extractor is configured, pairing works and uploads wait with `model_unavailable`. Use invented mail for a demonstration. [Configure a worker or Space](#run-the-bamibert-worker) · [Research collection rules](collection.md)
+
+The agent sends one message at a time and waits five minutes after each pass. Add `--once` to stop after one pass, or press Ctrl+C to stop a running agent. The upload contains prepared text and delivery metadata. Raw MIME, address and subject headers, attachment bytes and mailbox credentials stay on the computer. The redacted text can still contain personal details that the filter missed. [Mail upload fields](interface.md#redacted-mail-from-paired-computers)
+
+### Read the agent replies
+
+A pass prints counts as `<count> <code>` and suppresses repeated summaries. During preview, a message rejection appears as `Not sent: <code>`. The CLI prefixes errors that stop the command with `smartnotice:`.
+
+| Result | What the agent prints and does |
 |---|---|
-| `unreadable` | The message has no usable text, or a header is malformed. |
-| `too_long` | The prepared text exceeds 16,000 code points. |
-| `too_large` | The message exceeds 25 MiB. |
-| `gone` | Gmail did not return the message, usually because it left the label. The agent tries again while the label lists it. |
-| `file_unavailable` | Another program holds the file. |
+| Tasks added or changed, or a successful receipt with zero changes | Counts `sent` and marks the message finished. The service returns zero for a known duplicate. |
+| The extractor finds no task | Counts `no_events` and marks the message finished. |
+| The service rejects the message or model output | Counts `invalid_input`, `model_invalid_output`, `conflict` or `too_large` and marks the message finished. More than 60 extracted tasks returns `invalid_input`. |
+| The agent rejects the message locally | Counts `unreadable` when it cannot prepare usable text, `too_long` above 16,000 prepared code points, or `too_large` above 25 MiB of raw mail. A file is also `unreadable` when an extra blank line or similar damage cut off its headers, when it has no `From` header or when its text was never decoded from base64. Its text could then hold headers or names that the filter cannot recognize. The agent marks the message finished and reports these counts even before confirmation. |
+| A file is temporarily unreadable or Gmail does not return a listed message | Ends the pass with `file_unavailable` or `gone` so later mail waits. For a file it prints the local filename. If a file or message leaves the folder or label, the next listing can continue without it. |
+| A request fails or the service cannot process it yet | Prints `Pass ended (<code>)`, for example with `unavailable`, `model_unavailable`, `storage_unavailable`, `busy`, `extraction_timeout` or `rate_limited`. For an upload it adds `for mail dated <date>`, using `missing` when there is no reference date. The message remains waiting for the next pass. The agent uses its five-minute pause. |
+| Timeline full | Prints `Pass ended (session_full) for mail dated <date>. Remove tasks in the dashboard`. The message remains waiting. |
+| Pairing refused | On `agent_revoked` or `workspace_required`, clears the saved pairing and stops with `` Pair this computer again with `smartnotice agent pair` ``. |
+| Privacy filter too old | On `agent_outdated`, stops with `Update the agent before uploading mail`. |
+| Storage notice outdated | On `terms_outdated`, stops with `Accept the current storage notice in the dashboard first`. Open `Account` → `Connect mail` → `New code` to review it. |
 
-The address, the app password and the key for stream IDs are kept in the credential store of the operating system. The agent stops when that store is missing. The state file holds the folder or label, the start date and hashes of finished messages. It is `smartnotice/agent.json` under `%LOCALAPPDATA%` on Windows, or under `XDG_STATE_HOME` or `~/.local/state` elsewhere. Use `agent --state <path>` to choose another file. `disconnect` deletes the credential and the state but keeps the stream key, so threads keep their IDs after you connect again.
+When an upload keeps ending the pass, it can hold back later mail. Use the printed date and code to identify it. If you choose to skip it, move the message out of the folder or remove the Gmail label. The tracker can leave the deadline blank when a clock time appears beside the date, as in `trước 17h00 ngày 18/01/2027`. Check the original deadline evidence in the dashboard before acting.
+
+### Check or revoke the connection
+
+Run `uv run smartnotice agent status` to see the selected source, start date, finished count and paired service when present. A successful pairing check prints `Service connected.` In the last 30 days of the workspace it also prints `Workspace deletion date: <date>` in UTC. `run` prints the deletion date on the first status check that reports one and when the reported date changes. Sign in on the dashboard to extend storage. If the service refuses the pairing with `agent_revoked` or `workspace_required`, `status` clears it and asks you to pair again.
+
+To stop a computer from uploading, open `Account` → `Connect mail`. Find it under `Paired computers` and select `Revoke`. `Last upload` shows the last request that passed the pairing, terms and filter checks, the hourly limit and the concurrent-import check. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
+
+On the computer, run `uv run smartnotice agent disconnect` to remove the local delivery state and its matching mailbox credential before connecting a different source. The command keeps the stream key and the service pairing. If you created a Gmail app password, revoke it in the Google account as well.
+
+The operating system's credential store holds the Gmail address and app password, the stream key and the paired service address and token. The agent needs a supported system credential store. Its state file holds the source, connection ID, start date, finished-message hashes and confirmation digest. The Gmail credential is bound to that connection ID. If you switch Gmail connections through a different state file, the older state asks you to disconnect and connect again. Reconnect state created by the preview version before running uploads. The default file is `smartnotice/agent.json` under `LOCALAPPDATA`, then `XDG_STATE_HOME`, then `~/.local/state` if neither variable is set. Use `agent --state <path>` before the subcommand to select another state file. Run one agent per state file.
 
 ## Run with Docker
 
@@ -533,7 +604,7 @@ Anyone who can reach the service can open a demo and, with a data key file, regi
 
 Put the service behind a proxy that terminates TLS, and publish no other route to it. Name the exact address of the proxy in `FORWARDED_ALLOW_IPS`, for example `10.0.0.5`. Otherwise every visitor has the address of the proxy and shares one limit; the log then warns that the client address is private. Do not use `*` or a network that can contain clients, such as a campus range. A client with a trusted address can write any address into `X-Forwarded-For` and avoid the limits.
 
-Each opened or restarted demo counts as a start, so 600 starts an hour allow 30 people behind one router 20 each. A refused start returns `rate_limited`. Starts that fail do not count. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all demos. A demo notice counts when it reaches the extractor, even if the extraction then fails, except when the service answers `busy`. A repeated notice is not extracted and does not count, so a watcher can send its folder again at every poll. All demos together have at most 16 notices in progress and one in extraction, which leaves a model process to signed-in users. Accounts have no hourly submission limit. The demo limits do not stop an attacker with many addresses.
+Each opened or restarted demo counts as a start, so 600 starts an hour allow 30 people behind one router 20 each. A refused start returns `rate_limited`. Starts that fail do not count. People behind one router share an address, and IPv6 addresses count per /64 network. These limits keep one address from taking all demos. A demo notice counts when it reaches the extractor, even if the extraction then fails, except when the service answers `busy`. A repeated notice is not extracted and does not count, so a watcher can send its folder again at every poll. All demos together have at most 16 notices in progress and one in extraction, which leaves a model process to signed-in users. Notices that a signed-in user adds in the dashboard have no hourly limit, except for the [shared limits of the BamiBERT Space](#connect-mail-from-your-computer). Mail uploads are limited to 120 per account in a rolling hour across all its computers. The demo limits do not stop an attacker with many addresses.
 
 Uvicorn accepts 200 connections at a time and answers further ones with a plain-text 503 that has no `code`. Idle connections count too, so one client could block every request, including the health check. The proxy must limit the connections per address and close idle ones. On a stop signal, it waits up to five seconds for running requests, then up to five for the school feed. Allow at least 15 seconds before the host kills the container.
 

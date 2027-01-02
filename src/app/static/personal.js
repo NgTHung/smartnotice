@@ -1,6 +1,7 @@
-import { show, btn, icon, el, dialog, days } from './ui.js';
+import { bamibertNotice, show, btn, icon, el, dialog, days } from './ui.js';
 import { pad, weekday, plus, fmt, iso, localDate } from './model.js';
 import { bindPickers, lastYear } from './picker.js';
+const maxMail = 525000;
 let serial = 0;
 function readDraft(text) {
   const lines = text
@@ -61,9 +62,21 @@ function plainMail(raw) {
   if (!body || body.includes('\uFFFD')) throw Error();
   return (subject && !subject.includes('=?') ? 'Tiêu đề: ' + subject + '\n' : '') + body;
 }
-export function createEvent(cursor, add) {
+// The server reads raw MIME bytes, so pasted text gets the headers that an exported mail has.
+function mailBytes(text) {
+  return new TextEncoder().encode('Content-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: 8bit\n\n' + text);
+}
+function base64(bytes) {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+export function createEvent(cursor, board, submit, add) {
+  const server = board.bamibert_available;
   const initial = cursor.getFullYear() >= 1900 && cursor.getFullYear() <= lastYear ? iso(cursor) : '';
-  const exampleMail = `Tiêu đề: Buổi thực hành\nHoạt động chính: Thực hành nhóm\nThời gian: ${fmt(cursor)}, 13:30 - 15:00\nVị trí: Phòng học`;
+  const exampleMail = server
+    ? `Kính gửi sinh viên,\n\nSinh viên K24 nộp hồ sơ học bổng tại Phòng Công tác Sinh viên trước ngày ${fmt(plus(cursor, 7))}.\n\nTrân trọng.`
+    : `Tiêu đề: Buổi thực hành\nHoạt động chính: Thực hành nhóm\nThời gian: ${fmt(cursor)}, 13:30 - 15:00\nVị trí: Phòng học`;
   show(
     'Thêm sự kiện',
     `<div class="stack"><div class="segments">
@@ -72,8 +85,11 @@ export function createEvent(cursor, add) {
  <label class="field">Nội dung email<textarea class="input" name="mail" rows="6" required placeholder="Dán email hoặc dùng thư mẫu"></textarea></label>
  <div class="spread"><small>Chỉ dùng thư bạn được phép xử lý.</small>${btn('sample', 'Dùng thư mẫu', 'link')}</div>
  <label class="field">Hoặc chọn tệp .eml<input type="file" accept=".eml,message/rfc822" name="file"></label>
- <small>Chỉ hỗ trợ thư văn bản thuần UTF-8. Khi lưu, nội dung thư được giữ trong thẻ này để bạn đối chiếu.</small>
- <p role="alert" class="alert"></p><button class="primary">Xem trước sự kiện</button></form>
+ ${server ? `<small>Máy chủ lọc thông tin cá nhân trong thư trước khi trích xuất. ${bamibertNotice(board)}</small>
+ <label class="side"><input type="checkbox" name="consent" required>Tôi được phép xử lý thư này và đồng ý gửi như trên</label>`
+   : '<small>Chỉ hỗ trợ thư văn bản thuần UTF-8. Khi lưu, nội dung thư được giữ trong thẻ này để bạn đối chiếu.</small>'}
+ <p role="alert" class="alert"></p><button class="primary">${server ? 'Đọc email và thêm vào lịch' : 'Xem trước sự kiện'}</button>
+ <p role="status"></p></form>
  <form id="create" class="stack">
  <div id="review" hidden><small>Kiểm tra thông tin gợi ý và điền những chỗ còn thiếu.</small>${btn('backMail', 'Sửa nội dung email', 'link')}</div>
  <label class="field">Tên sự kiện<input name="title" placeholder="Ví dụ Cơ sở dữ liệu" required></label>
@@ -141,28 +157,52 @@ export function createEvent(cursor, add) {
   dialog.querySelector('[data-act=backMail]').onclick = () => switchTab(true);
   dialog.querySelector('[data-act=sample]').onclick = () => {
     m.file.value = '';
+    m.mail.required = true;
     m.mail.value = exampleMail;
     mailErr.textContent = '';
   };
   m.file.onchange = async () => {
     const file = m.file.files[0];
+    m.mail.required = !file || !server;
     if (!file) return;
     mailErr.textContent = '';
     m.mail.value = '';
+    if (server) return;
     try {
-      if (file.size > 525000) throw Error();
+      if (file.size > maxMail) throw Error();
       const body = plainMail(await file.text());
       if (file === m.file.files[0]) m.mail.value = body;
     } catch {
       mailErr.textContent = 'Không đọc được tệp này. Hãy dán phần văn bản của email.';
     }
   };
+  async function sendMail() {
+    const file = m.file.files[0];
+    if (file?.size > maxMail) {
+      mailErr.textContent = 'Thư vượt quá 525 kB. Hãy dán phần văn bản của email.';
+      return;
+    }
+    let bytes;
+    try {
+      bytes = file ? new Uint8Array(await file.arrayBuffer()) : mailBytes(m.mail.value);
+    } catch {
+      mailErr.textContent = 'Không đọc được tệp này. Hãy dán phần văn bản của email.';
+      return;
+    }
+    submit({kind: 'email', eml: base64(bytes), consent_ref: 'dashboard', use_bamibert: true}, m);
+  }
+  m.mail.oninput = () => {
+    m.file.value = '';
+    m.mail.required = true;
+  };
   m.onsubmit = (ev) => {
     ev.preventDefault();
+    if (server && m.file.files[0]) return sendMail();
     if (!m.mail.value.trim()) {
       mailErr.textContent = 'Vui lòng nhập nội dung thư.';
       return;
     }
+    if (server) return sendMail();
     const draft = readDraft(m.mail.value);
     f.reset();
     for (const [key, value] of Object.entries(draft)) field(key).value = value;
