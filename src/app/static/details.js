@@ -300,7 +300,7 @@ export function reviewMail(e, save) {
 }
 const choices = {yes: 'Có', no: 'Không', unsure: 'Chưa chắc'};
 
-function questions(task) {
+export function questions(task) {
   const {question, checklist, confirmation, decision} = task;
   let html = '';
   if (question && question.field !== 'applies') {
@@ -337,6 +337,9 @@ function questions(task) {
     html += '<p>Việc này áp dụng vì thư được gửi cho bạn.</p>';
   }
   if (task.prediction) html += '<small>Dự đoán ban đầu · ' + labels[verdicts.indexOf(task.prediction.label)] + '</small>';
+  const lean = !['yes', 'no'].includes(confirmation) && (decision.lean || task.prediction?.lean);
+  if (lean) html += '<p class="hint">Gợi ý của mô hình: ' +
+    (lean === 'APPLIES' ? 'có thể áp dụng' : 'có thể không áp dụng') + '</p>';
   if (confirmation) html += '<p>Bạn đã trả lời · ' + choices[confirmation] + '</p>';
   if (decision.label === 'UNCLEAR' || confirmation || ['mail-recipient', 'student-checklist'].includes(decision.provider)) {
     const prompt = question?.field === 'applies' ? question.prompt : 'Việc này có áp dụng cho bạn không?';
