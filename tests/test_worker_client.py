@@ -388,6 +388,29 @@ def test_a_date_with_two_roles_keeps_the_deadline_for_review(client, upstreams):
     assert "removed" not in task["attention"]
 
 
+@pytest.mark.parametrize(
+    ("unset", "hosts", "limit"),
+    [
+        ((), ["worker", "space"], 16000),
+        (("SMARTNOTICE_HF_TOKEN",), ["worker"], 16000),
+        (("SMARTNOTICE_WORKER_URL", "SMARTNOTICE_WORKER_TOKEN"), ["space"], 12000),
+        (
+            ("SMARTNOTICE_WORKER_URL", "SMARTNOTICE_WORKER_TOKEN", "SMARTNOTICE_HF_TOKEN"),
+            [],
+            None,
+        ),
+    ],
+)
+def test_the_board_names_the_hosts_that_can_receive_text(
+    client, upstreams, monkeypatch, unset, hosts, limit
+):
+    for variable in unset:
+        monkeypatch.delenv(variable)
+    board = client.get("/v1/timeline").json()
+    assert (board["bamibert_hosts"], board["bamibert_text_limit"]) == (hosts, limit)
+    assert board["bamibert_available"] is bool(hosts)
+
+
 def test_space_refusal_after_worker_failure_reports_unavailability(client, upstreams):
     configure, worker, space, _ = upstreams
     configure(_offline_worker, result="event: error\ndata: null\n\n")

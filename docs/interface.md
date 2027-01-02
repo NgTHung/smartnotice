@@ -127,6 +127,11 @@ publication date on the page leaves the reference date unset.
 
 The service sends only the redacted text and optional reference date to either
 host. The board sets `bamibert_available` when either host is configured.
+`bamibert_hosts` lists the configured hosts in the order of the calls: `worker` for
+the team computer and `space` for the Hugging Face Space. `bamibert_text_limit` is
+the longest redacted text that such an import accepts, 16,000 characters with the
+worker and 12,000 with only the Space, or `null` without a host. Both dashboard forms
+use these fields to name the recipients before the user submits a notice.
 The [worker setup](tracker.md#run-the-bamibert-worker) lists the required settings.
 
 The worker on a team computer accepts up to 16,000 characters. The service calls
