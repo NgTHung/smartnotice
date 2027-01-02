@@ -21,7 +21,7 @@ function pairingSteps() {
 }
 
 function computerRow({id, name, paired, last_upload}) {
-  return `<li class="spread"><div><b>${esc(name)}</b><br><small>Ghép nối lúc ${timestamp(paired)}</small><br><small>${last_upload
+  return `<li><div><b>${esc(name)}</b><small>Ghép nối lúc ${timestamp(paired)}</small><small>${last_upload
     ? 'Gửi thư gần nhất ' + timestamp(last_upload) : 'Chưa gửi thư'}</small></div>
     ${btn('revoke:' + esc(id), 'Ngắt kết nối', 'trash', 'Ngắt kết nối ' + name)}</li>`;
 }
