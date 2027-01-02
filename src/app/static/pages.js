@@ -1,4 +1,4 @@
-import { bamibertOption, btn, el, icon, show, sources } from './ui.js';
+import { bamibertNotice, bamibertOption, btn, el, icon, show, sources } from './ui.js';
 import { loggedIn, request } from './api.js';
 import { bindPickers } from './picker.js';
 import {
@@ -71,7 +71,10 @@ function sourceCard(board, source, index) {
  ${count ? btn('source:' + index, 'Xem ' + count + ' hoạt động' + icon('right'), 'link', 'Xem ' + count + ' hoạt động từ ' + sources[index]) : ''}</div>
  <p class="sub">${imported} hoạt động đã nhập${sample ? ' · ' + sample + ' hoạt động mẫu' : ''}</p>
  ${last ? '<small>Cập nhật gần nhất lúc ' + timestamp(last) + '</small>' : ''}
- ${pending ? btn('receive:' + source, 'Mô phỏng nhận tin (' + pending + ')', 'soft') : ''}
+ <div class="syncActions">
+ ${source === 'web' ? btn('schools', icon('web') + 'Thông báo từ trường', 'box') + btn('addNotice', 'Thêm thông báo', 'box')
+   : loggedIn() ? btn('mailAgents', icon('mail') + 'Kết nối email', 'box') : '<small>Đăng nhập để kết nối máy tính và nhận thư.</small>'}
+ ${pending ? btn('receive:' + source, 'Mô phỏng nhận tin (' + pending + ')', 'soft') : ''}</div>
  </section>`;
 }
 
@@ -159,20 +162,34 @@ export async function schoolNotices(submit, board) {
       <small>${esc(facts.join(' · '))}</small>
       ${notices.length ? '<ul class="stack">' + notices.map(schoolNotice).join('') + '</ul>' : '<p>Chưa có thông báo.</p>'}</section>`;
   }));
+  const worker = board.bamibert_hosts?.includes('worker');
   show('Thông báo từ trường', schools.length
     ? `<form id="readPage" class="stack">
         <label class="field">Địa chỉ thông báo từ trang trường được hỗ trợ<input name="url" type="url" maxlength="2000" required placeholder="https://"></label>
-        ${bamibertOption(board, true)}
+        ${board.bamibert_available ? `<label class="field">Cách đọc thông báo<select name="extraction">
+          <option value="auto">BamiBERT · Tự động</option>
+          ${worker ? '<option value="worker">BamiBERT · Chỉ máy của nhóm SmartNotice</option>' : ''}
+          <option value="off">Không dùng BamiBERT</option>
+        </select></label><small id="recipient" aria-live="polite">${bamibertNotice(board)}</small>` : bamibertOption(board)}
         <p class="alert" role="alert"></p>
         <button class="primary">Đọc trang và thêm vào lịch</button></form><p role="status"></p>` +
       '<p class="hint">Ngày đăng chưa được xác minh. Hãy xem bài gốc trước khi sử dụng. Chọn “Thêm vào lịch” dưới một tin để đọc tin đó.</p>' + sections.join('')
     : '<p class="hint">Máy chủ chưa theo dõi trang thông báo nào.</p>');
   if (!schools.length) return;
   const form = el('#readPage');
+  if (board.bamibert_available) form.onchange = () => {
+    const mode = form.elements.extraction.value;
+    el('#recipient').textContent = mode === 'off' ? 'Máy chủ đọc trang bằng bộ trích xuất cục bộ.'
+      : mode === 'worker' ? bamibertNotice({...board, bamibert_hosts:['worker']}) + ' Nếu máy bận, hãy thử lại sau.'
+      : bamibertNotice(board);
+  };
   form.onsubmit = event => {
     event.preventDefault();
-    const {url, use_bamibert} = form.elements;
-    submit({kind:'url', url:url.value.trim(), ...(use_bamibert.checked && {use_bamibert:true})}, form);
+    const {url, extraction} = form.elements;
+    const data = {kind:'url', url:url.value.trim()};
+    if (extraction?.value === 'auto') data.use_bamibert = true;
+    if (worker && extraction?.value === 'worker') data.use_bamibert = data.worker_only = true;
+    submit(data, form);
   };
   for (const button of document.querySelectorAll('dialog [data-url]')) button.onclick = () => {
     form.elements.url.value = button.dataset.url;
@@ -190,10 +207,6 @@ export function feeds(board, automatic, lastCheck) {
  <div class="row">${btn('health', 'Kiểm tra máy chủ', 'link')}<span id="health" role="status"></span></div>
  </div>
  ${['web', 'email'].map((source, index) => sourceCard(board, source, index)).join('')}
- <div class="actions">${loggedIn() ? btn('mailAgents', icon('mail') + 'Kết nối email', 'box') : ''}
- ${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}
- ${btn('addNotice', 'Thêm thông báo', 'box')}
- ${btn('schools', icon('web') + 'Thông báo từ trường', 'box')}
- <a href="/openapi.json" target="_blank" rel="noopener">OpenAPI ↗</a></div>
+ <div class="actions">${btn('sync', icon('calendar') + 'Đồng bộ lịch', 'box')}</div>
  </section></div>`;
 }

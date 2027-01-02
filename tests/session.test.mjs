@@ -39,7 +39,8 @@ async function dashboard(t, hash, respond, workspace = true) {
   t.mock.method(globalThis, 'setTimeout', () => {});
   t.mock.method(globalThis, 'fetch', async (url, {method}) => {
     if (url === '/v1/auth') return Response.json({accounts:true});
-    if (url === '/v1/profile-options') return Response.json({});
+    if (url === '/v1/profile-options')
+      return Response.json({degree_level:[], major:[], program:[], status:[]});
     if (url === '/v1/demo') return Response.json({token:'demo'});
     if (url === '/v1/auth/login') return Response.json({token:'student'});
     if (url === '/v1/me') return Response.json({username:'student', workspace});
@@ -56,6 +57,24 @@ async function dashboard(t, hash, respond, workspace = true) {
     await tick();
   };
 }
+
+test('the account page offers the watcher token only on explicit copy', async t => {
+  const copied = [];
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable:true, value:{writeText:async text => copied.push(text)},
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+    else delete navigator.clipboard;
+  });
+  const click = await dashboard(t, '#account', () => Response.json(timeline));
+  assert.match(root.innerHTML, /Công cụ dòng lệnh/);
+  assert.match(root.innerHTML, /Sao chép mã truy cập/);
+  assert.deepEqual(copied, []);
+  await click('copyToken');
+  assert.deepEqual(copied, ['student']);
+});
 
 test('login after an expired demo opens the account calendar', async t => {
   let expired = false;

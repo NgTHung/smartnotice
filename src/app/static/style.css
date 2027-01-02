@@ -2115,8 +2115,8 @@ button:disabled {
 .sourceCard h3 .i {
   color: var(--blue);
 }
-.sourceCard .soft {
-  margin-top: 12px;
+.sourceCard .syncActions {
+  margin-bottom: 0;
 }
 .sourceFacts {
   display: grid;
@@ -2301,6 +2301,10 @@ button:disabled {
 .computers {
   list-style: none;
   padding: 0;
+  overflow-wrap: anywhere;
+}
+.computers .spread {
+  flex-wrap: wrap;
 }
 .pairingCode {
   font-size: 22px;
