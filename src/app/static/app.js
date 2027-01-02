@@ -47,6 +47,12 @@ let automatic = true,
   lastActivity = Date.now(),
   lastCheck = '';
 const overrides = new Map();
+const expandedNotices = new Map();
+document.addEventListener('toggle', ({ target }) => {
+  if (target.isConnected && target.dataset.notice) {
+    expandedNotices.set(target.dataset.notice, target.open);
+  }
+}, true);
 const importing = new Set();
 const asking = new Set();
 let refreshAfterImport = false;
@@ -202,7 +208,7 @@ function render() {
   ).length;
   const content = [
     () => calendar(events, browsedMonth ?? cursor, view, now, reviewOpen, cursor),
-    () => inbox(events, revisions()),
+    () => inbox(events, revisions(), expandedNotices),
     () => feeds(board, automatic, lastCheck),
     account,
   ][page]();
@@ -235,6 +241,7 @@ function clearSession(message = '') {
   preferences = [];
   deleted.length = 0;
   overrides.clear();
+  expandedNotices.clear();
   seen = 0;
   page = view = previousPage = previousScroll = 0;
   reviewOpen = false;
@@ -442,6 +449,7 @@ function confirmClearing() {
     event.preventDefault();
     run(() => request('events', 'DELETE'), () => {
       overrides.clear();
+      expandedNotices.clear();
       dialog.close();
       render();
       notify('Đã xóa lịch. Hồ sơ của bạn được giữ lại.');

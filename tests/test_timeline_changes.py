@@ -34,7 +34,10 @@ def _post(client, text, stream="faculty"):
 
 
 def _mail(client, text, day, stream="thread"):
-    raw = f"Date: {day} 09:00:00 +0700\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{text}"
+    raw = (
+        f"Subject: Registration\r\nDate: {day} 09:00:00 +0700\r\n"
+        f"Content-Type: text/plain; charset=utf-8\r\n\r\n{text}"
+    )
     payload = {
         "kind": "email",
         "stream": stream,
@@ -137,6 +140,7 @@ def test_older_mail_arriving_late_is_recorded_but_not_applied(client):
     _mail(client, text, "Tue, 1 Dec 2026")
     newer = _mail(client, text.replace("20/12", "27/12"), "Sat, 5 Dec 2026")
     board = _mail(client, text.replace("20/12", "18/12"), "Thu, 3 Dec 2026")
+    assert newer["events"][0]["notice_title"] == "Registration"
     assert board["events"] == newer["events"]
     change = board["changes"][-1]
     assert change["kind"] == "ignored"

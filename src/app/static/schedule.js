@@ -21,6 +21,8 @@ import {
   anchor,
   plus,
   weekday,
+  dateKeys,
+  dateNames,
   fmt,
   dm,
   iso,
@@ -184,6 +186,7 @@ function visibleEvents(events) {
 }
 export function reviewItem(e, calendarRow = false) {
   const details = [reviewReasons(e)];
+  if (!calendarRow && e.day) details.unshift(dateNames[dateKeys[e.kind]] + ' ' + fmt(e.day));
   if (calendarRow) {
     details.unshift(sources[e.src]);
     if (e.day) details.push(fmt(e.day));

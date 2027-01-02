@@ -293,8 +293,14 @@ def create_app(
                 remote=remote_client is not None,
                 preserve_extractor=preserve_extractor,
             ):
-                if page_url and (linked := tracker.link_page(stream, page_url)):
-                    return spaces.publish(space, linked)
+                changed = []
+                if current or notice.source_type == "email":
+                    changed = tracker.refresh_title(stream, notice)
+                if page_url:
+                    linked = tracker.link_page(stream, page_url)
+                    changed.extend(event_id for event_id in linked if event_id not in changed)
+                if changed:
+                    return spaces.publish(space, changed, agent_id=agent_id)
                 return space.view()
         annotation = run_limited(space, notice, remote_client, recheck, worker_only=worker_only)
         with space.use() as tracker:

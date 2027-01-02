@@ -755,6 +755,7 @@ class Timeline:
             refreshed = old.model_copy(
                 update={
                     "doc_id": new.doc_id,
+                    "notice_title": new.notice_title,
                     "text": new.text,
                     "spans": new.spans,
                     "arguments": new.arguments,
@@ -999,6 +1000,20 @@ class Timeline:
                 ids.append(separate)
         return ids
 
+    def refresh_title(self, stream: str, notice: Notice) -> list[str]:
+        """Refresh display metadata on matching tasks without re-extracting the body."""
+        title = getattr(notice, "notice_title", None)
+        updates = []
+        for task in self.events.values():
+            if _current_notice(task, stream, notice) and task.notice_title != title:
+                revised = task.model_copy(
+                    update={"notice_title": title, "version": task.version + 1}
+                )
+                updates.append(_Update(revised, "revised"))
+        if updates:
+            self._commit(updates)
+        return [update.task.id for update in updates]
+
     def accepts(
         self,
         stream: str,
@@ -1210,6 +1225,7 @@ class Timeline:
                 notice_stream=stream,
                 source=notice.source_type,
                 doc_id=notice.doc_id,
+                notice_title=getattr(notice, "notice_title", None),
                 reference_date=notice.reference_date,
                 text=notice.text,
                 event_text=event_text,

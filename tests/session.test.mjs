@@ -112,6 +112,30 @@ test('retry after a saved change and failed detail read only reloads the timelin
   assert.match(root.innerHTML, /Lịch trường đã lưu/);
 });
 
+const dateCases = [
+  [{start:'2026-12-10', due:'2026-12-11'}, ['Bắt đầu', '10/12/2026', 'Hạn chót', '11/12/2026']],
+  [{event_date:'2026-12-11'}, ['Diễn ra', '11/12/2026']],
+  [{start:'2026-12-10', event_date:'2026-12-11', due:'2026-12-12'},
+    ['Bắt đầu', '10/12/2026', 'Diễn ra', '11/12/2026', 'Hạn chót', '12/12/2026']],
+  [{}, ['Thời gian', 'Chưa rõ ngày']],
+  [{due:'2026-12-11'}, ['Hạn chót', '11/12/2026']],
+  [{start:'2026-12-10'}, ['Bắt đầu', '10/12/2026']],
+];
+
+test('school detail shows each date role above location without duplicating status', async t => {
+  await dashboard(t, '#inbox', () => Response.json(timeline));
+  const { detail } = await import('../src/app/static/details.js');
+  const { schoolEvent } = await import('../src/app/static/model.js');
+  for (const [dates, expected] of dateCases) {
+    detail(schoolEvent({...task, ...dates, source_status:'unknown'}), []);
+    const facts = dialog.innerHTML.split('Hoạt động chính')[1].split('Vị trí')[0];
+    assert.match(facts, new RegExp(expected.join('.*'), 's'));
+    assert.doesNotMatch(facts, /Trường chưa xác nhận trạng thái/);
+    assert.doesNotMatch(dialog.innerHTML, /Bắt đầu · 10\/12\/2026/);
+    dialog.close();
+  }
+});
+
 test('pending alert and AI requests allow an immediate answer and close', async t => {
   const pending = Promise.withResolvers();
   const calls = [];

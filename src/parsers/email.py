@@ -37,6 +37,7 @@ class ParsedEmail:
     thread_key: str | None = field(repr=False)
     identities: list[tuple[str, str]] = field(repr=False)
     warnings: list[str]
+    subject: str = field(default="", repr=False)
 
 
 def parse_email(raw: bytes) -> tuple[str, date | None, str | None]:
@@ -109,4 +110,11 @@ def parse_email_details(raw: bytes, *, require_headers: bool = False) -> ParsedE
             # redaction, so the message stays usable without a thread.
             thread_key = None
             warnings.append("malformed_message_id")
-    return ParsedEmail(text, reference_date, thread_key, identities, list(dict.fromkeys(warnings)))
+    return ParsedEmail(
+        text,
+        reference_date,
+        thread_key,
+        identities,
+        list(dict.fromkeys(warnings)),
+        subject=str(message.get("Subject") or ""),
+    )

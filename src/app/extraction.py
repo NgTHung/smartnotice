@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 from datetime import date
 
+from pydantic import Field
 from smartnotice.labeling.validation import validate_annotation
 from smartnotice.parsers.email import parse_email_details
 from smartnotice.preprocessing.dates import normalize_date
@@ -16,6 +17,19 @@ from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
 from .contracts import MAX_TEXT, MailInput, MailUpload, NoticeInput
 from .errors import InvalidInput, NoEvents, model_errors
+
+
+class _AppNotice(Notice):
+    notice_title: str | None = Field(default=None, exclude=True, repr=False)
+
+
+def prepare_title(value: str, privacy: PrivacyRules) -> str | None:
+    """Return a single redacted display line of at most 512 characters, or None."""
+    if not value.strip():
+        return None
+    text, _, _ = prepare_text(value, privacy)
+    return " ".join(text.split())[:512] or None
+
 
 Extractor = Callable[[Notice], Annotation]
 MAX_EVENTS = 60
@@ -78,7 +92,10 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
         raise NoticeTooLong("The prepared notice is too long")
     digest = hashlib.sha256(raw).hexdigest()
     stream = data.stream or mail_stream(digest)
-    return Notice(
+    return _AppNotice(
+        notice_title=prepare_title(message.subject, privacy)
+        if isinstance(data, MailInput)
+        else None,
         doc_id=digest[:20],
         raw_sha256=digest,
         source_type=data.kind,
@@ -105,7 +122,8 @@ def prepare_mail(upload: MailUpload) -> Notice:
     if not text or len(text) > MAX_TEXT:
         raise InvalidInput()
     digest = hashlib.sha256(upload.text.encode()).hexdigest()
-    return Notice(
+    return _AppNotice(
+        notice_title=prepare_title(upload.notice_title or "", PrivacyRules(personal_mail=True)),
         doc_id=digest[:20],
         raw_sha256=digest,
         source_type="email",

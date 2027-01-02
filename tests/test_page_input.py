@@ -108,6 +108,7 @@ def test_a_page_of_a_followed_source_creates_a_task(client):
     response = submit(client)
     assert response.status_code == 200, response.text
     (task,) = response.json()["events"]
+    assert task["notice_title"] == TITLE
     assert (task["action"], task["due"]) == ("Nộp hồ sơ học bổng", "2026-12-30")
 
 
@@ -221,6 +222,21 @@ def test_the_notice_stays_in_the_workspace_that_submitted_it(client):
     mine, other = bearer(client), bearer(client)
     assert len(submit(client, headers=mine).json()["events"]) == 1
     assert client.get("/v1/timeline", headers=other).json()["events"] == []
+
+
+def test_title_only_update_keeps_the_action(site, client, monkeypatch):
+    monkeypatch.setattr(web_feed, "PAGE_FRESH", 0)
+    headers = bearer(client)
+    with monkeypatch.context() as older:
+        forget_links(older)
+        first = submit(client, headers=headers).json()["events"][0]
+    site.pages["/bai-viet/a"] = article(title="Học bổng mới")
+    board = submit(client, headers=headers).json()
+    (updated,) = board["events"]
+    assert board["changed"] == [first["id"]]
+    assert list(page_urls(client, headers)[0].values()) == [URL]
+    assert updated["id"] == first["id"]
+    assert updated["notice_title"] == "Học bổng mới"
 
 
 def test_a_changed_page_revises_the_task(site, client, monkeypatch):

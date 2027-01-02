@@ -19,6 +19,7 @@ from smartnotice.app.contracts import MailUpload
 
 from .delivery import deliver, read_upload
 from .errors import AgentError, MailRejected, NotPaired, PassEnded, SourceUnavailable, Unpaired
+from .messages import send_mail_title
 from .secrets import SecretStore, system_backend
 from .service import Service, check_address
 from .sources import FolderSource, GmailSource, MailItem, MailSource
@@ -140,6 +141,8 @@ def _waiting(source: MailSource, state: AgentState) -> tuple[list[MailItem], int
 def _print_upload(upload: MailUpload) -> None:
     print(f"Date: {upload.reference_date or 'missing'}")
     print(f"Replaced identifiers: {upload.redaction_count}\n")
+    if upload.notice_title:
+        print(upload.notice_title)
     print(upload.text)
 
 
@@ -274,6 +277,8 @@ def _status(args: argparse.Namespace) -> None:
 
 
 def _ask_to_send(target: str, address: str) -> None:
+    if send_mail_title():
+        print("The tracker will also receive redacted email subjects for inbox display.")
     print(
         f"Redacted mail from {target} and later messages there will go to {address}. "
         "A computer of the SmartNotice team reads the text. "
@@ -367,7 +372,10 @@ def _upload_loop(path: Path, once: bool) -> None:
             key = store.stream_key()
         address, token = credentials
         address = check_address(address)
-        confirmation = sha256(f"{address}\0{token}\0{state.connection_id}".encode()).hexdigest()
+        scope = f"{address}\0{token}\0{state.connection_id}"
+        if send_mail_title():
+            scope += "\0notice_title"
+        confirmation = sha256(scope.encode()).hexdigest()
         outcomes: Counter[str] = Counter()
         details = []
         reading_mail = False
