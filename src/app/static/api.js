@@ -94,12 +94,12 @@ export async function expandBoard(board, previous, updates = []) {
     const details = await Promise.all(batch.map(index =>
       request('events/' + board.events[index].id, 'GET', undefined, AbortSignal.timeout(10000))));
     if (token !== bearer()) throw new Error('Session changed');
-    for (const [j, {task, changes: history, checklist_available, profile_answers}] of details.entries()) {
+    for (const [j, {task, changes: history, checklist_available, profile_answers, page_urls}] of details.entries()) {
       const item = board.events[batch[j]];
       if (task.id !== item.id || task.version !== item.version ||
           history.some(change => change.seq > board.last_change))
         throw Object.assign(new Error('Timeline changed'), {status:409, code:'conflict'});
-      events[batch[j]] = {...task, checklist_available, profile_answers};
+      events[batch[j]] = {...task, checklist_available, profile_answers, page_urls};
       changes.push(...history);
     }
   }

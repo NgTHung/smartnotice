@@ -603,13 +603,15 @@ class TaskDetail(Record):
 
     `checklist_available` tells whether the service can write a checklist for this
     version of the task. `profile_answers` holds the answers that the profile gives to the
-    items of its checklist.
+    items of its checklist. `page_urls` maps a stream of the task to the school page that
+    the server read for it. Mail and pasted text have no entry.
     """
 
     task: Task
     changes: list[Change]
     checklist_available: bool = False
     profile_answers: dict[str, Literal["yes", "no"]] = {}
+    page_urls: dict[str, str] = {}
 
 
 class CalendarName(Record):
@@ -634,8 +636,9 @@ class Snapshot(Record):
     `seen` lists the known notices, oldest first. `latest` maps a stream to the raw hash
     of its last committed notice. `stream_links` maps an agent stream to the
     stream that first supplied its mail, oldest link first. `last_change` counts all changes.
-    `removed_change` is the newest one that is missing from `changes`. Older
-    workspaces load without these fields.
+    `removed_change` is the newest one that is missing from `changes`. `page_urls` maps
+    the stream of a school page to its public address. Older workspaces load without
+    these fields.
     """
 
     profile: Student
@@ -647,6 +650,7 @@ class Snapshot(Record):
     page_actions: dict[str, list[tuple[str, int, int]]] = {}
     latest: dict[str, str] = {}
     stream_links: dict[str, str] = {}
+    page_urls: dict[str, str] = {}
     # Unchanged tasks retain their versioned evidence. Keep the newer action offsets separately.
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = {}
     last_change: int = 0

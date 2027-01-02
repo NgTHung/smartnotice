@@ -40,7 +40,7 @@ Use `Thêm` for manual or weekly activities and mail. With a BamiBERT host confi
 
 For `Xác minh trạng thái`, check the original notice and select the status confirmed by the school. For `Ngày mâu thuẫn`, choose `Xác nhận ngày` to keep or correct each date, or `Không có ngày này` to record its absence. Opening the task clears ordinary alerts and leaves these decisions pending.
 
-Select `Kiểm tra` to review a school event. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
+Select `Kiểm tra` to review a school event. `Mở trang gốc` opens the school page of a notice that the service read by address. Expand `Xem nội dung thông báo`, or `Xem nội dung email` for mail, to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
 
 ## Share a dashboard view
 
@@ -93,7 +93,7 @@ A login token opens the timeline of its account, which all logins of that accoun
 | `POST /v1/agent/notices` | Upload one redacted notice with an agent token. The request waits for the result. |
 | `POST /v1/demo`, `DELETE /v1/demo` | Open or discard a demo. `{"empty":true}` starts without the synthetic notices. |
 | `GET /v1/timeline` | Return the profile, the list of events, the sequence of the last change, remaining demo snapshots and the calendar path. Undated events sort last. |
-| `GET /v1/events/{event_id}` | Return one event with its evidence, question and history. The list omits them, because notices can be long. |
+| `GET /v1/events/{event_id}` | Return one event with its evidence, question, history and [page addresses](#add-a-school-page). The list omits them, because notices can be long. |
 | `DELETE /v1/events/{event_id}?version=1` | Delete the displayed version of an event with its evidence and history. |
 | `POST /v1/notices` | Submit a web text snapshot or base64 MIME bytes with a consent reference. Each of these needs a non-identifying stream ID. Send `{"kind":"url","url":"<address>"}` for a [page of a followed school](#add-a-school-page). |
 | `POST /v1/watchers/{source}/poll` | Advance the synthetic `web` or `email` feed once. Exhausted feeds leave state unchanged. |
@@ -295,6 +295,8 @@ Open `Nguồn tin` → `Thông báo từ trường` and enter the address of a n
 
 The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address, and equivalent percent-encodings and dot segments count as one address. Addresses with and without a trailing slash count as one page only if its canonical link names one of them. The date on the page is unverified, so a deadline without a year stays unresolved.
 
+The workspace saves the public address of the page with its tasks. `page_urls` in the task detail maps each stream of the task to that address, so a task merged from several pages has one for each. Mail and pasted text have no address. A task saved without one uses the address of the same notice in the current school listing. If the page is not listed, add it again to save its address. Deleting the last task of a page deletes the address.
+
 The newest copy that a submission or a background check read in the last 10 minutes answers without a request or a wait. Otherwise the submission waits up to 25 seconds for its turn at the site and up to 25 more for the spacing between its own requests, then returns `busy`. When a site asks for a pause or its robots.txt cannot be read, submissions and background checks both wait until the pause ends. `paused_until` in `GET /v1/sources` shows that time.
 
 These limits apply to pages that need a request:
@@ -334,7 +336,7 @@ A new link ends in a random code of 16 lowercase letters and digits, such as `/c
 
 Anyone with the calendar URL can read the task names and dates, and the service does not limit guesses. The three letters have 13,824 combinations, which a program can try, so choose a name that others cannot guess, without a username or student ID. `Đổi liên kết` and a changed name disable the old URL, and `Ngừng chia sẻ` disables it without a replacement. All three keep the timeline.
 
-The [course proposal](assignment.md) asks that user content and profiles not be stored after a session. The demo follows that rule. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to store a timeline after the user accepts the storage notice. It holds prepared, redacted notice text, the change history and the profile, but no raw MIME bytes or consent references. Automatic redaction leaves human privacy review outstanding.
+The [course proposal](assignment.md) asks that user content and profiles not be stored after a session. The demo follows that rule. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to store a timeline after the user accepts the storage notice. It holds prepared, redacted notice text, the public addresses of school pages, the change history and the profile, but no raw MIME bytes or consent references. Automatic redaction leaves human privacy review outstanding.
 
 Calendar apps on another machine, including Google Calendar, need a public HTTPS deployment ([#11](https://github.com/NgTHung/smartnotice/issues/11)). On localhost, a calendar app on the same computer can subscribe to `http://127.0.0.1:8000/calendar/<token>.ics`.
 

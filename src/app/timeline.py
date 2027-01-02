@@ -1,7 +1,7 @@
 """Track task identity, revisions and user decisions inside one workspace."""
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from difflib import SequenceMatcher
@@ -383,6 +383,7 @@ class Timeline:
     hash of the last notice committed in each stream. `seen` keeps the keys of the
     last MAX_SEEN notices in order. Stream links let another computer send later
     revisions of the same mail thread into the stream that first supplied it.
+    `page_urls` holds the address of each school page that a task came from.
 
     `last_change` counts all changes, so a sequence is never used twice.
     `removed_change` is the newest sequence that the history no longer holds.
@@ -403,6 +404,7 @@ class Timeline:
     page_actions: dict[str, list[tuple[str, int, int]]] = field(default_factory=dict)
     latest: dict[str, str] = field(default_factory=dict)
     stream_links: dict[str, str] = field(default_factory=dict)
+    page_urls: dict[str, str] = field(default_factory=dict)
     confirmed_actions: dict[str, tuple[str, str, list[Span]]] = field(default_factory=dict)
     last_change: int = 0
     removed_change: int = 0
@@ -437,16 +439,39 @@ class Timeline:
                     moved[owners.get(change.event_id, change.event_id)] = was
         return moved
 
-    def detail(self, event_id: str) -> TaskDetail:
-        """Return a task with its evidence and history. Raise UnknownEvent without it."""
+    def link_page(self, stream: str, url: str) -> list[str]:
+        """Save the page address of a stream and return the IDs of the tasks that gain it.
+
+        Pass only an address that the server read itself. A stream without a task is
+        ignored, and a known address changes nothing.
+        """
+        linked = [task.id for task in self.events.values() if stream in _streams(task)]
+        if not linked or self.page_urls.get(stream) == url:
+            return []
+        self.page_urls[stream] = url
+        return linked
+
+    def detail(
+        self, event_id: str, listed_page: Callable[[str], str | None] | None = None
+    ) -> TaskDetail:
+        """Return a task with its evidence and history. Raise UnknownEvent without it.
+
+        listed_page finds the address of a stream without a saved one, because an older
+        version did not save it.
+        """
         if event_id not in self.events:
             raise UnknownEvent("Unknown event")
         task = self.events[event_id]
+        urls = {
+            stream: self.page_urls.get(stream) or (listed_page(stream) if listed_page else None)
+            for stream in sorted(_streams(task))
+        }
         ids = {event_id, *task.merged}
         return TaskDetail(
             task=task,
             changes=[c for c in self.changes if c.event_id in ids],
             profile_answers=profile_answers(task.checklist, self.profile) if task.checklist else {},
+            page_urls={stream: url for stream, url in urls.items() if url},
         )
 
     def changes_after(self, sequence: int) -> list[Change]:
@@ -467,6 +492,7 @@ class Timeline:
             page_actions=self.page_actions,
             latest=self.latest,
             stream_links=self.stream_links,
+            page_urls=self.page_urls,
             confirmed_actions=self.confirmed_actions,
             last_change=self.last_change,
             removed_change=self.removed_change,
@@ -518,6 +544,7 @@ class Timeline:
             page_actions=pages,
             latest=dict(snapshot.latest),
             stream_links=dict(snapshot.stream_links),
+            page_urls=dict(snapshot.page_urls),
             confirmed_actions=dict(snapshot.confirmed_actions),
         )
 
@@ -600,6 +627,8 @@ class Timeline:
             for i, task in self.events.items()
             if i not in ids
         }
+        held = {stream for task in self.events.values() for stream in _streams(task)}
+        self.page_urls = {s: url for s, url in self.page_urls.items() if s in held}
         for key in ids | merged:
             self.confirmed_actions.pop(key, None)
         self.wording_aliases = {

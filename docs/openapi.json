@@ -2475,7 +2475,7 @@
       },
       "TaskDetail": {
         "additionalProperties": false,
-        "description": "Return one task with its evidence and history, including those of merged tasks.\n\n`checklist_available` tells whether the service can write a checklist for this\nversion of the task. `profile_answers` holds the answers that the profile gives to the\nitems of its checklist.",
+        "description": "Return one task with its evidence and history, including those of merged tasks.\n\n`checklist_available` tells whether the service can write a checklist for this\nversion of the task. `profile_answers` holds the answers that the profile gives to the\nitems of its checklist. `page_urls` maps a stream of the task to the school page that\nthe server read for it. Mail and pasted text have no entry.",
         "properties": {
           "changes": {
             "items": {
@@ -2488,6 +2488,14 @@
             "default": false,
             "title": "Checklist Available",
             "type": "boolean"
+          },
+          "page_urls": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Page Urls",
+            "type": "object"
           },
           "profile_answers": {
             "additionalProperties": {

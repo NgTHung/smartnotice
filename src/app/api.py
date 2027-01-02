@@ -277,10 +277,13 @@ def create_app(
         preserve_extractor: bool = False,
         recheck: Callable[[], None] | None = None,
         agent_id: str | None = None,
+        page_url: str | None = None,
     ) -> Board:
         """Extract and commit a prepared notice. Callers hold the import claim.
 
         Run recheck with the workspace locked just before committing extracted tasks.
+        page_url is the address that the server read the notice from. A replay still
+        links it to tasks that an older version saved without one.
         """
         with space.use() as tracker:
             if not tracker.accepts(
@@ -290,6 +293,8 @@ def create_app(
                 remote=remote_client is not None,
                 preserve_extractor=preserve_extractor,
             ):
+                if page_url and (linked := tracker.link_page(stream, page_url)):
+                    return spaces.publish(space, linked)
                 return space.view()
         annotation = run_limited(space, notice, remote_client, recheck, worker_only=worker_only)
         with space.use() as tracker:
@@ -298,6 +303,8 @@ def create_app(
             changed = tracker.commit(
                 stream, notice, annotation, remote=remote_client is not None, current=current
             )
+            if page_url:
+                tracker.link_page(stream, page_url)
             return spaces.publish(space, changed, agent_id=agent_id)
 
     def import_mail(
@@ -324,7 +331,8 @@ def create_app(
         """Return a task detail that tells whether a checklist can be requested."""
         offered = checklists is not None and space.account is not None
         available = offered and tracker.wants_checklist(event_id)
-        return tracker.detail(event_id).model_copy(update={"checklist_available": available})
+        detail = tracker.detail(event_id, schools.listed_page if schools else None)
+        return detail.model_copy(update={"checklist_available": available})
 
     async def cleanup():
         pruned = None
@@ -522,12 +530,13 @@ def create_app(
                 if schools is None:
                     raise InvalidInput("This server follows no school site")
                 with spaces.one_page(space):
-                    stream, notice = schools.read_page(data.url, address(request))
+                    page = schools.read_page(data.url, address(request))
                     with spaces.one_import(space):
                         return import_notice(
                             space,
-                            stream,
-                            notice,
+                            page.stream,
+                            page.notice,
+                            page_url=page.url,
                             current=True,
                             remote_client=address(request) if data.use_bamibert else None,
                             worker_only=data.worker_only,
