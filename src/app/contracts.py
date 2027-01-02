@@ -8,6 +8,7 @@ from smartnotice.schemas import Applicability, Argument, DegreeLevel, Record, Sp
 
 MAX_TEXT = 16000
 Source = Literal["web", "email"]
+BamibertHost = Literal["worker", "space"]
 ErrorCode = Literal[
     "session_required",
     "login_required",
@@ -566,12 +567,17 @@ class Board(Record):
     `last_change` is the sequence of the newest change, from which a client can follow
     `/v1/changes`. `changed` names the tasks that the submitted notice created or
     changed. `calendar` holds the subscription path after the user creates a link.
+    `bamibert_hosts` lists who can receive the text of an import that selects BamiBERT:
+    the team worker, the Hugging Face Space, or the worker with the Space as fallback.
+    `bamibert_text_limit` is the longest redacted text that such an import accepts.
     """
 
     profile: Student
     events: list[ListedTask]
     pending_feeds: list[Source]
     bamibert_available: bool = False
+    bamibert_hosts: list[BamibertHost] = []
+    bamibert_text_limit: int | None = None
     last_change: int
     changed: list[str] = []
     calendar: str | None = None

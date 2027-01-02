@@ -890,6 +890,19 @@ class Timeline:
                 current[task.id] = task
         return current
 
+    def _returning_actions(self, positions: set[tuple[str, int, int]], text: str) -> list[Task]:
+        """Place tasks at the actions they had when the page last showed this version."""
+        actions: dict[str, list[Span]] = {}
+        for owner, start, end in sorted(positions):
+            owner = self.aliases.get(owner, owner)
+            if owner in self.events:
+                span = Span(span_id="", label="ACTION", start=start, end=end, text=text[start:end])
+                actions.setdefault(owner, []).append(span)
+        return [
+            self.events[owner].model_copy(update={"spans": spans})
+            for owner, spans in actions.items()
+        ]
+
     def accepts(
         self,
         stream: str,
@@ -968,7 +981,9 @@ class Timeline:
         """Publish validated events from an accepted notice, or change nothing.
 
         Return the IDs of the tasks that got a history entry. With current, a page
-        that differs from the stream's latest version revises its tasks.
+        that differs from the stream's latest version revises its tasks. If the page
+        showed this version before, a nested action span also finds its task when the
+        match is unambiguous.
 
         Match exact case-folded actions within an explicit stream, following merge
         aliases. An omitted action never means cancellation; cancellation comes from
@@ -1038,6 +1053,11 @@ class Timeline:
                     del groups[key]
             matches = _switch_matches(
                 groups, spans, list(current_actions.values()), set(self.events)
+            )
+        elif current and positions:
+            # The page returned to this version, and another span can name its action.
+            matches = _switch_matches(
+                groups, spans, self._returning_actions(positions, notice.text), set(self.events)
             )
         linked_sentences = {
             sid for event in annotation.events for sid in event.evidence_sentence_ids

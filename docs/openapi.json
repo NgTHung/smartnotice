@@ -279,12 +279,35 @@
       },
       "Board": {
         "additionalProperties": false,
-        "description": "Return the current profile with the dated and then the undated tasks.\n\n`last_change` is the sequence of the newest change, from which a client can follow\n`/v1/changes`. `changed` names the tasks that the submitted notice created or\nchanged. `calendar` holds the subscription path after the user creates a link.",
+        "description": "Return the current profile with the dated and then the undated tasks.\n\n`last_change` is the sequence of the newest change, from which a client can follow\n`/v1/changes`. `changed` names the tasks that the submitted notice created or\nchanged. `calendar` holds the subscription path after the user creates a link.\n`bamibert_hosts` lists who can receive the text of an import that selects BamiBERT:\nthe team worker, the Hugging Face Space, or the worker with the Space as fallback.\n`bamibert_text_limit` is the longest redacted text that such an import accepts.",
         "properties": {
           "bamibert_available": {
             "default": false,
             "title": "Bamibert Available",
             "type": "boolean"
+          },
+          "bamibert_hosts": {
+            "default": [],
+            "items": {
+              "enum": [
+                "worker",
+                "space"
+              ],
+              "type": "string"
+            },
+            "title": "Bamibert Hosts",
+            "type": "array"
+          },
+          "bamibert_text_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bamibert Text Limit"
           },
           "calendar": {
             "anyOf": [

@@ -10,7 +10,7 @@ from datetime import date
 from threading import Lock
 from time import monotonic
 
-from .bamibert import configured
+from .bamibert import configured_hosts, text_limit
 from .clients import MAX_SESSIONS, ClientLimit
 from .contracts import Board, Snapshot
 from .decisions import Predictor
@@ -87,8 +87,15 @@ class Workspace:
         Callers hold the lock.
         """
         path = calendar_path(self.calendar) if self.calendar else None
+        hosts = configured_hosts()
         return self.tracker.board().model_copy(
-            update={"bamibert_available": configured(), "calendar": path, "changed": list(changed)}
+            update={
+                "bamibert_available": bool(hosts),
+                "bamibert_hosts": hosts,
+                "bamibert_text_limit": text_limit(),
+                "calendar": path,
+                "changed": list(changed),
+            }
         )
 
     def idle(self, seconds: float) -> bool:

@@ -128,6 +128,11 @@ publication date on the page leaves the reference date unset.
 
 The service sends only the redacted text and optional reference date to either
 host. The board sets `bamibert_available` when either host is configured.
+`bamibert_hosts` lists the configured hosts in the order of the calls: `worker` for
+the team computer and `space` for the Hugging Face Space. `bamibert_text_limit` is
+the longest redacted text that such an import accepts, 16,000 characters with the
+worker and 12,000 with only the Space, or `null` without a host. Both dashboard forms
+use these fields to name the recipients before the user submits a notice.
 The [worker setup](tracker.md#run-the-bamibert-worker) lists the required settings.
 
 The worker on a team computer accepts up to 16,000 characters. The service calls
@@ -174,8 +179,10 @@ Switching extractors on the same document and reference date records `reextracte
 for matched tasks and keeps user corrections and context from prior notices. A document superseded for a task cannot
 replace its newer revision by changing extractors. Newly detected actions create tasks.
 When a live school page returns to an earlier version, the tracker applies the
-current page as a revision even if the extractor changed. Historical pasted text
-follows the replay rules. An omitted action alone keeps its existing task.
+current page as a revision even if the extractor changed. The action offsets saved
+for that version then identify a task whose action the new reading states with a
+shorter or longer span, under the same rule of one unambiguous match. Historical
+pasted text follows the replay rules. An omitted action alone keeps its existing task.
 When switching on the same document, one unambiguous nested action span can match
 an existing task in either direction. Exact matches take precedence. Later notices
 in the same stream can use either matched wording to revise that task. If a later
@@ -219,7 +226,9 @@ A later BamiBERT reading of 28 December updates the task and raises
 Automated web submissions can set `preserve_extractor: true` to skip a notice
 already processed by the other extractor. The default is false for manual imports.
 Repeated actions share one task. Identical arguments are deduplicated. When one
-time span has competing roles in a task, each affected field requires review. For each role, matching dates count once. Conflicting
+time span has competing roles in a task, each affected field requires review. The
+worker returns such a span once per role. The Space leaves it out, so after a fallback
+the date is missing without a review flag, and a task that had it shows a `removed` alert. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
 list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
 or a checked confirmation box. For a disputed date, explicitly sending JSON

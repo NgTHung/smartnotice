@@ -13,6 +13,7 @@ import httpx
 from smartnotice.preprocessing.dates import normalize_time_evidence
 from smartnotice.schemas import Annotation, Argument, Event, Notice, Span
 
+from .contracts import BamibertHost
 from .errors import InvalidInput, ModelUnavailable, WorkerUnavailable
 from .extraction import MAX_TEXT
 
@@ -166,9 +167,21 @@ def space_configured() -> bool:
     return bool(os.getenv("SMARTNOTICE_HF_TOKEN", "").strip())
 
 
-def configured() -> bool:
-    """Return whether the server has settings for either BamiBERT host."""
-    return worker_configured() or space_configured()
+def configured_hosts() -> list[BamibertHost]:
+    """Return the hosts that can receive notice text, in the order of the calls."""
+    hosts: list[BamibertHost] = []
+    if worker_configured():
+        hosts.append("worker")
+    if space_configured():
+        hosts.append("space")
+    return hosts
+
+
+def text_limit() -> int | None:
+    """Return the longest prepared text the first host accepts, or None without a host."""
+    if worker_configured():
+        return MAX_TEXT
+    return SPACE_TEXT if space_configured() else None
 
 
 def check_worker_settings() -> None:

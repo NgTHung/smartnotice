@@ -72,9 +72,10 @@ def build_payload(
 ) -> dict:
     """Return one event per ACTION with half-open Python offsets into text.
 
-    Links can supply argument spans beyond the first-stage spans. Omit arguments
-    with competing roles for the same action. TIME arguments include an ISO date
-    when their text and the optional reference date resolve to a single date.
+    Links can supply argument spans beyond the first-stage spans. A TIME span with
+    competing roles for one action yields one argument per role, so that the caller
+    can ask for a review. TIME arguments include an ISO date when their text and the
+    optional reference date resolve to a single date.
     Other arguments use their span label as the role and have no inferred date.
     Raise ValueError for invalid offsets, span labels, link endpoints or roles.
     """
@@ -100,19 +101,15 @@ def build_payload(
     for action in _actions(spans):
         arguments = []
         for argument, roles in sorted(roles_by_action[action].items()):
-            if len(roles) != 1:
-                continue
             item = _span_payload(text, argument)
-            role = next(iter(roles))
             normalized, inferred = None, False
             if argument[2] == "TIME":
                 normalized, inferred = normalize_time_evidence(item["text"], reference_date)
-            item.update(
-                role=role,
-                date=normalized.isoformat() if normalized else None,
-                inferred_year=inferred,
+            day = normalized.isoformat() if normalized else None
+            arguments.extend(
+                item | {"role": role, "date": day, "inferred_year": inferred}
+                for role in sorted(roles)
             )
-            arguments.append(item)
         events.append({"action": _span_payload(text, action), "arguments": arguments})
     return {"events": events}
 
