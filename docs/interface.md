@@ -97,11 +97,69 @@ Pair generation also abstains when an otherwise matching event has a CONDITION a
 
 Generated pairs retain `doc_id`, event/profile IDs, original evidence text, profile fields, a label, and rule provenance. `annotation_sha256` hashes the curated annotation row and `profile_set_sha256` hashes the ordered list of profile rows, both as canonical JSON with sorted keys. They are silver labels derived from annotations, not independent human judgments. Model inputs exclude constraint fields, label provenance, and rule reasons. Assign pair splits by joining document split assignments; never split pairs independently.
 
+## Train applicability features
+
+`train-applicability` joins `build-pairs` rows to the reviewed split assignments by `doc_id`. Every pair must belong to `train` or `validation` and to a group without a held-out assignment. Synthetic rows require `--allow-synthetic`. All pair rows either omit `audience_policy` or record `assume_all_students_without_audience`. A mixture stops the run.
+
+`ApplicabilityInput` allows `doc_id`, `event_id`, `profile_id`, `event_text`, `audience_texts`, `condition_texts`, `reference_date`, `source_type`, `cohort`, `degree_level`, `major`, `program`, and `status`. IDs join records and stay out of the feature matrix. Reference date and source come from the prepared notice. In `human` and `predicted` modes, the supplied annotation must contain the matching event. Its linked AUDIENCE and CONDITION spans must resolve to the prepared text. In `none` mode both span lists are null and cue extraction uses `event_text`. Constraint fields, labels, reasons, policy flags, and annotation/profile-set hashes stay outside the model input. The structured features compare profile cohort, major, and program with recognized text cues and omit their raw profile values.
+
+GroupKFold assigns the whole pool to folds for each seed before source and learning-curve filters apply. The filters affect fold training only. A learning curve uses nested seeded samples of training-fold web groups, with the selected group count rounded up. TF-IDF learns word unigrams and bigrams from distinct training events in each fitted fold. The [draft lexicon](../src/modeling/applicability_lexicon.json) supplies the Vietnamese cue forms and requires team review.
+
+`--model lightgbm` is the default. `--model logreg` fits multinomial logistic regression with `lbfgs` and defaults of `C=1.0` and `max_iter=1000`. Both models use the same features, folds, and sample weights. For logistic regression, `MaxAbsScaler` fits on the filtered training rows of each fold and scales only the cue counts, `n_audience`, `n_condition`, `audience_chars`, `cohort_distance`, `n_mentioned`, and `n_required_unknown`. Binary and TF-IDF columns retain their original values. `--params` and `--param-grid` accept parameters for the selected model. The run seed sets `random_state`.
+
+Each run creates a new directory under `reports/generated/applicability/<run_id>/` by default. `--output-dir` supplies an exact new directory path. The run contains the following files.
+
+| File | Contents |
+|---|---|
+| `record.json` | Run ID and time, model family, configuration, selected parameters, Git and dependency provenance, input and lexicon hashes, annotation/profile-set hashes, audience policy, library versions, per-fold counts, and selected web groups |
+| `folds.jsonl` | Seed, group ID, and zero-based held-out fold, shared by all experiments in the run |
+| `oof_predictions.jsonl` | Experiment, seed, fold, pair IDs, gold silver label, predicted label, and probabilities keyed by class |
+| `metrics.json` | Model family, fold and pooled out-of-fold scores per seed, means and population standard deviations across seeds, both weighting schemes, and a fold-trained majority baseline |
+| `feature_names.json`, `importances.json` | Ordered feature names and corresponding LightGBM gain or logistic regression coefficients by experiment, seed, and fold, plus the final fit when requested. Logistic regression fold entries store `coefficients` keyed by observed label, and `final` contains the label-to-coefficient map. |
+| `model.txt` or `model.json` | With `--fit-final`, the model fitted on the train/validation pairs from every `--train-sources` value, with all web groups. LightGBM writes `model.txt` and logistic regression writes `model.json`. |
+| `tfidf.json` | With `--fit-final`, the final TF-IDF vocabulary and IDF weights. Disabled TF-IDF writes null. |
+
+Logistic regression `model.json` stores `coef` and `intercept` in `classes` order and coefficient columns in `feature_names` order. `scaler.max_abs` maps each scaled feature to its training maximum absolute value. Divide those columns by their recorded maxima, using a divisor of one for zero maxima, then apply softmax to the class scores. A one-class fit predicts its observed class with probability one and exports zero coefficients and intercept. The run record gives the saved model class order.
+
+Out-of-fold probabilities use the order APPLIES, NOT_APPLIES, and UNCLEAR. A class absent from the training rows receives probability zero. Metrics record `label_origin=constraint_rule`. They include three-way macro-F1, per-class precision, recall and F1, confusion matrices, APPLIES recall, and denominators. Event weighting gives each pair the reciprocal of its event's profile count. Slices cover source, events whose silver label varies by profile, and selected rule reasons. Parameter-grid selection uses mean event-weighted out-of-fold macro-F1 on the first experiment. These scores measure agreement with the silver rules within the train/validation pool. The [evaluation protocol](evaluation.md) defines the reserved evaluations.
+
+## Train BamiBERT on the LightGBM reference folds
+
+The local snapshot uses the train and validation partitions of v3.3. The historical label-blind sample selection follows commit [ede0cd3](https://github.com/NgTHung/smartnotice/blob/ede0cd3/src/modeling/decision_reference.py). Group assignment follows commit [df97d90](https://github.com/NgTHung/smartnotice/blob/df97d90/src/modeling/applicability_training.py). The recovery script validates the release hashes and reproduces the sampled 50 profiles for each of 1,873 events and the five held-out folds for seeds 42, 43 and 44. It writes `sample.jsonl`, `profiles.jsonl`, `pairs.jsonl`, `folds.jsonl`, and `record.json`. The sample holds the IDs and silver labels. The full pairs contain prepared text. The record stores hashes and row counts.
+
+BamiBERT starts every fit from the [Qualcomm-AI-Research/BamiBERT checkpoint at revision 57bc1340](https://huggingface.co/Qualcomm-AI-Research/BamiBERT/tree/57bc1340debbe4e348ec549047a763caebe4a977), a Vietnamese encoder distributed under BSD 3-Clause Clear and the Qualcomm Responsible AI License. Keep the local checkpoint in `tmp/bamibert-checkpoint` with `config.json`, `model.safetensors`, `tokenizer.json`, `tokenizer_config.json`, and `special_tokens_map.json`. Training reads local files and verifies the pretrained weights' SHA-256.
+
+The recorded Windows run used Python 3.12.13, PyTorch 2.8.0 with CUDA 12.6, and Transformers 4.57.3. To recreate that runtime, use an isolated uv environment with the CUDA wheel from the [official PyTorch index](https://pytorch.org/get-started/previous-versions/).
+
+~~~powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path (Get-Location).Path 'tmp/ref50-bamibert-venv'
+uv sync --locked --extra ml --cache-dir .uv-cache
+$bamiPython = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts/python.exe'
+uv pip install --python $bamiPython --cache-dir .uv-cache --index https://download.pytorch.org/whl/cu126 'torch==2.8.0+cu126'
+uv pip install --python $bamiPython --cache-dir .uv-cache 'transformers==4.57.3'
+~~~
+
+The training script verifies sample, fold, and profile hashes before fitting. Each fit updates the last encoder block and classification head for two epochs with AdamW at learning rate 0.0001, a token limit of 128, and a default batch size of 128. Each fit scores the held-out pairs for its fold. The original test and domain-test splits remain reserved.
+
+The run directory includes a checksummed `plan.json`, per-fold fit and prediction files, the seed-42 fold-0 checkpoint, merged `oof_predictions.jsonl`, and `record.json`. Rerun the command with the same settings and output to resume verified folds. Start a new output for a different configuration or code revision. The scoring tool validates out-of-fold coverage and writes `report_metrics.json`. Pass `--lightgbm` with an aligned replay prediction file to compute paired group bootstrap intervals.
+
+### Freeze the final BamiBERT fit before scoring
+
+`tools/evaluate_bamibert_heldout.py fit` uses the ref50 development sample and the shared `calibration_groups.json`. It excludes all 36 calibration groups and fits on every remaining pair by default. Pass `--pair-cap N` to sample up to N profiles per event and silver label with seed 42. Each epoch records the fit loss, Macro-F1 on the fixed monitor of fit rows, and loss and Macro-F1 on the full calibration groups. It chooses temperature on calibration logits and a raw decision threshold on seed-42 out-of-fold probabilities. The run directory contains weights, `fit.json`, `fit_rows.jsonl`, `risk_coverage.jsonl`, and `final_record.json`.
+
+Commit a copy of `final_record.json` before running the `predict` phase with `--freeze-file`. The phase verifies that the tracked record matches the fitted weights, then reads the frozen `test` and `domain_test` inputs for the single scoring pass. Its `heldout/heldout_predictions.jsonl` contains identifiers, labels and raw probabilities. The reference labels derive from machine-assisted annotations and the applicability rules under the 2026-12-08 team evaluation policy. Keep input text and generated files private. The `latency` phase times requests of 50 profiles on development calibration events using the same frozen model.
+
 ## Separate evaluation groups
 
-Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 by document count but cannot guarantee exact proportions or nonempty small splits.
+Source threads and manually assigned template groups merge with exact/near text duplicates. Similarity uses normalized character sequences with the threshold passed to `split`; transitive matches form one group. The seeded allocator targets 70/15/15 (train/validation/test) by document count but cannot guarantee exact proportions or nonempty small splits.
 
 Any group containing a reserved web notice is removed from the ordinary pool. Its web documents receive `domain_test`; related email receives `excluded`. The `split` command writes `doc_id`, `group_id`, `split`, `text_sha256`, `seed` and `similarity`. The hash binds each assignment to the exact UTF-8 prepared text. Candidate training and the development audit reject a missing or mismatched text hash. Rows with the same `text_sha256` must share one frozen group, including inside train, so duplicates cannot cross grouped folds. This check uses assignment metadata. When regenerating legacy assignments, use the original notices and grouping settings and verify that split membership agrees with the frozen record. Candidate readers also accept imported snapshots that omit grouping settings. Persist assignments and review group merges before training. Synthetic flags travel with every notice and derived pair.
+
+`allocate_frozen_groups` in `src/preprocessing/frozen_split.py` balances whole groups using supplied nonnegative feature counts. It returns document IDs, current group IDs, split names and prepared-text SHA-256 hashes. Previous assignments pin existing documents and new members of their groups to their original split. Missing old documents, changed bound text, incompatible reserved assignments and merges across frozen splits fail validation. Group IDs can change as membership grows; document IDs and split names remain the join keys for preserving assignments.
+
+`tools/freeze_curated_split.py` accepts a curated snapshot with `notices.jsonl`, `annotations.jsonl`, `checksums.json` and `human_review.json`. It verifies the notice and annotation file hashes against the review record and validates annotation offsets and links. A first release reserves about 45 web documents across source sites before allocating the ordinary pool. It uses similarity 0.8 by default, balances source, span counts, CONDITION presence and audience categories, and selects a seed using count balance alone. `record.json` records parameters, source/code/lock hashes, counts and review limitations; `assignments.jsonl` also binds each row to the notice-file hash. A supplied `--group-map` requires a companion `.record.json` binding its hash, notice-file hash and similarity threshold.
+
+To extend a release, pass `--previous` with the old release directory and a newly reviewed cumulative input snapshot. The grouping threshold must match. The ordinary `split` CLI command does not preserve previous assignments. Test and domain-test directories from the freeze utility contain unlabeled tasks and incomplete gold-review queues; historical assisted annotations are retained separately as reference. These held-out sets become gold only after independent double annotation and adjudication. The utility records group review as incomplete; an allocation freeze does not establish human acceptance of duplicate groups.
 
 ### Optional BamiBERT web imports
 

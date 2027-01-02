@@ -1,0 +1,134 @@
+{
+  "span": [
+    {
+      "epoch": 1,
+      "validation_selected_cutoffs_f1": 0.3805345033905066,
+      "train": {
+        "mean_loss_per_candidate_label": 0.00010282052858526054,
+        "examples": 187,
+        "candidate_labels": 3237582,
+        "positive_candidate_labels": 656
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 0.00016109115735264882,
+        "examples": 155,
+        "candidate_labels": 2222274,
+        "positive_candidate_labels": 564
+      }
+    },
+    {
+      "epoch": 2,
+      "validation_selected_cutoffs_f1": 0.4085072231139647,
+      "train": {
+        "mean_loss_per_candidate_label": 7.955679286303489e-05,
+        "examples": 187,
+        "candidate_labels": 3237582,
+        "positive_candidate_labels": 656
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 0.0001478357760694611,
+        "examples": 155,
+        "candidate_labels": 2222274,
+        "positive_candidate_labels": 564
+      }
+    },
+    {
+      "epoch": 3,
+      "validation_selected_cutoffs_f1": 0.43874172185430466,
+      "train": {
+        "mean_loss_per_candidate_label": 5.855635926824031e-05,
+        "examples": 187,
+        "candidate_labels": 3237582,
+        "positive_candidate_labels": 656
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 0.0001450000759360826,
+        "examples": 155,
+        "candidate_labels": 2222274,
+        "positive_candidate_labels": 564
+      }
+    },
+    {
+      "epoch": 4,
+      "validation_selected_cutoffs_f1": 0.45052631578947366,
+      "train": {
+        "mean_loss_per_candidate_label": 5.144413050865598e-05,
+        "examples": 187,
+        "candidate_labels": 3237582,
+        "positive_candidate_labels": 656
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 0.00014403516554464962,
+        "examples": 155,
+        "candidate_labels": 2222274,
+        "positive_candidate_labels": 564
+      }
+    }
+  ],
+  "role_gold_action": [
+    {
+      "epoch": 1,
+      "validation_selected_cutoffs_f1": 0.19043478260869565,
+      "train": {
+        "mean_loss_per_candidate_label": 2.020291001854601e-05,
+        "examples": 769,
+        "candidate_labels": 14503881,
+        "positive_candidate_labels": 469
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 2.8693544183857527e-05,
+        "examples": 689,
+        "candidate_labels": 12449038,
+        "positive_candidate_labels": 459
+      }
+    },
+    {
+      "epoch": 2,
+      "validation_selected_cutoffs_f1": 0.23105070569785677,
+      "train": {
+        "mean_loss_per_candidate_label": 1.7314712119375184e-05,
+        "examples": 769,
+        "candidate_labels": 14503881,
+        "positive_candidate_labels": 469
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 2.9207684903033363e-05,
+        "examples": 689,
+        "candidate_labels": 12449038,
+        "positive_candidate_labels": 459
+      }
+    },
+    {
+      "epoch": 3,
+      "validation_selected_cutoffs_f1": 0.24423480083857443,
+      "train": {
+        "mean_loss_per_candidate_label": 8.818939580573365e-06,
+        "examples": 769,
+        "candidate_labels": 14503881,
+        "positive_candidate_labels": 469
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 3.051787872245176e-05,
+        "examples": 689,
+        "candidate_labels": 12449038,
+        "positive_candidate_labels": 459
+      }
+    },
+    {
+      "epoch": 4,
+      "validation_selected_cutoffs_f1": 0.2564667033571822,
+      "train": {
+        "mean_loss_per_candidate_label": 7.535849227810337e-06,
+        "examples": 769,
+        "candidate_labels": 14503881,
+        "positive_candidate_labels": 469
+      },
+      "validation": {
+        "mean_loss_per_candidate_label": 3.20877344105662e-05,
+        "examples": 689,
+        "candidate_labels": 12449038,
+        "positive_candidate_labels": 459
+      }
+    }
+  ]
+}

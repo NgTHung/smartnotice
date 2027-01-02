@@ -24,6 +24,22 @@ ml = [
 ]
 
 bamibert = ["torch>=2.11,<3", "transformers>=5,<=5.5", "tokenizers>=0.22,<1"]
+bamibert-train = [
+    "numpy>=2.5.4",
+    "peft>=0.17,<1",
+    "scikit-learn>=1.6,<2",
+    "torch>=2.8,<3",
+    "transformers==4.57.3",
+]
+decision-train = [
+    "huggingface-hub>=2.5,<3",
+    "peft>=0.22,<1",
+    "pillow>=13,<14",
+    "torch>=2.13,<3",
+    "torchvision>=0.29,<1",
+    "transformers>=5.19,<6",
+]
+vit5 = ["sentencepiece>=0.2,<1", "torch>=2.8,<3", "transformers==4.57.3"]
 
 [project.scripts]
 smartnotice = "smartnotice.cli:main"
@@ -45,8 +61,18 @@ package-dir = {smartnotice = "src"}
 dev = ["pytest>=8,<10", "ruff>=0.11,<1"]
 notebooks = ["ipykernel>=6,<8", "jupyterlab>=4,<5", "matplotlib>=3.9,<4", "nbclient>=0.10,<1", "nbformat>=5.10,<6"]
 
+# The served model, the 4.57 training runs and d1-2B need different transformers releases.
+[tool.uv]
+conflicts = [
+  [{ extra = "bamibert" }, { extra = "bamibert-train" }, { extra = "decision-train" }],
+  [{ extra = "bamibert" }, { extra = "vit5" }, { extra = "decision-train" }],
+]
+
 [tool.uv.sources]
 torch = [
+  { index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+torchvision = [
   { index = "pytorch-cu130", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
 ]
 
