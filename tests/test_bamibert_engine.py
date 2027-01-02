@@ -1,5 +1,8 @@
-import numpy as np
 import pytest
+
+pytest.importorskip("numpy")
+
+import numpy as np  # noqa: E402
 
 
 def test_bamibert_fit_keeps_profile_and_reloads_predictions(tmp_path):

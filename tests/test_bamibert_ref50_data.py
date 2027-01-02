@@ -3,11 +3,14 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-from smartnotice.io import file_sha256, read_jsonl, write_jsonl
-from smartnotice.labeling.llm import json_sha256
-from smartnotice.labeling.pairs import build_pairs
-from smartnotice.modeling.bamibert_ref50_data import load_ref50_data
-from smartnotice.schemas import Annotation, Notice, Profile
+
+pytest.importorskip("sklearn")
+
+from smartnotice.io import file_sha256, read_jsonl, write_jsonl  # noqa: E402
+from smartnotice.labeling.llm import json_sha256  # noqa: E402
+from smartnotice.labeling.pairs import build_pairs  # noqa: E402
+from smartnotice.modeling.bamibert_ref50_data import load_ref50_data  # noqa: E402
+from smartnotice.schemas import Annotation, Notice, Profile  # noqa: E402
 
 
 def _document(cohort: int) -> tuple[dict, dict]:

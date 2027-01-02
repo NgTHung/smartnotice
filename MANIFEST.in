@@ -2,10 +2,12 @@ include .python-version uv.lock docs/WRITING_GUIDE.md AGENTS.md
 include docs/openapi.json Dockerfile compose.yaml compose.accounts.yaml compose.model.yaml .dockerignore
 include config/privacy_rules.example.json
 recursive-include docs *.md *.pdf
-recursive-include tools *.py
+recursive-include tools *.py *.ipynb
+recursive-include notebook *.ipynb *.json *.md
+include tests/applicability_fixture.py
 recursive-include notebooks *.ipynb
 recursive-include data/raw/examples *.md *.eml *.html *.json *.jsonl
 recursive-include data/annotations/examples *.jsonl
 include data/annotations/README.md data/annotations/label_studio.xml
-recursive-include reports *.md
+recursive-include reports *.md final_record.json
 prune reports/generated

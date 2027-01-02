@@ -1,6 +1,9 @@
-import numpy as np
 import pytest
-from smartnotice.modeling.bamibert_decision import (
+
+pytest.importorskip("numpy")
+
+import numpy as np  # noqa: E402
+from smartnotice.modeling.bamibert_decision import (  # noqa: E402
     choose_threshold,
     fit_temperature,
     selective_metrics,

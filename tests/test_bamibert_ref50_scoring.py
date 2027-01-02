@@ -2,10 +2,14 @@ import json
 from pathlib import Path
 from runpy import run_path
 
-import numpy as np
 import pytest
-from smartnotice.io import file_sha256, write_jsonl
-from smartnotice.modeling.applicability_metrics import LABELS
+
+pytest.importorskip("numpy")
+pytest.importorskip("sklearn")
+
+import numpy as np  # noqa: E402
+from smartnotice.io import file_sha256, write_jsonl  # noqa: E402
+from smartnotice.modeling.applicability_metrics import LABELS  # noqa: E402
 
 _TOOL = Path(__file__).resolve().parents[1] / "tools/score_bamibert_ref50.py"
 _SCORE = run_path(str(_TOOL))["score_ref50"]

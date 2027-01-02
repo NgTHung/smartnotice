@@ -41,7 +41,7 @@ foreach ($modelFile in @('config.json', 'model.safetensors', 'tokenizer.json', '
 }
 ~~~
 
-Keep the v3.3 release and held-out package byte-for-byte intact. The release provides the grouped assignments, prepared notices, and annotations. The held-out package provides `sample.jsonl`, `sample.record.json`, `profiles.jsonl`, and `calibration_groups.json`. For held-out inference, event evidence comes from the `test` and `domain_test` notices and the corresponding rows of `reference_only_do_not_train_on_test/annotations.jsonl`. The frozen sample supplies the silver labels derived from machine-assisted annotations and the applicability rule. Keep the corpus, predictions, checkpoints, and generated run outputs in private storage outside Git. [Held-out data manifest](../data/annotations/heldout-ref50-2026-12-08/sample.record.json) · [Evaluation protocol](../docs/evaluation.md)
+Keep the v3.3 release and held-out package byte-for-byte intact. The release provides the grouped assignments, prepared notices, and annotations. The held-out package provides `sample.jsonl`, `sample.record.json`, `profiles.jsonl`, and `calibration_groups.json`. For held-out inference, event evidence comes from the `test` and `domain_test` notices and the corresponding rows of `reference_only_do_not_train_on_test/annotations.jsonl`. The frozen sample supplies the silver labels derived from machine-assisted annotations and the applicability rule. Keep the corpus, predictions, checkpoints, and generated run outputs in private storage outside Git. Held-out data manifest (`data/annotations/heldout-ref50-2026-12-08/sample.record.json`, private) · [Evaluation protocol](../docs/evaluation.md)
 
 | Dataset portion | Document groups | Event–profile pairs |
 |---|---:|---:|

@@ -96,6 +96,10 @@ uv run smartnotice suggest-labels --notices data/interim/demo/notices.jsonl --do
 
 Run the demo first to prepare that fixture. The [LLM labeling procedure](docs/llm-labeling.md) explains `.env` configuration, batch selection, real-data approval, Label Studio review, and verified import with `import-reviewed-labels`.
 
+## Train the models
+
+The [training guide](docs/training.md) lists the code, evaluation and environment for every model in the report.
+
 ## Train span candidate filters
 
 Install the optional model dependencies with `uv sync --locked --extra ml`, or install the wheel with its `ml` extra. The separate `smartnotice-candidates` command keeps data collection, preparation and annotation usable without the model dependencies. Training requires a frozen snapshot and a completed span review ledger. It tunes Logistic Regression, Random Forest and LightGBM with grouped cross-validation inside train, refits them on train, and records validation predictions and metrics at the selected thresholds. Add `--development-folds 5` to tune with grouped K-fold on train plus validation and refit on both. [Evaluation protocol](docs/evaluation.md#compare-span-candidate-filters)
@@ -107,6 +111,18 @@ uv run --extra ml smartnotice-candidates predict --models reports/generated/cand
 ```
 
 Add `--tune-thresholds-on-validation` to `train` to select the thresholds that maximize validation exact typed-span F1. Use a reserved split to measure the resulting filters. Evaluate the reserved web group with `--split domain_test`. Prediction returns offsets, proposed labels and decisions for Logistic Regression, Random Forest and LightGBM without annotations, with a provenance report beside the predictions. Keep checkpoints and predictions private. Load only model files produced by a trusted local training run. For a software smoke test, generate an invented snapshot with `uv run python tools/create_candidate_demo.py reports/generated/candidate-fixture` and pass its `span-reviews.jsonl` and `--synthetic` to train.
+
+## Train the applicability model
+
+Run grouped cross-validation with pairs from the train and validation splits.
+
+```powershell
+uv run --extra ml smartnotice train-applicability --pairs path/to/train-validation-pairs.jsonl --notices path/to/notices.jsonl --assignments path/to/assignments.jsonl --audience-source human --audience-annotations path/to/events.jsonl
+```
+
+LightGBM is the default. Add `--model logreg` to run multinomial logistic regression on the same features and folds. `--fit-final` saves `model.txt` for LightGBM or `model.json` for logistic regression.
+
+Use the prepared notices and reviewed assignments for the pair snapshot. Use `--audience-source predicted` with aligned predicted annotations or `--audience-source none` for event text alone. Compare source mixes with `--train-sources`, sample nested web groups with `--learning-curve`, and toggle the feature blocks with `--no-tfidf` and `--no-source-feature`. The [data contract](docs/interface.md#train-applicability-features) defines the saved artifacts and how to read their silver-label scores.
 
 ## Train BamiBERT on the LightGBM reference folds
 
@@ -136,7 +152,8 @@ uv run --no-sync --offline --cache-dir .uv-cache python tools/score_bamibert_ref
 | `src/parsers/` | MIME body extraction and HTML table conversion |
 | `src/preprocessing/` | Privacy filtering, segmentation, date helpers, and grouped splitting |
 | `src/labeling/` | Annotation validation, Label Studio exchange, and audience rules |
-| `src/modeling/` | Audience cues, applicability features, and packaged model loading |
+| `src/modeling/` | Extraction and applicability models: features, training, metrics, and packaged model loading |
+| `notebook/bamibert pipeline test/` | BamiBERT extraction experiments with aggregate scores and reports |
 | `src/app/` | Tracker API, dashboard, timeline, accounts, and source polling |
 | `notebooks/01_data_quality.ipynb` | Missing dates, privacy review, duplicates, and split checks |
 | `notebooks/02_eda.ipynb` | Email/web lengths, sentence counts, and date expressions |
