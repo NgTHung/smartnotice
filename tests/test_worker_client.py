@@ -164,15 +164,35 @@ def test_worker_and_space_receive_only_mail_text_and_date(upstreams):
     assert json.loads(space[0].content) == {"data": [TEXT, "2026-12-01"]}
 
 
-def test_a_mime_notice_stays_local_even_when_both_hosts_are_configured(client, upstreams):
+def test_a_mime_notice_stays_local_unless_the_request_asks_for_bamibert(client, upstreams):
     _, worker, space, _ = upstreams
     raw = "Content-Type: text/plain; charset=utf-8\r\n\r\nNộp hồ sơ | K24".encode()
     mail = dict(kind="email", stream="test", eml=base64.b64encode(raw).decode(), consent_ref="test")
     response = client.post("/v1/notices", json=mail)
     assert response.status_code == 200
-    response = client.post("/v1/notices", json=dict(mail, use_bamibert=True))
-    assert (response.status_code, response.json()["code"]) == (422, "invalid_input")
     assert not worker and not space
+
+
+def test_a_single_mail_reaches_the_worker_redacted_and_is_added_once(client, upstreams):
+    _, worker, space, _ = upstreams
+    raw = (
+        "From: Demo Person <person@example.invalid>\r\n"
+        "Date: Tue, 01 Dec 2026 08:00:00 +0700\r\n"
+        "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        f"{TEXT}\r\nLiên hệ person@example.invalid"
+    ).encode()
+    mail = dict(
+        kind="email",
+        eml=base64.b64encode(raw).decode(),
+        consent_ref="dashboard",
+        use_bamibert=True,
+    )
+    (task,) = expand(client, client.post("/v1/notices", json=mail))["events"]
+    assert (task["source"], task["reference_date"]) == ("email", "2026-12-01")
+    sent = json.loads(worker[0].content)
+    assert TEXT in sent["text"] and "person@example.invalid" not in sent["text"]
+    assert client.post("/v1/notices", json=mail).json()["changed"] == []
+    assert len(worker) == 1 and not space
 
 
 def test_no_task_needs_no_second_opinion(client, upstreams):

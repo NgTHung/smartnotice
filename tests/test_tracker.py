@@ -295,7 +295,7 @@ def test_bamibert_replay_is_separate_from_demo(client, monkeypatch):
     assert len(calls) == 1
 
 
-def test_bamibert_rejects_email_and_oversized_text(client, monkeypatch):
+def test_bamibert_rejects_oversized_text_and_mail(client, monkeypatch):
     from smartnotice.app import bamibert
 
     monkeypatch.setenv("SMARTNOTICE_HF_TOKEN", "fake")
@@ -303,7 +303,7 @@ def test_bamibert_rejects_email_and_oversized_text(client, monkeypatch):
     mail = dict(
         kind="email",
         stream="test",
-        eml=base64.b64encode(b"Subject: demo\r\n\r\nTest").decode(),
+        eml=base64.b64encode(b"Subject: demo\r\n\r\n" + b"a" * 12001).decode(),
         consent_ref="synthetic",
     )
     web = dict(kind="web", stream="test", text="a" * 12001)

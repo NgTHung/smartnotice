@@ -48,6 +48,11 @@ class NoticeTooLong(ValueError):
     """Report prepared text above MAX_TEXT code points. Redaction can lengthen a text."""
 
 
+def mail_stream(digest: str) -> str:
+    """Name the stream of a single mail from the hash of its bytes."""
+    return f"mail-{digest[:32]}"
+
+
 def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     """Normalize one transient input. Raise ValueError for an empty or oversized body.
 
@@ -72,6 +77,7 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
     if len(text) > MAX_TEXT:
         raise NoticeTooLong("The prepared notice is too long")
     digest = hashlib.sha256(raw).hexdigest()
+    stream = data.stream or mail_stream(digest)
     return Notice(
         doc_id=digest[:20],
         raw_sha256=digest,
@@ -83,7 +89,7 @@ def prepare_input(data: NoticeInput, *, synthetic: bool = False) -> Notice:
         redaction_count=count,
         attachments=links,
         sentences=segment_sentences(text),
-        group_id=hashlib.sha256(data.stream.encode()).hexdigest()[:20],
+        group_id=hashlib.sha256(stream.encode()).hexdigest()[:20],
         synthetic=synthetic,
         parser_warnings=warnings,
     )

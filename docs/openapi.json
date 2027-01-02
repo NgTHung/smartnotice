@@ -1079,7 +1079,7 @@
       },
       "MailInput": {
         "additionalProperties": false,
-        "description": "Submit base64 MIME bytes with a local consent reference for this import.",
+        "description": "Submit base64 MIME bytes with a local consent reference for this import.\n\nWithout a stream the server derives one from the bytes, so the same mail is added\nonce. Set use_bamibert to send the redacted text to a configured BamiBERT host. The\ndefault uses the local extractor, which reads only the structured demo format.",
         "properties": {
           "consent_ref": {
             "maxLength": 60,
@@ -1099,14 +1099,25 @@
             "type": "string"
           },
           "stream": {
-            "pattern": "^[a-z0-9_-]{1,64}$",
-            "title": "Stream",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9_-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream"
+          },
+          "use_bamibert": {
+            "default": false,
+            "title": "Use Bamibert",
+            "type": "boolean"
           }
         },
         "required": [
           "kind",
-          "stream",
           "eml",
           "consent_ref"
         ],

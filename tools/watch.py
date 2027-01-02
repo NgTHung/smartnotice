@@ -4,7 +4,7 @@
 service reads the pages itself. --mail and --url work only with a service on this
 computer, because they submit text that nobody has checked.
 
-The hidden prompt takes the token that the dashboard copies from the Account menu. A
+The hidden prompt takes the token that the dashboard copies from the account page. A
 login token works for 12 hours after the login. The script then stops, and a new token
 starts it again.
 """
@@ -64,7 +64,7 @@ def main() -> None:
         service = service_address(args.service)
     except ValueError as exc:
         parser.error(str(exc))
-    token = getpass.getpass("Token from the Account menu: ").strip()
+    token = getpass.getpass("Token from the account page: ").strip()
     with (
         httpx.Client(trust_env=False, timeout=15) as external,
         # Extraction can take ten minutes.
@@ -103,7 +103,7 @@ if __name__ == "__main__":
         pass
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 401:
-            raise SystemExit("The token ended. Copy a new one from the Account menu.") from None
+            raise SystemExit("The token ended. Copy a new one from the account page.") from None
         raise SystemExit(f"Poll rejected (HTTP {exc.response.status_code}).") from None
     except (ValueError, OSError, httpx.HTTPError, LookupError):
         raise SystemExit("Poll failed. Check the selected source, consent and format.") from None

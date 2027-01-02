@@ -201,10 +201,16 @@ class WebInput(Record):
 
 
 class MailInput(Record):
-    """Submit base64 MIME bytes with a local consent reference for this import."""
+    """Submit base64 MIME bytes with a local consent reference for this import.
+
+    Without a stream the server derives one from the bytes, so the same mail is added
+    once. Set use_bamibert to send the redacted text to a configured BamiBERT host. The
+    default uses the local extractor, which reads only the structured demo format.
+    """
 
     kind: Literal["email"]
-    stream: Stream
+    use_bamibert: bool = Field(default=False, strict=True)
+    stream: Stream | None = None
     eml: str = Field(min_length=1, max_length=700000)
     consent_ref: Code
 

@@ -105,12 +105,17 @@ Any group containing a reserved web notice is removed from the ordinary pool. It
 
 ### Optional BamiBERT web imports
 
-Select `Use BamiBERT` in `Add notice` for public or invented web text, or in
-`School notices` for a public school page. For `POST /v1/notices`, set the strict
-boolean `use_bamibert` to `true` on a `kind: "web"` or `kind: "url"` request.
-Omitting the flag or passing `false` uses the local extractor. Raw MIME imports
-through `POST /v1/notices`, background polling and synthetic demo feeds use the
-local path.
+Select `Dùng BamiBERT` in `Thêm thông báo` for public or invented web text, or in
+`Thông báo từ trường` for a public school page. The `Từ email` tab of `Thêm` always
+uses BamiBERT when a host is configured. For `POST /v1/notices`, set the strict boolean
+`use_bamibert` to `true`. Omitting the flag or passing `false` uses the local
+extractor, as do background polling and synthetic demo feeds.
+
+A `kind: "email"` request carries the raw MIME bytes of one mail in base64. The service
+redacts the mail in memory before extraction and keeps only the prepared text. Omit
+`stream` to let the service derive one from the bytes, so the same mail is added once.
+Set `consent_ref` to a reference for the sender's consent. The service checks that it is
+present and does not store it.
 
 ```json
 {
@@ -241,8 +246,7 @@ time span has competing roles in a task, each affected field requires review. Th
 worker returns such a span once per role. The Space leaves it out, so after a fallback
 the date is missing without a review flag, and a task that had it shows a `removed` alert. For each role, matching dates count once. Conflicting
 dates retain prior values if available and set `extraction_review`. The `review_dates`
-list names the affected fields. An explicit date in PATCH confirms that field. The dashboard requires a changed value
-or a checked confirmation box. For a disputed date, explicitly sending JSON
+list names the affected fields. An explicit date in PATCH confirms that field. Choose **Xác nhận ngày** in the task details to confirm the displayed date or a new value. For a disputed date, explicitly sending JSON
 `null` for the field confirms that no date applies. The dashboard offers this
 choice separately for each disputed field. A blank input alone sends no change.
 A null date outside the disputed fields returns 422. A status-only edit leaves

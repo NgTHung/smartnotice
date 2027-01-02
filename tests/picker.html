@@ -1,0 +1,61 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SmartNotice date and time picker checks</title>
+<link rel="stylesheet" href="../src/app/static/style.css">
+<form>
+  <label>Ngày<input type="date" name="date" value="2024-01-31"></label>
+  <label>Giờ<input type="time" name="time" value="00:00"></label>
+  <p class="alert"></p>
+</form>
+<output>Running…</output>
+<script type="module">
+  import { bindPickers } from '../src/app/static/picker.js';
+
+  const form = document.querySelector('form');
+  const result = document.querySelector('output');
+  window.onerror = (message) => { result.value = message; };
+  bindPickers(form);
+  const [date, time] = form.querySelectorAll('button');
+  const wheels = () => document.querySelectorAll('dialog[open] [role=spinbutton]');
+  const key = (index, key) => wheels()[index].dispatchEvent(new KeyboardEvent('keydown', { key }));
+  const confirm = () => document.querySelector('dialog[open] .primary').click();
+  function check(actual, expected) {
+    if (actual !== expected) throw Error(`Expected ${expected}, got ${actual}`);
+  }
+  function range(index, min, max) {
+    const options = Array.from(wheels()[index].children);
+    check(options.length, max - min + 1);
+    options.forEach((option, i) => check(Number(option.textContent), min + i));
+  }
+
+  date.click();
+  range(0, 1, 31);
+  range(1, 1, 12);
+  range(2, 1900, 2030);
+  key(1, 'ArrowDown');
+  range(0, 1, 29);
+  confirm();
+  check(form.date.value, '2024-02-29');
+  date.click();
+  key(2, 'Home');
+  key(2, 'ArrowUp');
+  range(0, 1, 28);
+  confirm();
+  check(form.date.value, '1900-02-28');
+  date.click();
+  key(2, 'End');
+  key(2, 'ArrowDown');
+  key(1, 'End');
+  key(0, 'End');
+  confirm();
+  check(form.date.value, '2030-12-31');
+  time.click();
+  range(0, 0, 23);
+  range(1, 0, 59);
+  key(0, 'End');
+  key(1, 'End');
+  key(1, 'ArrowDown');
+  confirm();
+  check(form.time.value, '23:59');
+  result.value = 'Passed';
+</script>

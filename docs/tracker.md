@@ -6,15 +6,15 @@ This guide describes the code in this repository. The [application design](syste
 
 ## Demonstrate a revision
 
-Start the app using the [root instructions](../README.md#run-the-student-tracker). Without a data key file, each tab opens a new demo. With [accounts](#manage-accounts-and-login), select `try the demo` on the login page.
+Start the app using the [root instructions](../README.md#run-the-student-tracker). Without a data key file, each tab opens a new demo. With [accounts](#manage-accounts-and-login), select `Dùng thử với dữ liệu mẫu` on the login page.
 
-1. Select `Đăng ký học phần`. The task has a K24 audience and a deadline of 18 December 2026. Enter `2025` as the admission year. The task moves out of eligibility.
-2. Select `Web +2`. The revised notice includes K25 and extends the deadline to 22 December. The card shows `Rescheduled` with the old and new dates until you open it and move to another task. Compare the highlighted evidence and the timeline of changes.
-3. Select `Web +1`. The school postpones `Nộp hồ sơ học bổng`. The task drops its old date, moves to the end of the list and keeps its audience from the earlier notice. The credit requirement stays unresolved because the profile cannot verify it, so the task asks whether it applies to you.
-4. Select `Mail +2` to see a change in submission channel and deadline. Select `Mail +1`. A mail in a new thread mentions `Đánh giá môn học kỳ 1` with an earlier deadline. The tracker asks whether it updates `Đánh giá môn học`. Choose `Merge` to apply it as a revision marked `Moved earlier`.
-5. Choose `Edit task` to correct a date, complete, cancel or reopen a task. Use the `Account` menu to restart the demo or start empty.
+1. Open `Hộp tin` and select `Đăng ký học phần`. The task has a K24 audience and a deadline of 18 December 2026. Enter `2025` as the admission year. The task moves out of eligibility.
+2. Under `Nguồn tin`, select `Mô phỏng nhận tin` next to `Website trường`. The revised notice includes K25 and extends the deadline to 22 December. Compare the highlighted evidence and change history, then open `Lịch` → `Danh sách` and select `Tải .ics` to export an eligible deadline.
+3. Run the web simulation again. The school postpones `Nộp hồ sơ học bổng`. Open it in `Hộp tin` to see the earlier notice and the unresolved credit requirement.
+4. Run the simulation for `Email trường` twice. The first notice changes the submission channel and deadline. The second suggests combining `Đánh giá môn học kỳ 1` with `Đánh giá môn học`. Review the suggestion and choose `Gộp thông báo` or `Giữ riêng`.
+5. Open a task and select `Chỉnh sửa` to correct the date. Use `Danh sách` to complete, cancel or reopen it.
 
-Use `Add notice` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
+Use `Nguồn tin` → `Thêm thông báo` for a synthetic example. Submit it again in the same stream with a different date to produce a revision.
 
 ```text
 Đăng ký hội thảo | K24, K25 | Hạn 26/12/2026 | Moodle
@@ -23,6 +23,40 @@ Hội thảo AI | Tạm hoãn
 ```
 
 The demo accepts one action per prepared sentence with fields separated by pipes. Use a single line per action. The second field gives the audience. A field starting with `Hạn `, `Bắt đầu ` or `Diễn ra ` gives a `DEADLINE`, `START` or `EVENT_TIME` date. `Nếu ` marks a condition and `Hồ sơ ` marks a document. A field such as `Tạm hoãn`, `Hủy` or `Dời lịch` reports a change of plan and gets no span. `Hoãn sang 15/01/2027`, `Dời lịch: 30/12/2026` or `Gia hạn đến 30/12/2026` gives the new date. Dates use `/`, `-` or `.` between numbers; a dotted date needs its year. Other trailing fields are channels. Use `Tất cả sinh viên` for an explicit universal audience. Free-form notices need an extraction model.
+
+For [BamiBERT web imports](interface.md#optional-bamibert-web-imports), select `Dùng BamiBERT` in `Thêm thông báo`. Provide the publication date only when verified. The service sends prepared text and the date to Hugging Face. Use synthetic text or public content reviewed and approved for this provider. You can close the dialog during extraction and check `Hộp tin` when it finishes.
+
+Open the avatar to edit admission year, degree level, major, program and student status. Clear a field to remove its value. The demo rules use only the admission year. `Tải .ics` downloads any dated task you select, even if it is closed or its eligibility is unresolved. The [subscription](#subscribe-to-a-calendar) filters tasks separately.
+
+## Manage a personal calendar
+
+On `Lịch`, the `sự kiện cần kiểm tra` button opens the same list as `Hộp tin` → `Cần chú ý` across all dates and calendar filters. Both count each open school event once if it lacks a date, has unclear eligibility, awaits a merge decision or needs a date or status check. The button is yellow while any events need review and green at zero. The badge on the `Hộp tin` tab counts unread changes separately. After you open the inbox, the tab remembers which changes you have seen across reloads until you sign out.
+
+Choose `Bổ sung ngày`, select the date type, pick the date and choose `Cập nhật lịch`. The dashboard opens the selected date after the server saves it. Adding a date to a postponed event leaves the school's postponement in place. An event stays on both review lists until all outstanding issues are resolved or the task is closed.
+
+Drag or scroll each date or time column, or use the up and down arrow keys. Choose `Xong` to apply the highlighted row or `Hủy` to keep the previous value. The columns stop at each end. The date picker offers valid days from 1900 through 2030. Times run from 00:00 through 23:59.
+
+Use `Thêm` for manual or weekly activities and mail. With a BamiBERT host configured, the `Từ email` tab sends pasted text or an `.eml` file to the service, which redacts it, extracts its tasks and adds them to the school timeline. The tab names the recipients and asks for consent. Without a host it only suggests a personal activity from plain UTF-8 text. The browser keeps personal activities, the pasted text for saved activities, preference notes and display edits in tab memory. Reloading or replacing the session clears them. Deadline edits for school events and academic profile changes are stored in your account when you are signed in.
+
+For `Xác minh trạng thái`, check the original notice and select the status confirmed by the school. For `Ngày mâu thuẫn`, choose `Xác nhận ngày` to keep or correct each date, or `Không có ngày này` to record its absence. Opening the task clears ordinary alerts and leaves these decisions pending.
+
+Select `Kiểm tra` to review a school event. Expand `Xem nội dung thông báo` on an event to check highlighted evidence, required documents, conditions and original dates. Under `Chỉnh sửa`, `Dùng ngày nguồn` fills the selected date from the notice. Review it before saving. Source revisions invalidate local edits on the affected tasks. Profile changes can update eligibility without replacing the underlying source.
+
+## Share a dashboard view
+
+Copy the address bar to share a view. For example, `#demo/inbox` opens the sample inbox and `#calendar?date=2027-01-05&view=day` opens the selected day in the student's own calendar. Back and Forward restore the page, calendar view and selected school task. A demo starts with fresh sample data when opened in another tab.
+
+An account link asks the visitor to sign in if needed. The visitor can open a linked task only if it exists in their own timeline. A link contains the task ID when a school task is open. Personal entries, filters and unsaved forms stay in the current tab. A localhost address works only on the computer running the app.
+
+## Check for timeline updates
+
+Under `Nguồn tin`, select the activity count next to a source to see its events. The counts separate sample activities from imports. The timestamp records the latest creation, revision, re-extraction or merge for that source, including samples. `Kiểm tra máy chủ` checks the service at `/health`. The service does not report the status of external watchers.
+
+`Tự cập nhật lịch` starts enabled for each session. The active tab checks `GET /v1/changes?after=…` every 15 seconds and loads the timeline when it finds changes or the server reports discarded history. Checks pause during edits, on the account page, in hidden tabs and after one minute without interaction. Return to the tab or interact with it to resume. Select `Làm mới lịch` to check for changes without a history entry, such as a rotated calendar link.
+
+The dashboard reuses task details while their versions and the student profile stay the same. If the server saves a change but the dashboard cannot load its details, select `Thử lại`. The dashboard reads the timeline again without repeating the change.
+
+Run `uv run node --test tests/mail.test.mjs tests/frontend.test.mjs tests/dashboard.test.mjs tests/routes.test.mjs tests/session.test.mjs` with Node.js 24 to check local date boundaries, evidence rendering, review counts, session recovery, refresh behavior, mail import and pairing. The app itself runs directly from FastAPI.
 
 ## Divide integration work
 
@@ -92,6 +126,8 @@ uv run pytest tests/test_tracker.py tests/test_watchers.py
 ```
 
 ## Manage accounts and login
+
+With accounts enabled, choose `Đăng ký` to create an account or `Đăng nhập` to open one. Registration sends the username and password first. After you select `Đồng ý và tiếp tục`, the dashboard creates the workspace and saves the five academic fields separately. Leaving the page before accepting discards the draft profile. The avatar opens `Quản lý tài khoản`. Use `Xóa dữ liệu lịch` to clear the workspace while keeping the account, or `Xóa tài khoản` and confirm your password to remove both.
 
 Visitors create their own accounts in the dashboard, and operators can also create them on the machine that runs the service. There is no forgotten-password route, because the service cannot send mail to verify the owner of an account. A user who forgets a password asks the operator for a reset. The operator must confirm that the request comes from the owner by other means.
 
@@ -191,7 +227,7 @@ Earlier versions kept accounts in `accounts.sqlite3`. That file is no longer rea
 
 A stream represents one related set of notices. The tracker matches case-folded action text within that stream. Two identical actions in one snapshot cause a conflict. The same stream, source kind, submitted byte hash and reference date count as a replay, even after a later revision. A genuine return to an identical earlier snapshot therefore requires manual correction.
 
-A renamed action or a follow-up in another stream becomes a new task. When its action contains, or closely matches, the action of a task from another stream, the new task carries a `suggestion` and appears under `To review`. Merging applies the follow-up as a revision of the existing task, which keeps its ID, name and user status. Audience, condition and other details that the follow-up kept from its own earlier notices replace those of the existing task, with their evidence. If the follow-up has the same audience and no condition, the existing task keeps its condition. Later notices in either stream then revise the same task. The tracker never merges tasks without the user's confirmation, because similar actions such as `Đăng ký học phần` and `Hủy đăng ký học phần` can be different tasks. It rejects a merge between tasks that share a stream, because one page can list both.
+A renamed action or a follow-up in another stream becomes a new task. When its action contains, or closely matches, the action of a task from another stream, the new task carries a `suggestion` and appears under `Cần chú ý`. Merging applies the follow-up as a revision of the existing task, which keeps its ID, name and user status. Audience, condition and other details that the follow-up kept from its own earlier notices replace those of the existing task, with their evidence. If the follow-up has the same audience and no condition, the existing task keeps its condition. Later notices in either stream then revise the same task. The tracker never merges tasks without the user's confirmation, because similar actions such as `Đăng ký học phần` and `Hủy đăng ký học phần` can be different tasks. It rejects a merge between tasks that share a stream, because one page can list both.
 
 A revision updates the event as follows:
 
@@ -227,7 +263,7 @@ A submitted body must fit in 750,000 bytes and prepared text in 16,000 code poin
 | History entries | 1,500 | The oldest entries go, reassessments first. Each task keeps its newest entry. |
 | Known notices | 2,000 | The oldest is forgotten, so submitting it again counts as new. |
 
-A full timeline still accepts edits, answers, merges and profile changes. `Remove task` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task with the same action wording. If a removed task combined several actions, another extractor can still return those actions separately. A changed notice in the same stream adds the task as a new one.
+A full timeline still accepts edits, answers, merges and profile changes. `Xóa` in the task details makes room. It deletes the task, its evidence, its history and those of the tasks merged into it. The same notice does not restore a removed task with the same action wording. If a removed task combined several actions, another extractor can still return those actions separately. A changed notice in the same stream adds the task as a new one.
 
 For an account, the service also removes a task 90 days after its last date or its last history entry, whichever is later. It checks once a day and shortly after a start. Database backups keep removed tasks until the operator deletes the backups.
 
@@ -235,7 +271,7 @@ Sequences come from a counter and are never reused. A client that asks for chang
 
 ## Show school notices
 
-The service can follow the [configured university listings](collection.md#follow-listings-in-the-background) and show their latest notices under `School notices` in the dashboard. It follows none by default and then sends no request to any school. Set these variables before starting the service:
+The service can follow the [configured university listings](collection.md#follow-listings-in-the-background) and show their latest notices under `Nguồn tin` → `Thông báo từ trường` in the dashboard. It follows none by default and then sends no request to any school. Set these variables before starting the service:
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -255,7 +291,7 @@ The routes return the redacted title, the original link and dates, but no notice
 
 ### Add a school page
 
-Open `School notices` and enter the address of a notice to read its tasks into the current timeline. The service accepts pages on the site of an enabled source only, and refuses any other address before sending a request. Paste the text of other pages instead.
+Open `Nguồn tin` → `Thông báo từ trường` and enter the address of a notice to read its tasks into the current timeline. The service accepts pages on the site of an enabled source only, and refuses any other address before sending a request. Paste the text of other pages instead.
 
 The page follows the same robots rules, request spacing and [selectors](collection.md#follow-listings-in-the-background) as the background checks. The service derives the stream from the page address, so submitting a changed page again revises its tasks, also when the page returns to an earlier version. Tracking parameters such as `fbclid` and `utm_source` are removed from the address, and equivalent percent-encodings and dot segments count as one address. Addresses with and without a trailing slash count as one page only if its canonical link names one of them. The date on the page is unverified, so a deadline without a year stays unresolved.
 
@@ -272,11 +308,11 @@ These limits apply to pages that need a request:
 
 Missing and rejected pages count as well. IPv6 addresses count per /64 network, and people behind one router share an address. Other notices can be added to the workspace while a page is read. If one is being imported when the read ends, the submission returns `busy`, and a retry uses the copy just read.
 
-Select `Use BamiBERT` before reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
+Keep `Dùng BamiBERT` selected when reading a public school page in ordinary prose. The service sends the redacted text and the verified publication date, if available, to the team worker when configured. If the worker is unconfigured or unavailable, the service can send the same fields to the Hugging Face Space. This path does not require prior human review. Check the evidence for each extracted task before acting on it. The unchecked option uses the service's local extractor, which reads only the pipe-delimited format in the default setup. [BamiBERT import contract](interface.md#optional-bamibert-web-imports)
 
 ### Follow a school automatically
 
-The [watcher CLI](../tools/watch.py) can submit each new or changed notice of a school for you. It needs the service address, the ID of an enabled source and the login token from the `Account` menu. It runs on your own computer and stops when you close it.
+The [watcher CLI](../tools/watch.py) can submit each new or changed notice of a school for you. It needs the service address, the ID of an enabled source and the login token from `Tài khoản sinh viên` → `Công cụ dòng lệnh`. It runs on your own computer and stops when you close it.
 
 ```powershell
 uv run python tools/watch.py --school uit-student --service https://tracker.example.invalid
@@ -290,13 +326,13 @@ The tasks come from the [BamiBERT worker](#run-the-bamibert-worker) only. The CL
 
 ## Subscribe to a calendar
 
-Log in, open the `Account` menu and choose `Create link`. A demo has no calendar link. Add the URL to a calendar app as a subscription: `Open in calendar app` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
+Log in, open the `Tài khoản sinh viên` menu and choose `Đồng bộ lịch` → `Tạo liên kết`. A demo has no calendar link. Add the URL to a calendar app as a subscription: `Mở ứng dụng lịch` uses the `webcal:` scheme, and Google Calendar accepts the `https:` URL under "From URL". The app downloads the calendar again on its own schedule, so later reschedules reach it without another import.
 
-The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
+The calendar lists events that apply to the profile and that the user has not cancelled. Each date becomes an all-day event. The UID combines the event ID and the date field, and `SEQUENCE` follows the task version, so a calendar replaces an entry after a reschedule. A source cancellation exports `STATUS:CANCELLED` with a `[Hủy]` prefix. The calendar marks other tasks `TENTATIVE` if the school status is unknown or postponed, or the task awaits a date or status check. A postponed event without dates leaves the calendar. Only action names, dates and status leave the service.
 
-A new link ends in a random code of 16 lowercase letters and digits, such as `/calendar/k7mq2x9fhatw4bnr.ics`. `Change link` replaces the code with a name of 12 to 40 lowercase letters, digits or hyphens, followed by three random letters, as in `/calendar/lich-hoc-cua-toi-xqk.ics`. Saving the current name again keeps the link, so use `New link` to disable a link that others know. Links from earlier versions keep working.
+A new link ends in a random code of 16 lowercase letters and digits, such as `/calendar/k7mq2x9fhatw4bnr.ics`. `Đặt tên liên kết` lets you create or replace a link with a name of 12 to 40 lowercase letters, digits or hyphens, followed by three random letters, as in `/calendar/lich-hoc-cua-toi-xqk.ics`. Saving the current name again keeps the link, so use `Đổi liên kết` to disable a link that others know. Links from earlier versions keep working.
 
-Anyone with the calendar URL can read the task names and dates, and the service does not limit guesses. The three letters have 13,824 combinations, which a program can try, so choose a name that others cannot guess, without a username or student ID. `New link` and a changed name disable the old URL, and `Remove link` disables it without a replacement. All three keep the timeline.
+Anyone with the calendar URL can read the task names and dates, and the service does not limit guesses. The three letters have 13,824 combinations, which a program can try, so choose a name that others cannot guess, without a username or student ID. `Đổi liên kết` and a changed name disable the old URL, and `Ngừng chia sẻ` disables it without a replacement. All three keep the timeline.
 
 The [course proposal](assignment.md) asks that user content and profiles not be stored after a session. The demo follows that rule. The team [agreed](system-design-2026-12-22.md#settle-the-team-decisions) to store a timeline after the user accepts the storage notice. It holds prepared, redacted notice text, the change history and the profile, but no raw MIME bytes or consent references. Automatic redaction leaves human privacy review outstanding.
 
@@ -306,7 +342,7 @@ Calendar apps on another machine, including Google Calendar, need a public HTTPS
 
 Earlier versions saved a timeline under a workspace key in an unencrypted file at `SMARTNOTICE_STORE`, by default `data/tracker/workspaces.sqlite3`. The service writes no new rows to it. Existing calendar URLs keep working until a row ends, 90 days after its last change.
 
-A user with an empty account timeline can enter the key under `Move a saved timeline` in the `Account` menu. The dashboard fills in a key that the browser remembers. The move keeps the tasks, history and calendar URL and deletes the old row. Profile fields already set in the account stay, and the old profile fills the empty ones. An account that has a calendar link gets a `conflict`, because each account has one link. Remove the new link first; the old URL then works for the account. If the account had tasks before, clients that follow its changes get `history_removed` and load the timeline again. After ten unknown keys within 15 minutes, the account has to wait. Without a data key file, the service has no accounts, so old timelines cannot be opened, only their calendars.
+A user with an empty account timeline can enter the key under `Đồng bộ lịch` → `Khóa lịch cũ` in the `Tài khoản sinh viên` menu. If the browser remembers a key, the dashboard offers to move the old timeline as soon as you accept the storage notice. Select `Chuyển lịch vào tài khoản` to confirm. The move keeps the tasks, history and calendar URL and deletes the old row. Profile fields already set in the account stay, and the old profile fills the empty ones. An account that has a calendar link gets a `conflict`, because each account has one link. Remove the new link first; the old URL then works for the account. If the account had tasks before, clients that follow its changes get `history_removed` and load the timeline again. After ten unknown keys within 15 minutes, the account has to wait. Without a data key file, the service has no accounts, so old timelines cannot be opened, only their calendars.
 
 ## Handle errors
 
@@ -427,7 +463,7 @@ A profile change adds a history entry and a new version only when a label or pro
 
 A profile cannot tell whether a student has 90 credits or belongs to a poor household. With a configured language model, the service splits the audience and condition of a web notice into short questions, each with a quote from the notice. The student answers them, and code derives the decision from the answers.
 
-`checklist_available` in the task detail is true when the service can write a checklist. The task is then open and unclear, comes from web notices only, names an audience or a condition, belongs to an account and waits for no profile field. The dashboard requests the checklist when the user opens such a task. The user can answer the general question meanwhile, and that answer wins.
+`checklist_available` in the task detail is true when the service can write a checklist. The task is then open and unclear, comes from web notices only, names an audience or a condition, belongs to an account and waits for no profile field. Choose `Tạo câu hỏi theo điều kiện` to request the checklist, or answer the general question directly.
 
 ### Read a checklist
 
@@ -470,7 +506,7 @@ Read the provider's terms before you connect it. The [Featherless plans page](ht
 
 ## Poll local sources
 
-Use the `Account` menu on localhost to copy the token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). With `--mail` and `--url`, the CLI submits snapshots to the loopback service only. To follow a listing of the service, see [Follow a school automatically](#follow-a-school-automatically). Select Refresh in the dashboard to see the results.
+Open the `Tài khoản sinh viên` menu, expand `Công cụ dòng lệnh` and copy the token. Paste it at the hidden prompt of the [watcher CLI](../tools/watch.py). With `--mail` and `--url`, the CLI submits snapshots to the loopback service only. To follow a listing of the service, see [Follow a school automatically](#follow-a-school-automatically). Select `Làm mới lịch` in the dashboard to see the results.
 
 ```powershell
 uv run python tools/watch.py --mail path/to/approved-eml --consent-ref consent-001 --once
@@ -487,8 +523,8 @@ The mail agent turns messages from one folder of exported `.eml` files or one Gm
 
 ### Pair the computer and choose mail
 
-1. Sign in to the tracker and set up your stored timeline if prompted. If registration is closed, ask the operator for an account. Open `Account` → `Connect mail` → `New code`. An existing workspace with version 1 of the storage notice can use the rest of the tracker. The dashboard asks existing workspace users to accept version 2 only when they request a code to connect mail. Read it and select `Accept` to get a code. [Control registration](#control-registration)
-2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `New code` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name. Select `Refresh` beside `Paired computers` to see the new pairing and clear the used code.
+1. Sign in to the tracker and set up your stored timeline if prompted. If registration is closed, ask the operator for an account. Open `Nguồn tin` → `Kết nối email` → `Tạo mã ghép nối`. An existing workspace with version 1 of the storage notice can use the rest of the tracker. The dashboard asks existing workspace users to accept version 2 only when they request a code to connect mail. Read it and select `Đồng ý và tạo mã` to get a code. [Control registration](#control-registration)
+2. In a terminal on your computer, run the pairing command with the address shown in the dashboard and enter the code at the `Pairing code:` prompt. A code works once within ten minutes. `Tạo mã ghép nối` replaces any unused one. You can pair up to five computers. Set `--name` to choose the name in the dashboard, up to 40 characters. The default uses the computer's host name. Select `Làm mới danh sách` to see the new pairing and clear the used code.
 3. Pick one source and run its `connect` command. Check the redacted text with `preview`.
 
 ```powershell
@@ -536,7 +572,7 @@ A pass prints counts as `<count> <code>` and suppresses repeated summaries. Duri
 | Timeline full | Prints `Pass ended (session_full) for mail dated <date>. Remove tasks in the dashboard`. The message remains waiting. |
 | Pairing refused | On `agent_revoked` or `workspace_required`, clears the saved pairing and stops with `` Pair this computer again with `smartnotice agent pair` ``. |
 | Privacy filter too old | On `agent_outdated`, stops with `Update the agent before uploading mail`. |
-| Storage notice outdated | On `terms_outdated`, stops with `Accept the current storage notice in the dashboard first`. Open `Account` → `Connect mail` → `New code` to review it. |
+| Storage notice outdated | On `terms_outdated`, stops with `Accept the current storage notice in the dashboard first`. Open `Nguồn tin` → `Kết nối email` → `Tạo mã ghép nối` to review it. |
 
 When an upload keeps ending the pass, it can hold back later mail. Use the printed date and code to identify it. If you choose to skip it, move the message out of the folder or remove the Gmail label. The tracker can leave the deadline blank when a clock time appears beside the date, as in `trước 17h00 ngày 18/01/2027`. Check the original deadline evidence in the dashboard before acting.
 
@@ -544,7 +580,7 @@ When an upload keeps ending the pass, it can hold back later mail. Use the print
 
 Run `uv run smartnotice agent status` to see the selected source, start date, finished count and paired service when present. A successful pairing check prints `Service connected.` In the last 30 days of the workspace it also prints `Workspace deletion date: <date>` in UTC. `run` prints the deletion date on the first status check that reports one and when the reported date changes. Sign in on the dashboard to extend storage. If the service refuses the pairing with `agent_revoked` or `workspace_required`, `status` clears it and asks you to pair again.
 
-To stop a computer from uploading, open `Account` → `Connect mail`. Find it under `Paired computers` and select `Revoke`. `Last upload` shows the last request that passed the pairing, terms and filter checks, the hourly limit and the concurrent-import check. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
+To stop a computer from uploading, open `Nguồn tin` → `Kết nối email`. Find it under `Máy tính đã kết nối` and select `Ngắt kết nối`. `Gửi thư gần nhất` shows the last request that passed the pairing, terms and filter checks, the hourly limit and the concurrent-import check. It can include a request that failed during extraction. The tasks from that computer stay in your timeline and can be removed individually. An agent token has no expiration of its own. A password reset, account disable or deletion, or workspace removal or expiry ends the pairing.
 
 On the computer, run `uv run smartnotice agent disconnect` to remove the local delivery state and its matching mailbox credential before connecting a different source. The command keeps the stream key and the service pairing. If you created a Gmail app password, revoke it in the Google account as well.
 

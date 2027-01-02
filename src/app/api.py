@@ -78,7 +78,7 @@ from .errors import (
     WorkerUnavailable,
     origin,
 )
-from .extraction import Extractor, extract_demo, prepare_input, run_extractor
+from .extraction import Extractor, extract_demo, mail_stream, prepare_input, run_extractor
 from .ical import calendar, has_dates, subscribed
 from .model_processes import EXTRACTION_SECONDS, ModelProcesses
 from .questions import PROFILE_OPTIONS
@@ -539,12 +539,10 @@ def create_app(
                     raise InvalidInput from exc
                 return import_notice(
                     space,
-                    data.stream,
+                    data.stream or mail_stream(notice.raw_sha256),
                     notice,
                     preserve_extractor=data.kind == "web" and data.preserve_extractor,
-                    remote_client=address(request)
-                    if data.kind == "web" and data.use_bamibert
-                    else None,
+                    remote_client=address(request) if data.use_bamibert else None,
                 )
 
     @app.post("/v1/watchers/{source}/poll", tags=["ingestion"])
